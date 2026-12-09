@@ -1,0 +1,78 @@
+import Foundation
+
+enum ClientTool: String, CaseIterable, Codable, Identifiable, Sendable {
+    case codex, claude
+    var id: String { rawValue }
+    var name: String { self == .codex ? "Codex" : "Claude Code" }
+    var configurationName: String { self == .claude ? "Claude Code CLI" : name }
+}
+
+enum DesktopInstallTarget: Hashable, Sendable {
+    case tool(ClientTool), claudeApp
+
+    var tool: ClientTool {
+        switch self {
+        case .tool(let tool): return tool
+        case .claudeApp: return .claude
+        }
+    }
+
+    var id: String { self == .claudeApp ? "claude-app" : tool.id }
+    var name: String { self == .claudeApp ? "Claude" : tool.configurationName }
+}
+
+enum ToolSource: String, Codable, Sendable { case official, bee, other, unknown, conflict }
+enum DesktopPage: String, CaseIterable { case home, usage, history }
+enum DesktopSheet: Identifiable, Equatable {
+    case account, bind(ClientTool), conflict(ClientTool), install(DesktopInstallTarget)
+    case claudeDesktopGateway, claudeDesktopRestore
+
+    var id: String {
+        switch self {
+        case .account: return "account"
+        case .bind(let tool): return "bind/" + tool.id
+        case .conflict(let tool): return "conflict/" + tool.id
+        case .install(let target): return "install/" + target.id
+        case .claudeDesktopGateway: return "claude-desktop/gateway"
+        case .claudeDesktopRestore: return "claude-desktop/restore"
+        }
+    }
+
+    var isClaudeDesktopGateway: Bool { self == .claudeDesktopGateway || self == .claudeDesktopRestore }
+}
+enum DesktopGatewayOperation {
+    case apply, restore, recover
+}
+struct DesktopAccountInfo: Sendable {
+    var id: Int64
+    var name: String
+    var balance: Decimal?
+    var updatedAt: Date
+}
+struct DesktopToolContext: Equatable, Codable {
+    var configDirectory = ""
+    var projectDirectory = ""
+    var profile = ""
+}
+struct DesktopToolState {
+    var installed: Bool? = nil
+    var canInstall = false
+    var source: ToolSource = .unknown
+    var path = ""
+    var detail = ""
+    var canRestore = false
+    var restoreDestination: ToolSource?
+    var canReactivate = false
+    var busy = false
+    var installPending = false
+
+    var installationUnverified: Bool { installed == false && !canInstall }
+}
+struct DesktopEvent: Identifiable, Codable, Sendable {
+    var id = UUID()
+    let date: Date
+    let tool: ClientTool
+    let from: ToolSource
+    let to: ToolSource
+    let detail: String
+}
