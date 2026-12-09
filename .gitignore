@@ -68,3 +68,9 @@ fastlane/test_output
 *.p12
 *.p8
 *.keychain-db
+.codex
+.claude
+.beebridge
+.idea
+docs/plans
+docs/design
