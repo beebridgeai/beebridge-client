@@ -31,7 +31,7 @@ xcodebuild -project apps/macos/BeeBridge/BeeBridge.xcodeproj -scheme BeeBridge -
 
 ## 正式接入
 
-在蜂桥运营端的 OAuth 应用登记中启用独立公开客户端。客户端 ID 为 `beebridge-macos`，显示名为「蜂桥桌面端」，模式为 `native_pat`。登记 `profile:read`、`usage:read`、`api_key:read`、`api_key:reveal` 四项。用户在系统浏览器里同意，通过随机本机端口的 `/beebridge/callback` 返回。App 在选定具体 Key 时读取模型凭据。PAT 到期或撤销后由用户重新连接。[账户协议](../../../docs/integrations/oauth-apps/zhiban-desktop.md)
+在蜂桥运营端的 OAuth 应用登记中启用独立公开客户端。客户端 ID 为 `beebridge-macos`，显示名为「蜂桥桌面端」，模式为 `native_pat`。登记 `profile:read`、`usage:read`、`api_key:read`、`api_key:reveal` 四项。用户在系统浏览器里同意，通过随机本机端口的 `/beebridge/callback` 返回。App 在选定具体 Key 时读取模型凭据。PAT 到期或撤销后由用户重新连接。[账户协议](../../../docs/client-contract.md)
 
 模型 API 和原生账户接口使用 `api.beeaicloud.com`。上线前核验同域 `GET /desktop/v1/usage` 的聚合转发，用两个测试账号核验权限、数据归属、历史覆盖和缓存命中率。支持精确时间窗口的服务端按消费事件时间聚合近 24 小时、今天和昨天的金额、请求、Tokens 和有配对计量的缓存命中率，返回小时和模型小计。遇到旧服务端或可识别的网关首页时，客户端仍可用现有本人接口显示可核实的指标，并标注部分覆盖。缺少可靠计量的日期显示未知。配置回读和真实客户端发起的模型请求分别验收。
 
@@ -39,4 +39,4 @@ xcodebuild -project apps/macos/BeeBridge/BeeBridge.xcodeproj -scheme BeeBridge -
 
 ## 发包
 
-本地验证包和 Developer ID 公证包分开生成。官网只接收通过签名、公证、装订及 Gatekeeper 校验的正式制品。仅安装 Command Line Tools 的机器可接收完整应用，复核双架构和签名后生成供本机验收的磁盘映像。[发布手册](release/README.md) · [实施计划](../../../docs/plans/2026-12-07-03-macos-desktop-client.md)
+本地验证包和 Developer ID 公证包分开生成。通过签名、公证、装订及 Gatekeeper 校验的正式制品由 GitHub Releases 托管，官网链接到对应版本。仅安装 Command Line Tools 的机器可接收完整应用，复核双架构和签名后生成供本机验收的磁盘映像。[发布手册](release/README.md) · [发行页面](https://github.com/beebridgeai/beebridge-client/releases)

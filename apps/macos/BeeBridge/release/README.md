@@ -60,14 +60,8 @@ Both commands also accept a standalone `BeeBridge.app`. The release check accept
 
 Run the local regressions with `apps/macos/BeeBridge/release/test.sh` on a macOS runner with permission to mount a test image. The fixture uses no real credentials and does not launch the app or run an installer.
 
-## Stage a version for manual website distribution
+## Publish a macOS release
 
-```sh
-apps/macos/BeeBridge/release/stage-website.sh 0.1.0 1 \
-  build/macos-desktop/release/v0.1.0-build1/BeeBridge-0.1.0-build1-macos-universal2.dmg \
-  apps/macos/BeeBridge/release/RELEASE-NOTES.md
-```
+Build the release from a clean checkout of the commit intended for the platform tag (for example `macos-v0.1.0`). Choose a build number greater than those used for earlier candidates. Keep the build receipt and notarization submission records privately. Verify that the final app carries the project, TOMLDecoder, and LobeHub license texts in `Contents/Resources`.
 
-Supply the public notes for that version. The stage command checks the copied DMG with `release-online`, generates `SHA256SUMS`, verifies it, and stages `RELEASE-NOTES.md` alongside the image. The result is a local directory under `build/macos-desktop/website/downloads/macos/beebridge/v0.1.0/`. A version directory can be created once. The release gate also checks the actual image and bundle signatures when a local candidate has been renamed.
-
-For a separately authorized website release, copy the `downloads/macos/beebridge/v0.1.0/` tree to the site’s distribution root, verify all staged bytes against that version’s `SHA256SUMS`, and only then update the download link. Keep the prior website link and its immutable version directory with its checksums. Roll back by restoring the prior link and verifying its download against its checksum. Use a new version path to distribute a replacement with different bytes. If the site deploys an entire static tree per release, include prior download directories in that tree so older links remain usable.
+The existing `stage-website.sh` can prepare a verified local directory containing the formal DMG, `SHA256SUMS`, and public release notes. It runs `verify.sh release-online` on the copied bytes. Upload those same files to a draft GitHub Release. Complete installation, upgrade, Keychain and account checks on both Apple Silicon and Intel before publishing. Download the published DMG without credentials and check its `SHA256SUMS`, then point the website to the immutable release asset. For a withdrawal, restore the previous verified website link, or remove the entry if this was the first release. Publish corrected bytes under a new version and tag.

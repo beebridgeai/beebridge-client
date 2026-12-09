@@ -60,3 +60,11 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Local products and Apple signing materials
+/build/
+.DS_Store
+*.dmg
+*.p12
+*.p8
+*.keychain-db

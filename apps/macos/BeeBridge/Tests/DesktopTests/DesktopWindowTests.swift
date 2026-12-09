@@ -17,7 +17,7 @@ final class DesktopWindowTests: XCTestCase {
         }
         let toolbar = try XCTUnwrap(window.toolbar)
         XCTAssertTrue(toolbar.isVisible)
-        XCTAssertTrue(toolbar.items.contains { $0.label == "账号操作" })
+        XCTAssertTrue(toolbar.items.contains { $0.label == "账户与设置" })
     }
 }
 #endif
