@@ -65,6 +65,30 @@ image="$package_dir/$(release_image_name local "$version" "$build")"
 /usr/bin/cmp "$app/Contents/Helpers/BeeBridgeCredential" "$package_dir/BeeBridge.app/Contents/Helpers/BeeBridgeCredential"
 reject 'Version directory already exists' "$script_dir/package-existing-app.sh" "$version" "$build" "$app" "$package_root"
 
+# Reopen the finished image to check the layout Finder will use on first mount.
+(
+    volume="$fixture_dir/remounted"
+    /bin/mkdir "$volume"
+    /usr/bin/hdiutil attach "$image" -readonly -nobrowse -noautoopen -mountpoint "$volume" -quiet
+    trap '/usr/bin/hdiutil detach "$volume" -quiet || exit 1' EXIT
+    /usr/bin/cmp "$script_dir/dmg/install.tiff" "$volume/.background/install.tiff"
+    /usr/bin/grep -aFq backgroundImageAlias "$volume/.DS_Store" || fail 'The Finder layout is missing its background picture.'
+    /usr/bin/osascript - "$volume" <<'APPLESCRIPT'
+on run argv
+    set volumeFile to POSIX file (item 1 of argv)
+    tell application "Finder"
+        set installVolume to item volumeFile
+        set w to make new Finder window to installVolume
+        set savedView to current view of w
+        set {appX, appY} to position of item "BeeBridge.app" of installVolume
+        set {targetX, targetY} to position of item "Applications" of installVolume
+        close w
+        if savedView is not icon view or appX ≥ targetX or appY ≠ targetY then error "Expected BeeBridge to the left of Applications in icon view."
+    end tell
+end run
+APPLESCRIPT
+)
+
 # Run website staging in a disposable checkout layout and exercise the actual gate.
 mock_scripts="$fixture_dir/repo/apps/macos/BeeBridge/release"
 mock_website="$fixture_dir/repo/build/macos-desktop/website/downloads/macos/beebridge"
