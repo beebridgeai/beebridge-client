@@ -8,6 +8,19 @@ struct DesktopMenuView: View {
     @State private var switchingTools = Set<ClientTool>()
 
     var body: some View {
+        if store.credentialsPending {
+            Button("迁移到本地文件") {
+                openConnectionCenter()
+                store.showCredentialMigration()
+            }
+            .buttonStyle(DesktopActionStyle(emphasis: .primary))
+            .padding(14)
+        } else {
+            connectionMenu
+        }
+    }
+
+    private var connectionMenu: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
                 DesktopMark(size: 32)

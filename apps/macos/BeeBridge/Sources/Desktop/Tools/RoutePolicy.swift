@@ -1,4 +1,7 @@
 import Foundation
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 struct RoutePolicy {
     static let gateway = "https://api.beeaicloud.com"

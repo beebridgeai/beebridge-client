@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import Security
 #if SWIFT_PACKAGE
 import CredentialVault
 #endif
@@ -14,9 +13,8 @@ guard arguments.count == 4, arguments[1] == "credential", arguments[2] == "--id"
       fstat(STDOUT_FILENO, &stdoutInfo) == 0,
       stdoutInfo.st_mode & S_IFMT == S_IFIFO else { exit(64) }
 
-guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess,
-      let keyData = try? RouteCredentialVault.read(.codexKey, account: id.uuidString.lowercased()),
-      let key = String(data: keyData, encoding: .utf8), RouteCredentialVault.validKey(key) else {
+guard let keyData = try? FileCredentialVault().load()[.codexKey, arguments[3]],
+      let key = String(data: keyData, encoding: .utf8), FileCredentialVault.validKey(key) else {
     FileHandle.standardError.write(Data("BeeBridge credential is unavailable.\n".utf8))
     exit(1)
 }

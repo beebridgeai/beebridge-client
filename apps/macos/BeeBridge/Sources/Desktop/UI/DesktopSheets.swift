@@ -30,6 +30,8 @@ struct DesktopSheetView: View {
         switch sheet {
         case .account:
             DesktopAccountSheet(store: store)
+        case .credentialMigration:
+            DesktopCredentialMigrationSheet(store: store)
         case .bind(let tool):
             DesktopBindingSheet(store: store, tool: tool)
         case .conflict(let tool):
@@ -103,6 +105,33 @@ private struct DesktopDetails: View {
         }
         .padding(.horizontal, 12)
         .background(DesktopPalette.mutedSurface, in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+@MainActor
+private struct DesktopCredentialMigrationSheet: View {
+    @ObservedObject var store: DesktopStore
+
+    var body: some View {
+        DesktopModal(title: "迁移蜂桥凭据", subtitle: "迁移后可以继续使用原账户和工具配置。") {
+            DesktopMark(size: 43)
+        } content: {
+            VStack(alignment: .leading, spacing: 11) {
+                Text("凭据将以明文保存在 ~/.beebridge/credentials.json。以当前用户身份运行且有目录访问权的程序可以读取。迁移时，macOS 可能要求允许访问蜂桥的旧钥匙串条目。")
+                if let message = store.migrationMessage { DesktopInlineNotice(text: message) }
+                if store.migratingCredentials { ProgressView("正在核对并迁移凭据…").controlSize(.small) }
+            }
+            .font(.callout)
+        } actions: {
+            Button("稍后", action: store.dismissSheet)
+                .buttonStyle(DesktopActionStyle())
+                .keyboardShortcut(.cancelAction)
+                .disabled(store.migratingCredentials)
+            Button("迁移到本地文件", action: store.migrateCredentials)
+                .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                .disabled(store.migratingCredentials)
+        }
+        .interactiveDismissDisabled(store.migratingCredentials)
     }
 }
 

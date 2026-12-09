@@ -5,15 +5,20 @@ import CredentialVault
 #endif
 
 struct RouteSecrets: Sendable {
-    let read: @Sendable (RouteCredentialVault.Item, String) throws -> Data?
-    let add: @Sendable (Data, RouteCredentialVault.Item, String, URL?) throws -> Void
-    let remove: @Sendable (RouteCredentialVault.Item, String) -> Void
+    let read: @Sendable (FileCredentialVault.Item, String) throws -> Data?
+    let add: @Sendable (Data, FileCredentialVault.Item, String) throws -> Void
+    let remove: @Sendable (FileCredentialVault.Item, String) -> Void
 
-    static let keychain = Self(
-        read: { try RouteCredentialVault.read($0, account: $1) },
-        add: { try RouteCredentialVault.add($0, to: $1, account: $2, helper: $3) },
-        remove: { RouteCredentialVault.remove($0, account: $1) }
-    )
+    static func file(_ vault: FileCredentialVault) -> Self {
+        Self(read: { item, account in try vault.load()[item, account] }, add: { data, item, account in
+            try vault.update {
+                guard $0[item, account] == nil else { throw FileCredentialVault.VaultError.duplicate }
+                $0[item, account] = data
+            }
+        }, remove: { item, account in
+            _ = try? vault.update { $0[item, account] = nil }
+        })
+    }
 }
 
 struct RouteSelection: Codable {
@@ -153,8 +158,8 @@ struct RouteTransaction: Codable {
 }
 
 final class RouteJournal {
-    private static let stateName = "state-v1"
-    private static let limit = 64 * 1024 * 1024
+    static let stateName = "state-v1"
+    static let limit = 64 * 1024 * 1024
     let directory: RouteDirectory
     private let scope: String
     private let policy: RoutePolicy
@@ -214,7 +219,7 @@ final class RouteJournal {
         let key = try journalKey(create: expected.version.bytes == nil && name != Self.stateName)
         do {
             let plaintext = try JSONEncoder().encode(value)
-            guard let sealed = try AES.GCM.seal(plaintext, using: key, authenticating: associatedData(name)).combined,
+            guard let sealed = try AES.GCM.seal(plaintext, using: key, authenticating: Self.associatedData(scope: scope, name: name)).combined,
                   sealed.count <= Self.limit else { throw RouteProblem.damaged }
             try directory.replace(name, with: .init(sealed, mode: 0o600), expected: expected, limit: Self.limit)
         } catch let error as RouteProblem { throw error }
@@ -222,14 +227,24 @@ final class RouteJournal {
     }
 
     private func decode<T: Decodable>(_ data: Data, name: String) throws -> T {
-        let key = try journalKey(create: false)
+        try Self.decode(data, using: journalKey(create: false), scope: scope, name: name)
+    }
+
+    static func decode<T: Decodable>(_ data: Data, using key: SymmetricKey, scope: String, name: String) throws -> T {
         do {
-            let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key, authenticating: associatedData(name))
+            let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key,
+                                             authenticating: associatedData(scope: scope, name: name))
             return try JSONDecoder().decode(T.self, from: plaintext)
         } catch { throw RouteProblem.damaged }
     }
 
-    private func associatedData(_ name: String) -> Data { Data("beebridge-route-v1:\(scope):\(name)".utf8) }
+    static func scope(path: String, tool: ClientTool) -> String {
+        routeDigest(Data((tool.rawValue + "\0" + path).utf8))
+    }
+
+    private static func associatedData(scope: String, name: String) -> Data {
+        Data("beebridge-route-v1:\(scope):\(name)".utf8)
+    }
 
     private func journalKey(create: Bool) throws -> SymmetricKey {
         if let key { return key }
@@ -241,8 +256,58 @@ final class RouteJournal {
         }
         guard create else { throw RouteProblem.damaged }
         let result = SymmetricKey(size: .bits256)
-        try secrets.add(result.withUnsafeBytes { Data($0) }, .journalKey, scope, nil)
+        try secrets.add(result.withUnsafeBytes { Data($0) }, .journalKey, scope)
         key = result
         return result
+    }
+}
+
+extension RouteJournal {
+    struct Backup {
+        let state: RouteJournalState?
+        let transactions: [UUID: RouteTransaction]
+        let stamps: [String: String]
+    }
+
+    static func backupNames(in directory: RouteDirectory) throws -> [String] {
+        try directory.names().filter { $0 == stateName || snapshotID($0) != nil }.sorted()
+    }
+
+    static func verifyBackups(in directory: RouteDirectory, scope: String, key bytes: Data,
+                              names: [String]) throws -> Backup {
+        guard bytes.count == 32 else { throw RouteProblem.damaged }
+        let key = SymmetricKey(data: bytes)
+        var state: RouteJournalState?
+        var transactions: [UUID: RouteTransaction] = [:]
+        var stamps: [String: String] = [:]
+        for name in names {
+            let file = try directory.read(name, limit: limit, privateMode: 0o600)
+            guard let encrypted = file.version.bytes else { throw RouteProblem.damaged }
+            stamps[name] = file.stamp
+            if name == stateName {
+                state = try decode(encrypted, using: key, scope: scope, name: name)
+            } else if let id = snapshotID(name) {
+                let saved: RouteTransaction = try decode(encrypted, using: key, scope: scope, name: name)
+                let policy = RoutePolicy(tool: saved.tool)
+                guard try RouteDirectory.cleanPath(saved.path) == saved.path,
+                      (saved.path as NSString).lastPathComponent == policy.fileName,
+                      Self.scope(path: saved.path, tool: saved.tool) == scope else { throw RouteProblem.damaged }
+                try saved.validate(for: policy, path: saved.path, id: id)
+                transactions[id] = saved
+            }
+        }
+        if let state {
+            let pointers = state.pointers
+            let referenced = [pointers.active, pointers.baseline, pointers.restored, state.pending].compactMap { $0 }
+            guard pointers.valid, referenced.allSatisfy({ transactions[$0] != nil }),
+                  state.pending.map({ transactions[$0]?.old == pointers }) != false else { throw RouteProblem.damaged }
+        }
+        return Backup(state: state, transactions: transactions, stamps: stamps)
+    }
+
+    private static func snapshotID(_ name: String) -> UUID? {
+        guard name.hasSuffix(".snapshot"), let id = UUID(uuidString: String(name.dropLast(".snapshot".count))),
+              name == id.uuidString.lowercased() + ".snapshot" else { return nil }
+        return id
     }
 }

@@ -47,7 +47,9 @@ actor DesktopRouteService {
         let storage = home + "/Library/Application Support/BeeBridge"
         self.init(home: home, storage: storage, environment: ProcessInfo.processInfo.environment,
                   systemPolicies: true,
-                  secrets: .keychain, helper: { try Self.installHelper(in: storage) })
+                  secrets: .file(FileCredentialVault(home: home)), helper: {
+                      try CredentialHelper().install(at: CredentialHelper.location(in: storage))
+                  })
     }
 
     init(home: String, storage: String, environment: [String: String] = [:], projectDirectory: String? = nil,
@@ -107,7 +109,7 @@ actor DesktopRouteService {
             return try snapshot(context(policy: policy, root: root), didWrite: false, accountID: accountID)
         } catch let error as RouteProblem {
             return .init(source: .conflict, path: path, detail: error.message, canRestore: false)
-        } catch let error as RouteCredentialVault.VaultError {
+        } catch let error as FileCredentialVault.VaultError {
             return .init(source: tool == .claude ? .conflict : .unknown, path: path,
                          detail: error.localizedDescription, canRestore: false)
         } catch {
@@ -116,7 +118,7 @@ actor DesktopRouteService {
     }
 
     func apply(_ tool: ClientTool, model: String, key: String, accountID: Int64? = nil) throws -> RouteSnapshot {
-        guard RoutePolicy.validModel(model), RouteCredentialVault.validKey(key) else {
+        guard RoutePolicy.validModel(model), FileCredentialVault.validKey(key) else {
             throw RouteProblem("模型或 API Key 格式无效。")
         }
         return try withMutation(tool) { context in try self.apply(context, model: model, key: key, accountID: accountID, reusing: nil) }
@@ -253,10 +255,6 @@ actor DesktopRouteService {
         return false
     }
 
-    private func scope(path: String, tool: ClientTool) -> String {
-        routeDigest(Data((tool.rawValue + "\0" + path).utf8))
-    }
-
     private func context(policy: RoutePolicy, root selectedRoot: String? = nil, journal suppliedJournal: RouteJournal? = nil,
                          reconcile: Bool = false) throws -> Context {
         let root = try selectedRoot ?? configRoot(for: policy)
@@ -268,7 +266,7 @@ actor DesktopRouteService {
         if policy.tool == .codex, let profile = try document.value(at: ["profile"]), profile != .string("") {
             throw RouteProblem("用户配置选择了 Codex 命名 profile。请先核对该 profile 的模型和路由覆盖。")
         }
-        let scope = scope(path: path, tool: policy.tool)
+        let scope = RouteJournal.scope(path: path, tool: policy.tool)
         var journal = suppliedJournal
         if journal == nil, let directory = try RouteDirectory.open(storage + "/Routes/" + scope, privateMode: true) {
             journal = RouteJournal(directory: directory, scope: scope, policy: policy, path: path, secrets: secrets)
@@ -323,7 +321,7 @@ actor DesktopRouteService {
         let root = try configRoot(for: policy)
         try validateOverrides(policy, root: root)
         let path = root + "/" + policy.fileName
-        let scope = scope(path: path, tool: tool)
+        let scope = RouteJournal.scope(path: path, tool: tool)
         guard let directory = try RouteDirectory.open(storage + "/Routes/" + scope, create: true, privateMode: true) else {
             throw RouteProblem.io
         }
@@ -446,7 +444,7 @@ actor DesktopRouteService {
                                            fields: fields, removedParents: [], newSelectionAccount: selectionAccount)
         try commit(transaction, context: context) {
             if transaction.newSelectionAccount != nil {
-                try self.saveSelection(model: model, key: key, accountID: accountID, id: id, for: policy.tool, helper: installedHelper)
+                try self.saveSelection(model: model, key: key, accountID: accountID, id: id, for: policy.tool)
             }
         }
         return try snapshot(self.context(policy: policy, root: context.root, journal: context.journal), didWrite: true, accountID: accountID)
@@ -709,15 +707,15 @@ actor DesktopRouteService {
         accountID.map(String.init) ?? "local"
     }
 
-    private func saveSelection(model: String, key: String, accountID: Int64?, id: UUID, for tool: ClientTool, helper: URL?) throws {
+    private func saveSelection(model: String, key: String, accountID: Int64?, id: UUID, for tool: ClientTool) throws {
         let account = id.uuidString.lowercased()
         let selection = RouteSelection(model: model, accountID: accountID, claudeKey: tool == .claude ? key : nil)
         let bytes = try JSONEncoder().encode(selection)
-        try secrets.add(bytes, .binding, account, nil)
-        if tool == .codex { try secrets.add(Data(key.utf8), .codexKey, account, helper) }
+        try secrets.add(bytes, .binding, account)
+        if tool == .codex { try secrets.add(Data(key.utf8), .codexKey, account) }
         guard let readback = try savedSelection(id, for: tool), readback.model == model, readback.key == key,
               readback.accountID == accountID else {
-            throw RouteCredentialVault.VaultError.unavailable
+            throw FileCredentialVault.VaultError.unavailable
         }
     }
 
@@ -733,7 +731,7 @@ actor DesktopRouteService {
         } else {
             key = selection.claudeKey
         }
-        guard let key, RouteCredentialVault.validKey(key) else { return nil }
+        guard let key, FileCredentialVault.validKey(key) else { return nil }
         return (selection.model, key, selection.accountID)
     }
 
@@ -741,38 +739,5 @@ actor DesktopRouteService {
         let account = id.uuidString.lowercased()
         secrets.remove(.binding, account)
         if tool == .codex { secrets.remove(.codexKey, account) }
-    }
-
-    private static func installHelper(in storage: String) throws -> URL {
-        let file = RouteCredentialVault.helperName
-        let source = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/" + file)
-        let packagedRequirement = try RouteCredentialVault.verifyHelper(at: source)
-        let path = storage + "/Credentials"
-        guard let directory = try RouteDirectory.open(path, create: true, privateMode: true) else { throw RouteProblem.io }
-        let installed = URL(fileURLWithPath: directory.path).appendingPathComponent(file)
-        // The sealed helper is a standalone executable, so copying its bytes preserves the nested signature.
-        guard let packaged = try? Data(contentsOf: source) else { throw RouteCredentialVault.VaultError.invalidHelper }
-        return try directory.withLock("lock") {
-            let old = try directory.read(file, limit: 32 * 1024 * 1024, privateMode: 0o700)
-            if old.version.bytes != packaged {
-                if old.version.bytes != nil {
-                    let installedRequirement = try RouteCredentialVault.verifyHelper(at: installed)
-                    guard installedRequirement == packagedRequirement else {
-                        throw RouteCredentialVault.VaultError.invalidHelper
-                    }
-                }
-                let stage = ".helper-" + UUID().uuidString
-                try directory.replace(file, with: .init(packaged, mode: 0o700), expected: old, limit: 32 * 1024 * 1024, stage: stage, beforePublish: {
-                    let candidate = installed.deletingLastPathComponent().appendingPathComponent(stage)
-                    guard try RouteCredentialVault.verifyHelper(at: candidate) == packagedRequirement else {
-                        throw RouteCredentialVault.VaultError.invalidHelper
-                    }
-                })
-            }
-            guard try RouteCredentialVault.verifyHelper(at: installed) == packagedRequirement else {
-                throw RouteCredentialVault.VaultError.invalidHelper
-            }
-            return installed
-        }
     }
 }

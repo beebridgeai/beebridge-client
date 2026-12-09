@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import BeeBridgeDesktop
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 final class ViewsToolContextTests: XCTestCase {
     func testProfileIsSpecificToCodexWhenEditingOrSavingALocation() {

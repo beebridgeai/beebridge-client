@@ -2,37 +2,37 @@ import CryptoKit
 import Darwin
 import Foundation
 
-struct RouteProblem: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
+public struct RouteProblem: LocalizedError {
+    public let message: String
+    public var errorDescription: String? { message }
+    public init(_ message: String) { self.message = message }
 
-    static let invalid = Self("配置文件格式无效或含有重复字段。请检查原文件。")
-    static let unsafe = Self("配置或备份路径的归属、权限或文件类型不安全。请检查路径。")
-    static let io = Self("无法读取或写入本机配置。请检查文件权限和磁盘空间。")
-    static let drift = Self("配置在操作期间发生变化。请刷新状态后重试。")
-    static let damaged = Self("本机配置事务或备份无法验证。请保留本机备份。")
-    static let noRestore = Self("未找到可恢复的蜂桥本机备份。")
-    static let changedRestore = Self("预览后配置或备份已变化。请重新预览并确认。")
-    static let interrupted = Self("上一次切换尚未完成，而且原文件已经变化。请保留备份并检查配置。")
+    public static let invalid = Self("配置文件格式无效或含有重复字段。请检查原文件。")
+    public static let unsafe = Self("配置或备份路径的归属、权限或文件类型不安全。请检查路径。")
+    public static let io = Self("无法读取或写入本机配置。请检查文件权限和磁盘空间。")
+    public static let drift = Self("配置在操作期间发生变化。请刷新状态后重试。")
+    public static let damaged = Self("本机配置事务或备份无法验证。请保留本机备份。")
+    public static let noRestore = Self("未找到可恢复的蜂桥本机备份。")
+    public static let changedRestore = Self("预览后配置或备份已变化。请重新预览并确认。")
+    public static let interrupted = Self("上一次切换尚未完成，而且原文件已经变化。请保留备份并检查配置。")
 }
 
-func routeDigest(_ data: Data) -> String {
+public func routeDigest(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
-struct RouteFileVersion: Codable, Equatable {
-    let bytes: Data?
-    let mode: UInt16?
-    let digest: String
+public struct RouteFileVersion: Codable, Equatable {
+    public let bytes: Data?
+    public let mode: UInt16?
+    public let digest: String
 
-    init(_ bytes: Data? = nil, mode: UInt16? = nil) {
+    public init(_ bytes: Data? = nil, mode: UInt16? = nil) {
         self.bytes = bytes
         self.mode = mode
         digest = routeDigest(bytes ?? Data())
     }
 
-    var valid: Bool {
+    public var valid: Bool {
         (bytes == nil) == (mode == nil) && (mode ?? 0) <= 0o777 &&
             (bytes?.count ?? 0) <= RouteDirectory.configLimit && digest == routeDigest(bytes ?? Data())
     }
@@ -66,12 +66,12 @@ private struct RouteFileIdentity: Equatable {
     }
 }
 
-struct RouteFileRead: Equatable {
-    let version: RouteFileVersion
+public struct RouteFileRead: Equatable {
+    public let version: RouteFileVersion
     fileprivate let identity: RouteFileIdentity?
-    static let missing = Self(version: .init(), identity: nil)
+    public static let missing = Self(version: .init(), identity: nil)
 
-    var stamp: String {
+    public var stamp: String {
         guard let identity else { return "missing" }
         return "\(version.digest):\(identity.device):\(identity.inode):\(identity.mode):\(identity.changedSeconds):\(identity.changedNanos)"
     }
@@ -79,14 +79,14 @@ struct RouteFileRead: Equatable {
 
 /// Keep lookups and the eventual replacement relative to a directory descriptor. Walking
 /// the path with O_NOFOLLOW rejects symlinks rather than following a later path change.
-final class RouteDirectory {
-    static let configLimit = 8 * 1024 * 1024
-    let path: String
+public final class RouteDirectory {
+    public static let configLimit = 8 * 1024 * 1024
+    public let path: String
     private let descriptor: Int32
 
     deinit { close(descriptor) }
 
-    static func cleanPath(_ input: String) throws -> String {
+    public static func cleanPath(_ input: String) throws -> String {
         guard input.hasPrefix("/"), !input.utf8.contains(0) else { throw RouteProblem.unsafe }
         var parts = [Substring]()
         for part in input.split(separator: "/") {
@@ -102,13 +102,13 @@ final class RouteDirectory {
     }
 
     /// Use the filesystem spelling of existing components, including on case-insensitive APFS.
-    static func scopedPath(_ path: String) throws -> String {
+    public static func scopedPath(_ path: String) throws -> String {
         let (canonical, descriptor) = try walk(path, create: false)
         if let descriptor { close(descriptor) }
         return canonical
     }
 
-    static func open(_ path: String, create: Bool = false, privateMode: Bool = false) throws -> RouteDirectory? {
+    public static func open(_ path: String, create: Bool = false, privateMode: Bool = false) throws -> RouteDirectory? {
         var (canonical, fd) = try walk(path, create: create)
         guard let descriptor = fd else { return nil }
         defer { if let fd { close(fd) } }
@@ -169,7 +169,7 @@ final class RouteDirectory {
         return path
     }
 
-    func read(_ name: String, limit: Int = configLimit, privateMode: UInt16? = nil) throws -> RouteFileRead {
+    public func read(_ name: String, limit: Int = configLimit, privateMode: UInt16? = nil) throws -> RouteFileRead {
         let fd = openat(descriptor, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0, errno == ENOENT { return .missing }
         guard fd >= 0 else { throw RouteProblem.unsafe }
@@ -193,22 +193,34 @@ final class RouteDirectory {
         return RouteFileRead(version: .init(data, mode: mode), identity: initial)
     }
 
-    func withLock<T>(_ name: String, _ operation: () throws -> T) throws -> T {
+    public func withLock<T>(_ name: String, _ operation: () throws -> T) throws -> T {
+        let lock = try lockFile(name)
+        defer { try? lock.close() }
+        return try operation()
+    }
+
+    public func lockFile(_ name: String) throws -> FileHandle {
         let fd = openat(descriptor, name, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw RouteProblem.unsafe }
-        defer { close(fd) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let info = try fileIdentity(fd)
         guard info.mode & 0o777 == 0o600 else { throw RouteProblem.unsafe }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             throw RouteProblem("另一项本机配置操作正在进行。请稍后重试。")
         }
-        defer { _ = flock(fd, LOCK_UN) }
         guard try namedIdentity(name) == fileIdentity(fd) else { throw RouteProblem.drift }
-        return try operation()
+        return handle
+    }
+
+    public func names() throws -> [String] {
+        try verifyDirectory()
+        let names = try FileManager.default.contentsOfDirectory(atPath: path)
+        try verifyDirectory()
+        return names
     }
 
     /// Publish the staged file only after verifying the currently named file matches the read snapshot.
-    func replace(
+    public func replace(
         _ name: String, with version: RouteFileVersion, expected: RouteFileRead,
         limit: Int = configLimit, stage: String = ".beebridge-" + UUID().uuidString,
         beforePublish: (() throws -> Void)? = nil, didPublish: (() -> Void)? = nil
@@ -255,12 +267,12 @@ final class RouteDirectory {
         guard try read(name, limit: limit).version == version else { throw RouteProblem.drift }
     }
 
-    func removeStage(_ name: String) throws {
+    public func removeStage(_ name: String) throws {
         guard try namedIdentity(name) != nil else { return }
         guard unlinkat(descriptor, name, 0) == 0, fsync(descriptor) == 0 else { throw RouteProblem.io }
     }
 
-    func compare(_ name: String, expected: RouteFileRead, limit: Int = configLimit) throws {
+    public func compare(_ name: String, expected: RouteFileRead, limit: Int = configLimit) throws {
         guard try read(name, limit: limit) == expected else { throw RouteProblem.drift }
         try verifyDirectory()
         guard try namedIdentity(name) == expected.identity else { throw RouteProblem.drift }
@@ -304,6 +316,6 @@ final class RouteDirectory {
         }
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
         var entry: acl_entry_t?
-        guard acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) == 0 else { throw RouteProblem.unsafe }
+        guard acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) == -1, errno == EINVAL else { throw RouteProblem.unsafe }
     }
 }

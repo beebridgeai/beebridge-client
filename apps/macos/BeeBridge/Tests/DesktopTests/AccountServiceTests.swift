@@ -1,7 +1,9 @@
 import Foundation
-import Security
 import XCTest
 @testable import BeeBridgeDesktop
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 final class AccountServiceTests: XCTestCase {
     @MainActor
@@ -39,7 +41,7 @@ final class AccountServiceTests: XCTestCase {
         XCTAssertEqual(restored.expiresAt, connected.expiresAt)
         XCTAssertEqual(restored.quotaPerUSD, connected.quotaPerUSD)
         XCTAssertEqual(fixture.requests.count, 2)
-        XCTAssertEqual(fixture.vault.count, 1)
+        XCTAssertEqual(try fixture.credentialCount(), 1)
     }
 
     @MainActor
@@ -73,7 +75,7 @@ final class AccountServiceTests: XCTestCase {
         let fixture = try AccountFixture()
         let connected = try await fixture.service.connect()
         let snapshot = try XCTUnwrap(fixture.snapshotFile.load())
-        try fixture.keychain.savePAT(AccountStoredPAT(token: connected.pat, expiresAt: Date.distantPast),
+        try fixture.credentials.savePAT(AccountStoredPAT(token: connected.pat, expiresAt: Date.distantPast),
                                      accountID: snapshot.id, credentialID: snapshot.credentialID)
         let service = fixture.makeService()
         let expired = try XCTUnwrap(service.restore())
@@ -141,7 +143,7 @@ final class AccountServiceTests: XCTestCase {
         try fixture.service.disconnect()
         XCTAssertNil(try reopened.cachedModelKey(accountID: 41, keyID: 42))
         XCTAssertNil(try reopened.restore())
-        XCTAssertEqual(fixture.vault.count, 0)
+        XCTAssertEqual(try fixture.credentialCount(), 0)
         XCTAssertEqual(fixture.requests.count, 8)
     }
 
@@ -183,7 +185,7 @@ final class AccountServiceTests: XCTestCase {
         XCTAssertEqual(current.id, 52)
         XCTAssertEqual(try fixture.snapshotFile.load()?.id, 52)
         XCTAssertEqual(fixture.requests, ["GET /api/user/self", "GET /api/status"])
-        XCTAssertEqual(fixture.vault.count, 1)
+        XCTAssertEqual(try fixture.credentialCount(), 1)
     }
 
     @MainActor
@@ -217,7 +219,7 @@ final class AccountServiceTests: XCTestCase {
         await expectCancellation { _ = try await models.value }
         XCTAssertEqual(try fixture.snapshotFile.load()?.id, 52)
         XCTAssertNil(try fixture.service.cachedModelKey(accountID: 41, keyID: 42))
-        XCTAssertEqual(fixture.vault.count, 1)
+        XCTAssertEqual(try fixture.credentialCount(), 1)
         let fresh = try await fixture.service.refresh(current)
         XCTAssertEqual(fresh.quota, 2)
     }
@@ -248,7 +250,7 @@ final class AccountServiceTests: XCTestCase {
     func testFailedSnapshotWriteRollsBackStagedPAT() async throws {
         let fixture = try AccountFixture(blockSnapshotDirectory: true)
         await expect(.localStorage) { _ = try await fixture.service.connect() }
-        XCTAssertEqual(fixture.vault.count, 0)
+        XCTAssertEqual(try fixture.credentialCount(), 0)
     }
 
     @MainActor
@@ -277,8 +279,12 @@ final class AccountServiceTests: XCTestCase {
 final class AccountFixture {
     let directory: URL
     let snapshotFile: AccountSnapshotFile
-    fileprivate let vault = AccountTestVault()
-    var keychain: AccountKeychain { AccountKeychain(operations: vault.operations) }
+    var credentials: AccountCredentials { AccountCredentials(vault: FileCredentialVault(home: directory.path)) }
+
+    func credentialCount() throws -> Int {
+        let file = try credentials.vault.load()
+        return file.pats.values.reduce(0) { $0 + $1.count } + file.modelKeys.values.reduce(0) { $0 + $1.count }
+    }
     var requests = [String]()
     var reply: ((URLRequest) async throws -> (Int, String))?
     var authorization: (() async throws -> AccountOAuthToken)?
@@ -295,7 +301,7 @@ final class AccountFixture {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
-    func makeService() -> DesktopAccountService {
+    func makeService(snapshotFile: AccountSnapshotFile? = nil) -> DesktopAccountService {
         let api = AccountAPI(http: AccountHTTP { [unowned self] request in
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(url.host, "api.beeaicloud.com")
@@ -311,7 +317,7 @@ final class AccountFixture {
         return DesktopAccountService(authorize: { [unowned self] in
             if let authorization { return try await authorization() }
             return token
-        }, api: api, keychain: keychain, snapshotFile: snapshotFile)
+        }, api: api, credentials: credentials, snapshotFile: snapshotFile ?? self.snapshotFile)
     }
 
     func defaultReply(_ request: URLRequest) throws -> (Int, String) {
@@ -327,48 +333,6 @@ final class AccountFixture {
     func profile(id: Int64, quota: Int64) -> (Int, String) {
         (200, #"{"success":true,"data":{"id":\#(id),"username":"fixture","display_name":"测试账户 \#(id)","quota":\#(quota)}}"#)
     }
-}
-
-private final class AccountTestVault {
-    private var data = [String: [String: Data]]()
-    var count: Int { data.values.reduce(0) { $0 + $1.count } }
-
-    var operations: AccountKeychain.Operations {
-        AccountKeychain.Operations(copy: { [self] attributes, result in
-            guard let value = data[service(attributes)]?[account(attributes) ?? ""] else { return errSecItemNotFound }
-            result?.pointee = value as CFData
-            return errSecSuccess
-        }, update: { [self] attributes, changes in
-            let service = service(attributes)
-            guard let account = account(attributes), data[service]?[account] != nil else { return errSecItemNotFound }
-            data[service]?[account] = dictionary(changes)[kSecValueData] as? Data
-            return errSecSuccess
-        }, add: { [self] attributes in
-            let service = service(attributes)
-            guard let account = account(attributes), let value = dictionary(attributes)[kSecValueData] as? Data else {
-                return errSecParam
-            }
-            guard data[service]?[account] == nil else { return errSecDuplicateItem }
-            data[service, default: [:]][account] = value
-            return errSecSuccess
-        }, delete: { [self] attributes in
-            let service = service(attributes)
-            if let account = account(attributes) {
-                return data[service]?.removeValue(forKey: account) == nil ? errSecItemNotFound : errSecSuccess
-            }
-            return data.removeValue(forKey: service) == nil ? errSecItemNotFound : errSecSuccess
-        })
-    }
-
-    private func service(_ attributes: CFDictionary) -> String {
-        dictionary(attributes)[kSecAttrService] as? String ?? ""
-    }
-
-    private func account(_ attributes: CFDictionary) -> String? {
-        dictionary(attributes)[kSecAttrAccount] as? String
-    }
-
-    private func dictionary(_ attributes: CFDictionary) -> NSDictionary { attributes as NSDictionary }
 }
 
 @MainActor

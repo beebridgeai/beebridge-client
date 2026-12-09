@@ -1,4 +1,7 @@
 import Foundation
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 @MainActor
 final class DesktopAccountService {
@@ -10,7 +13,7 @@ final class DesktopAccountService {
 
     private let authorize: @MainActor () async throws -> AccountOAuthToken
     private let api: AccountAPI
-    private let keychain: AccountKeychain
+    private let credentials: AccountCredentials
     private let snapshotFile: AccountSnapshotFile
     private var active: AccountSnapshot?
     private var invalidCredentialID: UUID?
@@ -21,29 +24,30 @@ final class DesktopAccountService {
     convenience init() {
         let http = AccountHTTP()
         let oauth = AccountOAuth(http: http)
-        self.init(authorize: oauth.authorize, api: AccountAPI(http: http), keychain: AccountKeychain(),
+        self.init(authorize: oauth.authorize, api: AccountAPI(http: http), credentials: AccountCredentials(vault: FileCredentialVault()),
                   snapshotFile: AccountSnapshotFile(url: AccountSnapshotFile.defaultURL))
     }
 
     init(authorize: @escaping @MainActor () async throws -> AccountOAuthToken, api: AccountAPI,
-         keychain: AccountKeychain, snapshotFile: AccountSnapshotFile) {
+         credentials: AccountCredentials, snapshotFile: AccountSnapshotFile) {
         self.authorize = authorize
         self.api = api
-        self.keychain = keychain
+        self.credentials = credentials
         self.snapshotFile = snapshotFile
     }
 
-    /// Restores cached metadata and the Keychain PAT offline, including a locally expired session.
-    /// Authenticated requests reject that session before sending it.
+    var cachedSnapshot: AccountSnapshot? { active }
+
     var snapshotUpdatedAt: Date? {
         try? snapshotFile.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
+    /// Restores cached metadata and the PAT offline. Authenticated requests reject an expired session.
     func restore() throws -> AccountConnection? {
         cancel()
         active = try snapshotFile.load()
         guard let active else { return nil }
-        guard let pat = try keychain.readPAT(accountID: active.id, credentialID: active.credentialID) else {
+        guard let pat = try credentials.readPAT(accountID: active.id, credentialID: active.credentialID) else {
             throw DesktopAccountError.invalidPAT
         }
         return active.connection(pat: pat)
@@ -82,17 +86,17 @@ final class DesktopAccountService {
         guard session.expiresAt > Date() else { throw DesktopAccountError.invalidPAT }
         let next = makeSnapshot(session, credentialID: UUID())
         // The new credential is staged separately so a failed file write leaves the prior connection usable.
-        try keychain.savePAT(AccountStoredPAT(token: session.pat, expiresAt: session.expiresAt),
+        try credentials.savePAT(AccountStoredPAT(token: session.pat, expiresAt: session.expiresAt),
                              accountID: next.id, credentialID: next.credentialID)
         do {
             try snapshotFile.save(next)
         } catch {
-            try? keychain.removePAT(accountID: next.id, credentialID: next.credentialID)
+            try? credentials.removePAT(accountID: next.id, credentialID: next.credentialID)
             throw error
         }
         active = next
         invalidCredentialID = nil
-        if let previous { try? keychain.removePAT(accountID: previous.id, credentialID: previous.credentialID) }
+        if let previous { try? credentials.removePAT(accountID: previous.id, credentialID: previous.credentialID) }
         return session
     }
 
@@ -149,7 +153,7 @@ final class DesktopAccountService {
         let models = try await authenticated(context) { try await load(key) }
         try check(context)
         if cacheKeyForEmptyCatalog || !models.isEmpty {
-            try keychain.saveModelKey(key, accountID: session.id, keyID: keyID)
+            try credentials.saveModelKey(key, accountID: session.id, keyID: keyID)
         }
         return models
     }
@@ -158,21 +162,20 @@ final class DesktopAccountService {
         let context = try begin(session)
         let key = try await authenticated(context) { try await api.revealKey(pat: session.pat, keyID: keyID) }
         try check(context)
-        try keychain.saveModelKey(key, accountID: session.id, keyID: keyID)
+        try credentials.saveModelKey(key, accountID: session.id, keyID: keyID)
         return key
     }
 
     /// Reads the cached Key for the specified account and binding without contacting BeeBridge.
     func cachedModelKey(accountID: Int64, keyID: Int64) throws -> String? {
         guard accountID > 0, keyID > 0 else { throw DesktopAccountError.invalidKeySelection }
-        return try keychain.readModelKey(accountID: accountID, keyID: keyID)
+        return try credentials.readModelKey(accountID: accountID, keyID: keyID)
     }
 
     func disconnect() throws {
         cancel()
         guard let current = try active ?? snapshotFile.load() else { return }
-        try keychain.removeModelKeys(accountID: current.id)
-        try keychain.removePAT(accountID: current.id, credentialID: current.credentialID)
+        try credentials.disconnect(accountID: current.id, credentialID: current.credentialID)
         invalidCredentialID = current.credentialID
         try snapshotFile.remove()
         active = nil
@@ -188,7 +191,7 @@ final class DesktopAccountService {
         try Task.checkCancellation()
         guard login == nil, let active, active.id == session.id else { throw CancellationError() }
         let context = RequestContext(session: session, credentialID: active.credentialID, generation: generation)
-        guard let current = try keychain.readPAT(accountID: session.id, credentialID: active.credentialID) else {
+        guard let current = try credentials.readPAT(accountID: session.id, credentialID: active.credentialID) else {
             throw DesktopAccountError.invalidPAT
         }
         guard current.token == session.pat, current.expiresAt == session.expiresAt else { throw CancellationError() }

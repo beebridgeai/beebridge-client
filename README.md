@@ -16,7 +16,7 @@ macOS 14 或更新版本可从源码构建。正式签名与公证的 Universal 
 2. 在系统浏览器登录蜂桥，核对账户资料、用量和 API Key 相关权限，然后确认授权。
 3. 回到桌面端即可查看钱包余额和账户用量。给工具接入蜂桥时，选择该工具要用的模型 API Key，再确认应用配置。
 
-桌面端使用 OAuth 2.0 与 PKCE 完成授权，并把账户访问令牌保存在 macOS 钥匙串中。授权失效后，可从账户菜单选择「重新连接蜂桥账户…」。[客户端账户协议](docs/client-contract.md)
+桌面端使用 OAuth 2.0 与 PKCE 完成授权。账户访问令牌和已选用的模型 Key 以明文保存在 `~/.beebridge/credentials.json`。文件只允许当前用户读写，同一用户下有权访问这个目录的程序也能读取。旧版升级后，在连接中心确认一次迁移即可沿用已有登录和工具配置。授权失效后，可从账户菜单选择「重新连接蜂桥账户…」。[客户端账户协议](docs/client-contract.md)
 
 ## 界面预览
 
@@ -57,7 +57,7 @@ macOS 14 或更新版本可从源码构建。正式签名与公证的 Universal 
 ```sh
 git clone https://github.com/beebridgeai/beebridge-client.git
 cd beebridge-client
-BEEBRIDGE_TEST_TEMP_KEYCHAIN=1 swift test --package-path apps/macos/BeeBridge --force-resolved-versions
+swift test --package-path apps/macos/BeeBridge --force-resolved-versions
 open apps/macos/BeeBridge/BeeBridge.xcodeproj
 ```
 

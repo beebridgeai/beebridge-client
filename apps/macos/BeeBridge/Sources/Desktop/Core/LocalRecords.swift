@@ -5,7 +5,7 @@ struct ToolBinding: Codable, Equatable {
     let model: String
 }
 
-/// Account-scoped selections and local events. Credentials belong to the Keychain.
+/// Account-scoped selections and local events.
 struct LocalRecords: Codable {
     private var storedContexts: [String: DesktopToolContext]?
     var contexts: [ClientTool: DesktopToolContext] {
@@ -20,6 +20,7 @@ struct LocalRecords: Codable {
         storedContexts = updated
     }
     private var bindings: [String: [String: ToolBinding]] = [:]
+    var bindingAccountIDs: Set<Int64> { Set(bindings.keys.compactMap { Int64($0) }) }
     private(set) var events: [DesktopEvent] = []
 
     func binding(accountID: Int64, tool: ClientTool) -> ToolBinding? {

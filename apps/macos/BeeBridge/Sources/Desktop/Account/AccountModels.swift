@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 struct AccountConnection: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     let id: Int64
@@ -38,7 +37,6 @@ enum DesktopAccountError: LocalizedError, Equatable {
     case authorizationRejected
     case exchangeUncertain
     case localStorage
-    case keychain(OSStatus)
 
     var requiresReconnect: Bool { self == .invalidPAT }
 
@@ -62,7 +60,6 @@ enum DesktopAccountError: LocalizedError, Equatable {
         case .authorizationRejected: "蜂桥无法完成本次授权。"
         case .exchangeUncertain: "无法确认授权结果，请在蜂桥「安全与访问」核对访问令牌。"
         case .localStorage: "无法读取或保存本机账户信息。"
-        case let .keychain(status): "无法访问系统钥匙串（\(status)）。"
         }
     }
 }

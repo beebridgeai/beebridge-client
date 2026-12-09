@@ -13,7 +13,7 @@ struct DesktopWindowView: View {
     }
 
     private var canRefresh: Bool {
-        !isPresentingSheet && (store.page == .home || canRefreshAccount)
+        !isPresentingSheet && !store.credentialsPending && (store.page == .home || canRefreshAccount)
     }
 
     private var refreshTitle: String {
@@ -35,6 +35,7 @@ struct DesktopWindowView: View {
             let compact = proxy.size.width < 660
             HStack(spacing: 0) {
                 desktopSidebar(compact: compact)
+                    .disabled(store.credentialsPending)
                     .frame(width: compact ? 59 : (proxy.size.width < 850 ? 154 : 188))
                     .background {
                         DesktopPalette.sidebar
@@ -44,6 +45,17 @@ struct DesktopWindowView: View {
                     }
                 VStack(spacing: 0) {
                     scrollContent(padding: proxy.size.width < 780 ? 19 : 32)
+                        .disabled(store.credentialsPending)
+                    if store.credentialsPending {
+                        HStack {
+                            Text("完成凭据迁移后即可继续使用蜂桥。")
+                            Spacer()
+                            Button("迁移到本地文件", action: store.showCredentialMigration)
+                                .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                        }
+                        .padding(14)
+                        .background(DesktopPalette.sidebar)
+                    }
                     if let notice = store.notice {
                         HStack(spacing: 10) {
                             Image(systemName: "info.circle").accessibilityHidden(true)
@@ -91,7 +103,7 @@ struct DesktopWindowView: View {
                     Label("账户与设置", systemImage: "ellipsis.circle")
                 }
                 .help("账户与设置")
-                .disabled(isPresentingSheet)
+                .disabled(isPresentingSheet || store.credentialsPending)
             }
         }
         .toolbarBackground(.hidden, for: .windowToolbar)
