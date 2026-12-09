@@ -25,11 +25,12 @@ enum ToolSource: String, Codable, Sendable { case official, bee, other, unknown,
 enum DesktopPage: String, CaseIterable { case home, usage, history }
 enum DesktopSheet: Identifiable, Equatable {
     case account, bind(ClientTool), conflict(ClientTool), install(DesktopInstallTarget)
-    case claudeDesktopGateway, claudeDesktopRestore
+    case claudeDesktopGateway, claudeDesktopRestore, credentialMigration
 
     var id: String {
         switch self {
         case .account: return "account"
+        case .credentialMigration: return "credential-migration"
         case .bind(let tool): return "bind/" + tool.id
         case .conflict(let tool): return "conflict/" + tool.id
         case .install(let target): return "install/" + target.id

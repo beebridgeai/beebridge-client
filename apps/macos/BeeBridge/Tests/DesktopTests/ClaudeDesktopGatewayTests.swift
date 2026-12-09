@@ -246,13 +246,13 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         XCTAssertEqual(store.selectedKeyID, 30)
         XCTAssertTrue(store.models.isEmpty)
         XCTAssertTrue(store.canPrepareClaudeDesktopGateway)
-        XCTAssertEqual(try fixture.account.keychain.readModelKey(accountID: 41, keyID: 30), "sk-SyntheticGateway30")
-        XCTAssertNil(try fixture.account.keychain.readModelKey(accountID: 42, keyID: 30))
+        XCTAssertEqual(try fixture.account.credentials.readModelKey(accountID: 41, keyID: 30), "sk-SyntheticGateway30")
+        XCTAssertNil(try fixture.account.credentials.readModelKey(accountID: 42, keyID: 30))
         store.selectKey(40)
         try await eventually { !store.busyBinding }
         XCTAssertFalse(store.canApplyClaudeDesktopGateway)
         XCTAssertNil(store.claudeDesktopImportProfile())
-        XCTAssertNil(try fixture.account.keychain.readModelKey(accountID: 41, keyID: 40))
+        XCTAssertNil(try fixture.account.credentials.readModelKey(accountID: 41, keyID: 40))
         try fixture.assertOriginalFiles()
 
         store.selectKey(30)
@@ -290,7 +290,7 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         XCTAssertFalse(store.hasVerifiedClaudeDesktopKey)
         XCTAssertNil(store.claudeDesktopImportProfile())
         XCTAssertNil(store.claudeDesktopResult)
-        XCTAssertNil(try fixture.account.keychain.readModelKey(accountID: 42, keyID: 30))
+        XCTAssertNil(try fixture.account.credentials.readModelKey(accountID: 42, keyID: 30))
         try fixture.assertOriginalFiles(recordsUnchanged: false)
     }
 

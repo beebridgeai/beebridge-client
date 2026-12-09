@@ -27,7 +27,7 @@ swift test --package-path apps/macos/BeeBridge
 xcodebuild -project apps/macos/BeeBridge/BeeBridge.xcodeproj -scheme BeeBridge -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/macos-xcode 'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO build
 ```
 
-原生界面、OAuth、配置事务、安装适配和用量聚合位于 `Sources/Desktop/`。应用与 Codex 助手在 `Sources/CredentialVault/` 共用 Keychain 访问实现。公开分发前应验证经同一团队签名的两者在升级后仍能读取已保存的凭据。
+原生界面、OAuth、配置事务、安装适配和用量聚合位于 `Sources/Desktop/`。应用与 Codex 助手在 `Sources/CredentialVault/` 共用本地凭据文件的读取实现。Codex 按绑定 ID 调用已安装的助手。发布验收须使用同一团队签名的升级包验证原配置能继续取 Key。
 
 ## 正式接入
 
@@ -35,7 +35,7 @@ xcodebuild -project apps/macos/BeeBridge/BeeBridge.xcodeproj -scheme BeeBridge -
 
 模型 API 和原生账户接口使用 `api.beeaicloud.com`。上线前核验同域 `GET /desktop/v1/usage` 的聚合转发，用两个测试账号核验权限、数据归属、历史覆盖和缓存命中率。支持精确时间窗口的服务端按消费事件时间聚合近 24 小时、今天和昨天的金额、请求、Tokens 和有配对计量的缓存命中率，返回小时和模型小计。遇到旧服务端或可识别的网关首页时，客户端仍可用现有本人接口显示可核实的指标，并标注部分覆盖。缺少可靠计量的日期显示未知。配置回读和真实客户端发起的模型请求分别验收。
 
-账户、工具状态和加密事务备份放在当前用户 Application Support 的 BeeBridge 目录，模型凭据和备份加密密钥由 Keychain 保管。Claude Code 使用其用户设置中的认证字段。配置冲突时可核对受管字段，恢复第三方基线会返回原服务。
+账户摘要、工具状态和加密事务备份放在当前用户 Application Support 的 BeeBridge 目录。账户令牌、模型 Key、工具绑定和备份解密密钥保存在 `~/.beebridge/credentials.json`。目录权限为 `0700`，文件权限为 `0600`。文件内容可由当前用户读取，分享配置或诊断资料时请排除它。旧版用户在连接中心确认迁移，macOS 可能要求授权访问旧钥匙串条目。Claude Code 使用其用户设置中的认证字段。配置冲突时可核对受管字段，恢复第三方基线会返回原服务。
 
 ## 发包
 

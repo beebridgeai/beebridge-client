@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import Security
 #if SWIFT_PACKAGE
 import CredentialVault
 #endif
@@ -520,31 +519,6 @@ final class ToolRouteTests: XCTestCase {
         _ = try await service.restore(.claude)
         _ = try await service.reactivate(.claude, accountID: 2)
         XCTAssertEqual(try parse(fixture.config(.claude), .claude).value(at: ["model"]), .string("second-account"))
-    }
-
-    func testTemporaryFileKeychainAcceptsAppOnlyACL() throws {
-        guard ProcessInfo.processInfo.environment["BEEBRIDGE_TEST_TEMP_KEYCHAIN"] == "1" else {
-            throw XCTSkip("Set BEEBRIDGE_TEST_TEMP_KEYCHAIN=1 to test an explicit temporary Keychain outside the shell sandbox")
-        }
-        // Explicit handle for an isolated file-based keychain. Never change the user's search list or default.
-        let fixture = try ToolRouteFixture()
-        let path = fixture.home.appendingPathComponent("test.keychain-db").path
-        let password = Data("synthetic-keychain-password".utf8)
-        var ref: SecKeychain?
-        let status = password.withUnsafeBytes { bytes in
-            SecKeychainCreate(path, UInt32(bytes.count), bytes.baseAddress, false, nil, &ref)
-        }
-        guard status == errSecSuccess, let keychain = ref else {
-            XCTFail("Creating temporary Keychain failed with status \(status)")
-            return
-        }
-        defer { _ = SecKeychainDelete(keychain) }
-        let account = UUID().uuidString
-        let data = Data(firstKey.utf8)
-        try RouteCredentialVault.add(data, to: .binding, account: account, keychain: keychain)
-        XCTAssertEqual(try RouteCredentialVault.read(.binding, account: account, keychain: keychain), data)
-        XCTAssertNil(try RouteCredentialVault.read(.codexKey, account: account, keychain: keychain))
-        XCTAssertThrowsError(try RouteCredentialVault.add(data, to: .codexKey, account: account, keychain: keychain))
     }
 
     func testScopedPathClosesExistingDirectoryDescriptors() throws {
@@ -1200,7 +1174,7 @@ private final class MemorySecrets: @unchecked Sendable {
 
     var access: RouteSecrets {
         .init(read: { item, account in self.lock.withLock { self.entries[item.rawValue + account] } },
-              add: { data, item, account, _ in
+              add: { data, item, account in
                   try self.lock.withLock {
                       let key = item.rawValue + account
                       guard self.entries[key] == nil else { throw TestFault.fixture }

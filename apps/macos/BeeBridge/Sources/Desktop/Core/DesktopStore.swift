@@ -1,6 +1,9 @@
 import AppKit
 import Combine
 import Foundation
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 @MainActor
 final class DesktopStore: ObservableObject {
@@ -9,6 +12,9 @@ final class DesktopStore: ObservableObject {
     @Published var page: DesktopPage = .home
     @Published var sheet: DesktopSheet?
     @Published var notice: String?
+    @Published private(set) var credentialsPending = false
+    @Published private(set) var migratingCredentials = false
+    @Published private(set) var migrationMessage: String?
     @Published private(set) var account: DesktopAccountInfo?
     @Published private(set) var accountMessage: String?
     @Published private(set) var busyAccount = false
@@ -54,21 +60,25 @@ final class DesktopStore: ObservableObject {
     private let recordsURL: URL
     private let claudeDesktopGateway: ClaudeDesktopGateway
     private let claudeDesktopLibrary: ClaudeDesktopGatewayLibrary?
+    private let credentialMigration: CredentialMigration?
+    private var credentialsReady: Bool { credentialMigration == nil || (started && !credentialsPending) }
 
     convenience init() {
         self.init(accounts: DesktopAccountService(), routes: DesktopRouteService(), installer: DesktopInstaller(),
                   stats: DesktopUsageService(), recordsURL: LocalRecords.location,
-                  claudeDesktopLibrary: ClaudeDesktopGatewayLibrary())
+                  claudeDesktopLibrary: ClaudeDesktopGatewayLibrary(), credentialMigration: CredentialMigration())
     }
     init(accounts: DesktopAccountService, routes: DesktopRouteService, installer: DesktopInstaller,
          stats: DesktopUsageService, recordsURL: URL, claudeDesktopGateway: ClaudeDesktopGateway = .init(),
-         claudeDesktopLibrary: ClaudeDesktopGatewayLibrary? = nil, inspectRoute: RouteInspection? = nil) {
+         claudeDesktopLibrary: ClaudeDesktopGatewayLibrary? = nil, inspectRoute: RouteInspection? = nil,
+         credentialMigration: CredentialMigration? = nil) {
         self.accounts = accounts; self.routes = routes; self.installer = installer; self.stats = stats; self.recordsURL = recordsURL
         self.inspectRoute = inspectRoute ?? { service, tool, accountID in
             try await service.inspect(tool, accountID: accountID)
         }
         self.claudeDesktopGateway = claudeDesktopGateway
         self.claudeDesktopLibrary = claudeDesktopLibrary
+        self.credentialMigration = credentialMigration
     }
     private var session: AccountConnection? {
         didSet {
@@ -109,6 +119,51 @@ final class DesktopStore: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        if let credentialMigration {
+            do {
+                finishMigration(try credentialMigration.prepare())
+            } catch {
+                credentialsPending = true
+                migrationMessage = error.localizedDescription
+                showCredentialMigration()
+            }
+            return
+        }
+        restoreAndDetect()
+    }
+
+    func showCredentialMigration() {
+        if credentialsPending { sheet = .credentialMigration }
+    }
+
+    func migrateCredentials() {
+        guard let credentialMigration, credentialsPending, sheet == .credentialMigration, !migratingCredentials else { return }
+        migratingCredentials = true
+        migrationMessage = nil
+        Task {
+            defer { migratingCredentials = false }
+            do {
+                let state = try await Task.detached { try await credentialMigration.migrateConfirmed() }.value
+                finishMigration(state)
+            } catch { migrationMessage = error.localizedDescription }
+        }
+    }
+
+    private func finishMigration(_ state: CredentialMigration.State) {
+        if state == .confirmationRequired {
+            credentialsPending = true
+            showCredentialMigration()
+            return
+        }
+        credentialsPending = false
+        if sheet == .credentialMigration { sheet = nil }
+        restoreAndDetect()
+        if state == .cleanupIncomplete {
+            notice = "本机凭据已迁移。部分旧钥匙串条目未能清理，仍保留在钥匙串中。"
+        }
+    }
+
+    private func restoreAndDetect() {
         do { records = try LocalRecords.load(from: recordsURL); history = records.events; contexts = records.contexts }
         catch { recordsWritable = false; notice = "本机记录无法读取，已保留原文件。" }
         do {
@@ -116,6 +171,13 @@ final class DesktopStore: ObservableObject {
                 accept(saved, at: accounts.snapshotUpdatedAt ?? .distantPast)
                 accountMessage = "显示上次保存的账户数据。"
             }
+        } catch DesktopAccountError.invalidPAT {
+            if let saved = accounts.cachedSnapshot {
+                account = accountInfo(id: saved.id, name: saved.name, quota: saved.quota, rate: saved.quotaPerUSD,
+                                      at: accounts.snapshotUpdatedAt ?? .distantPast)
+            }
+            needsReconnect = true
+            accountMessage = DesktopAccountError.invalidPAT.localizedDescription
         } catch { accountMessage = error.localizedDescription }
         detect()
         if session != nil { refresh() }
@@ -134,11 +196,13 @@ final class DesktopStore: ObservableObject {
         if requested == .home { fetchOverview() }
     }
     func detect() {
+        guard credentialsReady else { return }
         detectClaudeApp()
         detectTools()
     }
 
     func detectInstallation(_ target: DesktopInstallTarget) {
+        guard credentialsReady else { return }
         if target == .claudeApp { detectClaudeApp() }
         else { detectTools() }
     }
@@ -404,10 +468,14 @@ final class DesktopStore: ObservableObject {
         }
         if session?.id != value.id || (newAuthorization && sheet == .claudeDesktopGateway) { clearBinding() }
         session = value; needsReconnect = expired || (needsReconnect && !newAuthorization)
-        let usd = value.quotaPerUSD.flatMap { $0 > 0 ? Decimal(value.quota) / $0 : nil }
-        account = .init(id: value.id, name: value.name, balance: usd, updatedAt: date)
+        account = accountInfo(id: value.id, name: value.name, quota: value.quota, rate: value.quotaPerUSD, at: date)
+    }
+    private func accountInfo(id: Int64, name: String, quota: Int64, rate: Decimal?, at date: Date) -> DesktopAccountInfo {
+        let usd = rate.flatMap { $0 > 0 ? Decimal(quota) / $0 : nil }
+        return .init(id: id, name: name, balance: usd, updatedAt: date)
     }
     func connect() {
+        guard credentialsReady else { showCredentialMigration(); return }
         guard !busyAccount else { return }
         generation = UUID(); let epoch = generation
         accountMessage = nil; busyAccount = true
@@ -438,10 +506,11 @@ final class DesktopStore: ObservableObject {
         resetUsage(); clearBinding()
     }
     func disconnect() {
+        guard credentialsReady else { return }
         cancelLogin()
         do {
             try accounts.disconnect()
-            if let id = session?.id { records.forget(accountID: id); saveRecords() }
+            if let id = account?.id { records.forget(accountID: id); saveRecords() }
             account = nil; session = nil; accountMessage = nil; needsReconnect = false; sheet = nil
             notice = "账户已在此 Mac 断开。已配置工具可以从连接中心恢复。"
         } catch { accountMessage = error.localizedDescription }
@@ -572,6 +641,7 @@ final class DesktopStore: ObservableObject {
     }
 
     func dismissSheet() {
+        guard !migratingCredentials else { return }
         guard sheet?.isClaudeDesktopGateway != true || claudeDesktopOperation == nil else { return }
         pendingBinding = nil
         clearBinding()
@@ -638,6 +708,7 @@ final class DesktopStore: ObservableObject {
     }
 
     func recheckClaudeDesktopGateway() {
+        guard credentialsReady else { return }
         guard claudeDesktopOperation == nil else { return }
         claudeDesktopOperationError = nil
         refreshClaudeDesktopGateway()

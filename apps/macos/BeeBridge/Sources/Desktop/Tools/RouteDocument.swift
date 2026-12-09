@@ -1,5 +1,8 @@
 import Foundation
 import TOMLDecoder
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 // Number lexemes in JSON are kept verbatim. TOML numbers keep their native integer or float type.
 indirect enum RouteValue: Codable, Equatable {

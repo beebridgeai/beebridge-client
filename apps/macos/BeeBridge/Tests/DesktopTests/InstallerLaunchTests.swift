@@ -481,7 +481,7 @@ final class InstallerLaunchTests: XCTestCase {
             let storage = home.appendingPathComponent(UUID().uuidString)
             let routes = DesktopRouteService(home: home.path, storage: storage.path, environment: environment,
                                              secrets: .init(read: { _, _ in XCTFail("Unexpected secret read"); return nil },
-                                                            add: { _, _, _, _ in XCTFail("Unexpected secret write") },
+                                                            add: { _, _, _ in XCTFail("Unexpected secret write") },
                                                             remove: { _, _ in XCTFail("Unexpected secret removal") }),
                                              helper: { throw InstallerError.preparationFailed })
             let recordsURL = storage.appendingPathComponent("state.json")

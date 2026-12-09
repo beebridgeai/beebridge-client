@@ -2,6 +2,9 @@ import AppKit
 import CoreFoundation
 import CoreServices
 import Foundation
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 struct InstallStatus: Equatable, Sendable {
     enum State: Equatable, Sendable { case missing, verified, unverified }

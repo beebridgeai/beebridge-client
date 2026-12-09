@@ -1,4 +1,7 @@
 import Foundation
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 struct RouteRestorePreview: Identifiable, Sendable {
     struct Change: Identifiable, Sendable {

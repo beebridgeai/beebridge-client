@@ -1,6 +1,9 @@
 import Foundation
 import XCTest
 @testable import BeeBridgeDesktop
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 @MainActor
 final class DesktopBindingWorkflowTests: XCTestCase {

@@ -1,6 +1,9 @@
 import AppKit
 import Darwin
 import Foundation
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 struct ClaudeDesktopGatewayStatus: Equatable, Sendable {
     // The local picker points to BeeBridge. Claude owns the running deployment mode.

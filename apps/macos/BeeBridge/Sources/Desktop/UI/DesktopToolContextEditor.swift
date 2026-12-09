@@ -1,5 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 @MainActor
 struct DesktopToolContextEditor: View {

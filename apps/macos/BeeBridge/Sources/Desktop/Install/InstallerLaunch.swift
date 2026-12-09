@@ -1,5 +1,8 @@
 import Darwin
 import Foundation
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 enum InstallerOpenError: Error, LocalizedError, Equatable, Sendable {
     case missingCodexCLI, unverifiedCodexCLI, missingClaudeCLI, missing(ClientTool), unverified(ClientTool), applicationFailed, claudeApplicationFailed, terminalFailed(ClientTool)
