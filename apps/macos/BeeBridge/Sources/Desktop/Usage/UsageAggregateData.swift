@@ -66,7 +66,7 @@ extension UsageAPI {
         let response: UsageHTTPResponse?
         do {
             response = try await http.get("/desktop/v1/usage", query: window.query() + [URLQueryItem(name: "view", value: "interval")],
-                                          limit: 262_144, allowMissing: true)
+                                          limit: 524_288, allowMissing: true)
         } catch let error as DesktopUsageError where [.overBudget, .aggregateLimit, .unsupportedWindow].contains(error) {
             return nil
         }
