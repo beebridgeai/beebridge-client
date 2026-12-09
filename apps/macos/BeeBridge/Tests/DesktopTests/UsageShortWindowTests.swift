@@ -5,6 +5,32 @@ import XCTest
 final class UsageShortWindowTests: XCTestCase {
     private let period = UsagePeriod(now: UsageFixture.now)
 
+    func testExactIntervalAcceptsMaximumEscapedModelNames() async throws {
+        let events = (0..<256).map { index in
+            UsageFixture.Event(hour: 10, model: String(format: "%03d", index) + String(repeating: "<", count: 252))
+        }
+        let fixture = UsageFixture(events: events, endpointAvailable: true, exactWindowAvailable: true)
+        let service = DesktopUsageService(cacheDirectory: nil, now: { UsageFixture.now }) { request, limit in
+            let isExact = request.url?.query?.contains("view=interval") == true
+            var response = try await fixture.respond(request, limit: limit)
+            if isExact {
+                // The shared Go JSON encoder escapes HTML characters in valid model names.
+                let encoded = String(decoding: response.data, as: UTF8.self)
+                    .replacingOccurrences(of: "<", with: #"\u003c"#)
+                let data = Data(encoded.utf8)
+                guard data.count <= limit else { throw DesktopUsageError.overBudget }
+                response = UsageHTTPResponse(status: response.status, mediaType: response.mediaType, data: data)
+            }
+            return response
+        }
+        let report = try await service.load(accountID: 123, pat: "synthetic-a", range: .today,
+                                            quotaPerUSD: 500_000, calendarSpan: .month)
+        XCTAssertEqual(report.models.count, 256)
+        XCTAssertEqual(report.tokensScope, .window)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.map(\.path), ["/api/user/self", "/desktop/v1/usage", "/desktop/v1/usage"])
+    }
+
     func testUndeployedRouteShowsTheScreenshotScaleWithoutReadingThousandsOfLogs() async throws {
         let events: [UsageFixture.Event] = (0..<3_414).map { index in
             .init(day: index < 1_700 ? 1 : 0, hour: index < 1_700 ? 20 : 14, second: index % 1_700,
