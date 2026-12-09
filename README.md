@@ -36,9 +36,13 @@ macOS 14 或更新版本可从源码构建。正式签名与公证的 Universal 
 
 选择模型 API Key 后，可以使用蜂桥 Gateway 的自动模型发现。也可以在恢复对话框切回接入前的 Profile。完全退出并重新打开 Claude Desktop 后加载所选配置。
 
-| 接入蜂桥 | 恢复原配置 |
-| --- | --- |
-| ![为 Claude Desktop 选择模型 API Key 并应用蜂桥配置](docs/screenshots/claude-desktop-connect.png) | ![查看恢复目标并切回原 Claude Desktop Profile](docs/screenshots/claude-desktop-restore.png) |
+#### 接入蜂桥
+
+![为 Claude Desktop 选择模型 API Key 并应用蜂桥配置](docs/screenshots/claude-desktop-connect.png)
+
+#### 恢复原配置
+
+![查看恢复目标并切回原 Claude Desktop Profile](docs/screenshots/claude-desktop-restore.png)
 
 ### 菜单栏
 
