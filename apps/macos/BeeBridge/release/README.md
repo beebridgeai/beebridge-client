@@ -9,11 +9,11 @@ apps/macos/BeeBridge/release/preflight.sh
 apps/macos/BeeBridge/release/build.sh local 0.1.0 1
 ```
 
-The local command creates an ad-hoc signed `BeeBridge.app` and `BeeBridge-0.1.0-build1-macos-universal2-adhoc.dmg` under `build/macos-desktop/local/v0.1.0-build1/`. The DMG volume also says Local Ad-Hoc. `SHA256SUMS` covers the final image bytes and `BUILD.txt` records the source revision and toolchain. The local build uses Xcode and macOS utilities with no signing account. Use this candidate for engineering checks. The ad-hoc signature lacks a Developer ID Team ID and Apple notarization.
+The local command creates an ad-hoc signed `BeeBridge.app` and `BeeBridge-0.1.0-build1-macos-universal2-adhoc.dmg` under `build/macos-desktop/local/v0.1.0-build1/`. The DMG volume also says Local Ad-Hoc. `SHA256SUMS` covers the final image bytes and `BUILD.txt` records the source revision and toolchain. Both local and release packaging use Finder in a logged-in macOS session to save the icon layout and illustrated drag-to-install guide. macOS may ask the packaging terminal for permission to control Finder. The local build uses Xcode and macOS utilities with no signing account. Use this candidate for engineering checks. The ad-hoc signature lacks a Developer ID Team ID and Apple notarization.
 
 ## Package an existing local app with Command Line Tools
 
-Copy the complete ad-hoc signed app bundle from the Xcode build, preserving its bundle structure and signature. If transferring it as one file, create and extract a ZIP with `ditto -c -k --keepParent` and `ditto -x -k`. On the packaging Mac, place `package-existing-app.sh`, `common.sh` and `verify.sh` in the same directory. Apple Command Line Tools supply `lipo` and `otool`. The packaging command does not invoke Xcode or SwiftPM.
+Copy the complete ad-hoc signed app bundle from the Xcode build, preserving its bundle structure and signature. If transferring it as one file, create and extract a ZIP with `ditto -c -k --keepParent` and `ditto -x -k`. On the packaging Mac, keep `package-existing-app.sh`, `common.sh`, `verify.sh` and the `dmg/` assets together. Apple Command Line Tools supply `lipo` and `otool`. The packaging command does not invoke Xcode or SwiftPM.
 
 ```sh
 ./package-existing-app.sh 0.1.0 1 /path/to/BeeBridge.app /path/to/output
