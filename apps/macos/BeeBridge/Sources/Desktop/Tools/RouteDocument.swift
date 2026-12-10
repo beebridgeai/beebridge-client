@@ -81,51 +81,229 @@ indirect enum RouteValue: Codable, Equatable {
 
     /// Patch verified root string assignments and preserve the rest of the TOML verbatim.
     static func editCodexRoute(_ data: Data, fields: [RouteField], expecting document: RouteValue) throws -> Data {
-        let bytes = Array(data)
-        var keys = Set(fields.filter { $0.before != nil }.map { $0.path[0] })
-        let newline = bytes.firstIndex(of: 10).map { $0 > 0 && bytes[$0 - 1] == 13 ? "\r\n" : "\n" } ?? "\n"
-        var result = Data()
-        for field in fields {
-            if let value = field.after { result.append(contentsOf: "\(field.path[0]) = \(value.tomlText)\(newline)".utf8) }
-        }
-        var start = 0, retained = 0, index = 0, depth = 0
-        var equals: Int?
-        func finishAssignment(at end: Int) {
-            defer { start = end; equals = nil }
-            guard let equals else { return }
-            let key = String(decoding: bytes[start..<equals], as: UTF8.self).trimmingCharacters(in: .whitespaces)
-            let name: String
-            if key.first == "\"" || key.first == "'" {
-                guard let decoded = try? TOMLTable(source: key + " = ''"), let first = decoded.keys.first else { return }
-                name = first
-            } else { name = key }
-            guard keys.remove(name) != nil else { return }
-            result.append(contentsOf: bytes[retained..<start])
-            retained = end
-        }
+        try editCodexRoute(data, fields: fields, expecting: document, prependRoot: true)
+    }
 
-        root: while index < bytes.count && !keys.isEmpty {
+    static func editManagedCodexRoute(_ data: Data, fields: [RouteField], removing parents: [[String]] = [],
+                                      expecting document: RouteValue) throws -> Data {
+        try editCodexRoute(data, fields: fields, removing: parents, expecting: document, prependRoot: false)
+    }
+
+    private static func editCodexRoute(_ data: Data, fields: [RouteField], removing parents: [[String]] = [],
+                                       expecting document: RouteValue, prependRoot: Bool) throws -> Data {
+        let bytes = Array(data)
+        let newline = tomlNewline(bytes)
+        let changed = fields.filter { $0.before != $0.after }
+        let remaining = changed.filter { $0.before == nil }
+        do {
+            let statements = try codexRouteStatements(bytes)
+            let scopes = Set(statements.lazy.filter(\.isHeader).map(\.scope)).union([[]])
+            var additions = [[String]: [RouteField]]()
+            for field in remaining {
+                let scope = scopes.filter { field.path.count > $0.count && field.path.starts(with: $0) }
+                    .max { $0.count < $1.count } ?? []
+                additions[scope, default: []].append(field)
+            }
+            let inlinePaths = statements.compactMap { statement -> [String]? in
+                guard let start = statement.valueStart, bytes[start] == 123 else { return nil }
+                return statement.path
+            }
+            var result = Data()
+            var handled = Set(remaining.filter { field in inlinePaths.contains { field.path.starts(with: $0) } }.map(\.path))
+            var anchored = false
+            func addFields(in scope: [String]) {
+                for field in additions[scope] ?? [] where !handled.contains(field.path) {
+                    if result.last != nil && result.last != 10 { result.append(contentsOf: newline.utf8) }
+                    let key = field.path.dropFirst(scope.count).map(tomlKey).joined(separator: ".")
+                    if let value = field.after { result.append(contentsOf: "\(key) = \(value.tomlText)\(newline)".utf8) }
+                    handled.insert(field.path)
+                }
+            }
+            if prependRoot {
+                for field in changed {
+                    if let value = field.after { result.append(contentsOf: "\(field.path[0]) = \(value.tomlText)\(newline)".utf8) }
+                }
+                anchored = true
+            }
+
+            for statement in statements {
+                if statement.isHeader {
+                    if !anchored { addFields(in: []); anchored = true }
+                    if parents.contains(statement.scope) {
+                        if let comment = statement.comment { result.append(contentsOf: bytes[comment..<statement.range.upperBound]) }
+                    } else {
+                        result.append(contentsOf: bytes[statement.range])
+                        addFields(in: statement.scope)
+                    }
+                } else if let path = statement.path, let start = statement.valueStart,
+                          let field = changed.first(where: { $0.path == path }) {
+                    if !prependRoot {
+                        let end = bytes[start..<statement.range.upperBound].lastIndex(where: { !tomlWhitespace($0) })
+                        let valueEnd = statement.comment.map { comment in
+                            bytes[start..<comment].lastIndex(where: { !tomlWhitespace($0) })
+                        } ?? end
+                        guard let valueEnd else { throw RouteProblem.invalid }
+                        if let value = field.after {
+                            result.append(contentsOf: bytes[statement.range.lowerBound..<start])
+                            result.append(contentsOf: value.tomlText.utf8)
+                            result.append(contentsOf: bytes[(valueEnd + 1)..<statement.range.upperBound])
+                        } else if statement.comment != nil {
+                            result.append(contentsOf: bytes[(valueEnd + 1)..<statement.range.upperBound])
+                        }
+                    }
+                } else if let path = statement.path, let start = statement.valueStart, bytes[start] == 123,
+                          parents.contains(path) || changed.contains(where: { $0.path.starts(with: path) }) {
+                    let end = try tomlValueEnd(bytes, from: start + 1, stoppingAt: [125])
+                    guard bytes.indices.contains(end) else { throw RouteProblem.invalid }
+                    if !parents.contains(path) {
+                        let replacement = try patchInlineCodexTable(bytes, content: (start + 1)..<end, path: path, fields: changed, parents: parents)
+                        result.append(contentsOf: bytes[statement.range.lowerBound...start])
+                        result.append(replacement)
+                        result.append(contentsOf: bytes[end..<statement.range.upperBound])
+                    } else if statement.comment != nil {
+                        result.append(contentsOf: bytes[(end + 1)..<statement.range.upperBound])
+                    }
+                } else {
+                    result.append(contentsOf: bytes[statement.range])
+                }
+            }
+            if !anchored { addFields(in: []) }
+            // Dotted keys can create parent tables implicitly. Keep an empty table from the baseline.
+            if let parent = try RoutePolicy(tool: .codex).parentPaths.first(where: {
+                try !parents.contains($0) && document.value(at: $0) == .object([:])
+            }), try parse(result, for: .codex).value(at: parent) == nil {
+                if result.last != nil && result.last != 10 { result.append(contentsOf: newline.utf8) }
+                result.append(contentsOf: "[\(parent.map(tomlKey).joined(separator: "."))]\(newline)".utf8)
+            }
+            guard result.count <= RouteDirectory.configLimit, try parse(result, for: .codex) == document else {
+                throw RouteProblem.invalid
+            }
+            return result
+        } catch {
+            throw RouteProblem("无法无损合并当前 Codex 路由。请检查顶层设置。")
+        }
+    }
+
+    private struct CodexStatement {
+        let range: Range<Int>
+        let scope: [String]
+        let isHeader: Bool
+        let path: [String]?
+        let valueStart: Int?
+        let comment: Int?
+    }
+
+    private static func codexRouteStatements(_ bytes: [UInt8]) throws -> [CodexStatement] {
+        var statements = [CodexStatement]()
+        var scope: [String]? = []
+        var start = 0
+        while start < bytes.count {
+            let split = try tomlValueEnd(bytes, from: start, stoppingAt: [61, 35, 10])
+            let isAssignment = bytes.indices.contains(split) && bytes[split] == 61
+            let valueStart = isAssignment ? bytes[(split + 1)...].firstIndex(where: { !tomlWhitespace($0) }) : nil
+            let suffix = try isAssignment ? tomlValueEnd(bytes, from: split + 1, stoppingAt: [35, 10]) : split
+            let comment = bytes.indices.contains(suffix) && bytes[suffix] == 35 ? suffix : nil
+            let end = bytes[suffix...].firstIndex(of: 10).map { $0 + 1 } ?? bytes.count
+            let first = bytes[start..<split].firstIndex(where: { !tomlWhitespace($0) })
+            let isHeader = first.map { bytes[$0] == 91 } ?? false
+            if isHeader, let first {
+                // Array-of-table headers cannot contain the managed route.
+                let text = String(decoding: bytes[first..<split], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                scope = text.hasPrefix("[[") ? nil : try codexPath(text)
+            }
+            let path: [String]?
+            if let scope, isAssignment, let first {
+                path = scope + (try codexPath(String(decoding: bytes[first..<split], as: UTF8.self) + " = true"))
+            } else {
+                path = nil
+            }
+            statements.append(.init(range: start..<end, scope: scope ?? [""], isHeader: isHeader,
+                                    path: path, valueStart: valueStart, comment: comment))
+            start = end
+        }
+        return statements
+    }
+
+    private static func patchInlineCodexTable(_ bytes: [UInt8], content: Range<Int>, path: [String],
+                                               fields: [RouteField], parents: [[String]]) throws -> Data {
+        var kept = [Data]()
+        var covered = [[String]]()
+        var start = content.lowerBound
+        while let first = bytes[start..<content.upperBound].firstIndex(where: { !tomlWhitespace($0) }) {
+            let equals = try tomlValueEnd(bytes, from: first, stoppingAt: [61, 125])
+            guard equals < content.upperBound, bytes[equals] == 61,
+                  let value = bytes[(equals + 1)..<content.upperBound].firstIndex(where: { !tomlWhitespace($0) }) else {
+                throw RouteProblem.invalid
+            }
+            let end = try tomlValueEnd(bytes, from: value, stoppingAt: [44, 125])
+            guard end <= content.upperBound else { throw RouteProblem.invalid }
+            let member = path + (try codexPath(String(decoding: bytes[first..<equals], as: UTF8.self) + " = true"))
+            if let field = fields.first(where: { $0.path == member }) {
+                if let after = field.after, let last = bytes[value..<end].lastIndex(where: { !tomlWhitespace($0) }) {
+                    kept.append(Data(bytes[start..<value]) + Data(after.tomlText.utf8) + Data(bytes[(last + 1)..<end]))
+                }
+            } else if bytes[value] == 123, !parents.contains(member), fields.contains(where: { $0.path.starts(with: member) }) {
+                let close = try tomlValueEnd(bytes, from: value + 1, stoppingAt: [125])
+                let patched = try patchInlineCodexTable(bytes, content: (value + 1)..<close, path: member, fields: fields, parents: parents)
+                kept.append(Data(bytes[start...value]) + patched + Data(bytes[close..<end]))
+            } else if !parents.contains(member) {
+                kept.append(Data(bytes[start..<end]))
+            }
+            covered.append(member)
+            start = end == content.upperBound ? end : end + 1
+        }
+        for field in fields where field.before == nil && field.path.starts(with: path) &&
+            !covered.contains(where: { field.path.starts(with: $0) }) {
+            if let value = field.after {
+                let key = field.path.dropFirst(path.count).map(tomlKey).joined(separator: ".")
+                kept.append(Data(" \(key) = \(value.tomlText)".utf8))
+            }
+        }
+        let rendered = Data(kept.joined(separator: [44]))
+        let trailingStart = bytes[content].lastIndex(where: { !tomlWhitespace($0) }).map { $0 + 1 }
+        // Preserve the spacing of an empty table when adding or removing its only route entries.
+        if trailingStart == nil || kept.isEmpty { return rendered + Data(bytes[(trailingStart ?? content.lowerBound)..<content.upperBound]) }
+        return rendered
+    }
+
+    private static func tomlValueEnd(_ bytes: [UInt8], from start: Int, stoppingAt stops: [UInt8]) throws -> Int {
+        var index = start
+        var depth = 0
+        while index < bytes.count {
             let byte = bytes[index]
+            if depth == 0, stops.contains(byte) { break }
             switch byte {
             case 34, 39: index = endOfTOMLString(bytes, from: index); continue
             case 35:
                 while index < bytes.count, bytes[index] != 10 { index += 1 }
                 continue
-            case 91 where depth == 0 && equals == nil: break root
             case 91, 123: depth += 1
             case 93, 125: depth -= 1
-            case 61 where depth == 0 && equals == nil: equals = index
-            case 10 where depth == 0: finishAssignment(at: index + 1)
             default: break
             }
             index += 1
         }
-        if index == bytes.count { finishAssignment(at: index) }
-        result.append(contentsOf: bytes[retained...])
-        guard keys.isEmpty, result.count <= RouteDirectory.configLimit, try parse(result, for: .codex) == document else {
-            throw RouteProblem("无法无损合并当前 Codex 路由。请检查顶层设置。")
+        guard depth == 0 else { throw RouteProblem.invalid }
+        return index
+    }
+
+    private static func tomlWhitespace(_ byte: UInt8) -> Bool {
+        byte == 32 || byte == 9 || byte == 10 || byte == 13
+    }
+
+    private static func codexPath(_ text: String) throws -> [String] {
+        var table = try [String: Any](TOMLTable(source: text))
+        var path = [String]()
+        while table.count == 1, let (key, value) = table.first {
+            path.append(key)
+            if let nested = value as? [String: Any] { table = nested }
+            else { break }
         }
-        return result
+        return path
+    }
+
+    private static func tomlNewline(_ bytes: [UInt8]) -> String {
+        bytes.firstIndex(of: 10).map { $0 > 0 && bytes[$0 - 1] == 13 ? "\r\n" : "\n" } ?? "\n"
     }
 
     private static func quote(_ text: String) -> String {

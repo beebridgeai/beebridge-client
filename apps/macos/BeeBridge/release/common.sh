@@ -132,13 +132,31 @@ release_image_name() {
     printf 'BeeBridge-%s-build%s-macos-universal2%s.dmg\n' "$2" "$3" "$suffix"
 }
 
-make_disk_image() {
+make_disk_image() (
     local app=$1 image=$2 volume=$3 image_root="$release_stage/image-root"
-    /bin/mkdir "$image_root"
+    local writable_image="$release_stage/layout.dmg" mount_dir attempt
+    /bin/mkdir -p "$image_root/.background"
     /usr/bin/ditto "$app" "$image_root/BeeBridge.app"
     /bin/ln -s /Applications "$image_root/Applications"
-    /usr/bin/hdiutil create -quiet -srcfolder "$image_root" -volname "$volume" -fs HFS+ -format UDZO "$image"
-}
+    /bin/cp "$script_dir/dmg/install.tiff" "$image_root/.background/install.tiff"
+
+    # Finder's background alias must refer to the file on the image itself.
+    /usr/bin/hdiutil create -quiet -srcfolder "$image_root" -volname "$volume" -fs HFS+ -format UDRW "$writable_image"
+    /usr/bin/hdiutil attach "$writable_image" -noautoopen -nobrowse -plist > "$release_stage/layout-mount.plist"
+    mount_dir=$(/usr/bin/xmllint --xpath 'string(//key[.="mount-point"]/following-sibling::string[1])' "$release_stage/layout-mount.plist")
+    [[ -n "$mount_dir" ]] || fail 'Could not identify the mounted layout volume.'
+    trap '/usr/bin/hdiutil detach "$mount_dir" -quiet || exit 1' EXIT
+    /usr/bin/osascript "$script_dir/dmg/layout.applescript" "$mount_dir"
+    # Finder writes view settings asynchronously after its window closes.
+    for ((attempt=0; attempt<50; attempt++)); do
+        [[ ! -s "$mount_dir/.DS_Store" ]] || break
+        /bin/sleep 0.2
+    done
+    [[ -s "$mount_dir/.DS_Store" ]] || fail 'Finder did not save the disk image layout.'
+    /usr/bin/hdiutil detach "$mount_dir" -quiet
+    trap - EXIT
+    /usr/bin/hdiutil convert "$writable_image" -format UDZO -o "$image" -quiet
+)
 
 release_dir=
 release_lock=

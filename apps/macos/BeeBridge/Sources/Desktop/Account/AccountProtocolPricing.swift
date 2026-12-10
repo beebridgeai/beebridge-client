@@ -9,9 +9,11 @@ private struct AccountModelList<Model: Decodable>: Decodable {
     let success: Bool?
     let models: [Model]
     let routes: [String: AccountEndpointRoute]?
+    let malformedRoutes: Bool
+    let containsError: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case success, data
+        case success, data, error
         case routes = "supported_endpoint"
     }
 
@@ -19,11 +21,14 @@ private struct AccountModelList<Model: Decodable>: Decodable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         success = try fields.decodeIfPresent(Bool.self, forKey: .success)
         models = try fields.decode([Model].self, forKey: .data)
+        containsError = try fields.contains(.error) && !fields.decodeNil(forKey: .error)
         do {
             routes = try fields.decodeIfPresent([String: AccountEndpointRoute].self, forKey: .routes)
+            malformedRoutes = false
         } catch {
             // A malformed route override cannot establish a match at the canonical path.
             routes = [:]
+            malformedRoutes = true
         }
     }
 }
@@ -32,6 +37,7 @@ struct AccountKeyModelCatalog {
     private struct Model: Decodable {
         let id: String
         var endpointTypes: Set<String>?
+        let malformedTypes: Bool
 
         private enum CodingKeys: String, CodingKey {
             case id
@@ -43,9 +49,11 @@ struct AccountKeyModelCatalog {
             id = try fields.decode(String.self, forKey: .id)
             do {
                 endpointTypes = try fields.decodeIfPresent(Set<String>.self, forKey: .endpointTypes)
+                malformedTypes = false
             } catch {
                 // Only an absent or null field permits fallback. An unreadable declaration stays pending.
                 endpointTypes = []
+                malformedTypes = true
             }
         }
     }
@@ -59,8 +67,11 @@ struct AccountKeyModelCatalog {
     var isEmpty: Bool { models.isEmpty }
     var needsPricing: Bool { models.contains { $0.endpointTypes == nil } }
 
-    init(data: Data, key: String) throws {
+    init(data: Data, key: String, requireValidMetadata: Bool = false) throws {
         guard let catalog = try? JSONDecoder().decode(AccountModelList<Model>.self, from: data), catalog.success != false else {
+            throw DesktopAccountError.invalidResponse
+        }
+        if requireValidMetadata, catalog.containsError || catalog.malformedRoutes || catalog.models.contains(where: \.malformedTypes) {
             throw DesktopAccountError.invalidResponse
         }
         let keyBody = String(key.dropFirst(3))
@@ -87,7 +98,8 @@ struct AccountKeyModelCatalog {
         routes = catalog.routes
     }
 
-    func verifiedModels(for tool: ClientTool, fallback: AccountProtocolPricing?) throws -> [String] {
+    func verifiedModels(for tool: ClientTool, fallback: AccountProtocolPricing?,
+                        rejectExplicitRouteMismatch: Bool = false) throws -> [String] {
         let kind: String
         let path: String
         switch tool {
@@ -97,6 +109,9 @@ struct AccountKeyModelCatalog {
         let target = AccountEndpointRoute(method: "POST", path: path)
         let keyRouteMatches = routes.map { $0[kind] == target } ?? true
         let publicRouteMatches = fallback?.routes.map { $0[kind] == target } ?? true
+        let keyRouteMismatch = routes?[kind].map { $0 != target } ?? false
+        let publicRouteMismatch = fallback?.routes?[kind].map { $0 != target } ?? false
+        if rejectExplicitRouteMismatch && keyRouteMismatch { return [] }
         var verified = [String]()
         var hasUnknown = false
         for model in models {
@@ -112,8 +127,11 @@ struct AccountKeyModelCatalog {
                 }
                 continue
             }
-            if keyRouteMatches && (!usesFallback || publicRouteMatches) { verified.append(model.id) }
-            else { hasUnknown = true }
+            if keyRouteMatches && (!usesFallback || publicRouteMatches) {
+                verified.append(model.id)
+            } else if !rejectExplicitRouteMismatch || !usesFallback || !publicRouteMismatch {
+                hasUnknown = true
+            }
         }
         if verified.isEmpty && hasUnknown { throw DesktopAccountError.modelCompatibilityPending(tool) }
         return verified

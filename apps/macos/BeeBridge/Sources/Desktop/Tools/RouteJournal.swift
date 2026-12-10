@@ -22,9 +22,31 @@ struct RouteSecrets: Sendable {
 }
 
 struct RouteSelection: Codable {
-    let model: String
+    let model: String?
     let accountID: Int64?
     let claudeKey: String?
+
+    private enum CodingKeys: String, CodingKey { case model, accountID, claudeKey }
+
+    init(model: String?, accountID: Int64?, claudeKey: String?) {
+        self.model = model
+        self.accountID = accountID
+        self.claudeKey = claudeKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        model = try values.decode(String?.self, forKey: .model)
+        accountID = try values.decodeIfPresent(Int64.self, forKey: .accountID)
+        claudeKey = try values.decodeIfPresent(String.self, forKey: .claudeKey)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(model, forKey: .model)
+        try values.encodeIfPresent(accountID, forKey: .accountID)
+        try values.encodeIfPresent(claudeKey, forKey: .claudeKey)
+    }
 }
 
 struct RoutePointers: Codable, Equatable {
@@ -33,11 +55,29 @@ struct RoutePointers: Codable, Equatable {
     var restored: UUID?
     var activeSelection: UUID?
     var selections: [String: UUID] = [:]
+    // Missing metadata is the legacy format. In that format an active Codex route owned model from its baseline.
+    var codexModel: CodexModelOwnership?
 
     var valid: Bool {
         (active == nil) == (baseline == nil) && (active == nil) == (activeSelection == nil) &&
             (active == nil || restored == nil) &&
+            (active != nil || codexModel == nil) &&
             (activeSelection.map { selections.values.contains($0) } ?? true)
+    }
+
+    var codexModelOrigin: UUID? {
+        if let codexModel { return codexModel.origin }
+        return baseline
+    }
+}
+
+enum CodexModelOwnership: Codable, Equatable {
+    case follow
+    case explicit(origin: UUID)
+
+    var origin: UUID? {
+        if case .explicit(let origin) = self { return origin }
+        return nil
     }
 }
 
@@ -52,7 +92,7 @@ struct RouteField: Codable, Equatable {
     let after: RouteValue?
 }
 
-struct RouteTransaction: Codable {
+struct RouteTransaction: Codable, Equatable {
     enum Kind: String, Codable { case apply, restore, recover, codexOfficialDefaults, codexPreviousRoute }
     let id: UUID
     let tool: ClientTool
@@ -82,12 +122,20 @@ struct RouteTransaction: Codable {
         // Absence differs from an empty file. A permission change counts even if all values match.
         var matchesBefore = file.mode == before.mode
         var matchesAfter = file.mode == after.mode
+        // When another route field attests the transition, model only participates on the side that owns it.
+        let independentRouteChange = tool == .codex && (kind == .apply || kind == .restore) &&
+            fields.contains { $0.path != RoutePolicy.codexModel && $0.before != $0.after }
         for field in fields {
             let value: RouteValue?
             do { value = try document.value(at: field.path) }
             catch { throw RouteProblem.interrupted }
-            if value != field.before { matchesBefore = false }
-            if value != field.after { matchesAfter = false }
+            if independentRouteChange && field.path == RoutePolicy.codexModel {
+                if old.codexModelOrigin != nil && value != field.before { matchesBefore = false }
+                if next.codexModelOrigin != nil && value != field.after { matchesAfter = false }
+            } else {
+                if value != field.before { matchesBefore = false }
+                if value != field.after { matchesAfter = false }
+            }
         }
         if matchesBefore && matchesAfter && before == after {
             // Metadata-only changes publish through the journal head. A pending head still
@@ -100,19 +148,37 @@ struct RouteTransaction: Codable {
 
     func validate(for policy: RoutePolicy, path expectedPath: String, id expectedID: UUID) throws {
         let paths = fields.map(\.path)
-        // Older Claude restore receipts carry the same ordered field list as apply receipts.
         let codexSwitch = kind == .codexOfficialDefaults || kind == .codexPreviousRoute
-        let validFields = codexSwitch
-            ? !paths.isEmpty && paths == RoutePolicy.codexDefaultPaths.filter { paths.contains($0) }
-            : paths == policy.ownedPaths || (kind != .apply && paths == policy.restorePaths)
+        let validFields: Bool
+        if codexSwitch {
+            validFields = !paths.isEmpty && paths == RoutePolicy.codexDefaultPaths.filter { paths.contains($0) }
+        } else if tool == .codex {
+            let ownsModel = old.codexModelOrigin != nil || next.codexModelOrigin != nil
+            validFields = paths == (ownsModel ? policy.ownedPaths : policy.codexFollowPaths)
+        } else {
+            // Older Claude restore receipts carry the same ordered field list as apply receipts.
+            validFields = paths == policy.ownedPaths || (kind != .apply && paths == policy.restorePaths)
+        }
         guard id == expectedID, tool == policy.tool, path == expectedPath, before.valid, after.valid,
               old.valid, next.valid, validFields,
+              tool == .codex || (old.codexModel == nil && next.codexModel == nil),
               removedParents.allSatisfy({ policy.parentPaths.contains($0) }),
               Set(removedParents).count == removedParents.count else { throw RouteProblem.damaged }
         switch kind {
         case .apply:
             guard next.active == id, next.baseline == (old.baseline ?? id), next.restored == nil, after.bytes != nil,
                   removedParents.isEmpty, let selected = next.activeSelection else { throw RouteProblem.damaged }
+            if tool == .codex {
+                if let origin = next.codexModelOrigin {
+                    guard origin == (old.codexModelOrigin ?? id), let model = fields.first?.after?.string,
+                          RoutePolicy.validModel(model) else { throw RouteProblem.damaged }
+                }
+                guard old.codexModel == nil || next.codexModel != nil else { throw RouteProblem.damaged }
+                let providerFields = fields.filter { $0.path != RoutePolicy.codexModel }
+                let helper = providerFields.first { $0.path == RoutePolicy.codexProvider + ["auth", "command"] }?.after?.string
+                let expected = try? policy.fields(model: nil, key: "", helper: helper, id: selected)
+                guard let expected, providerFields.map(\.after) == Array(expected.dropFirst()) else { throw RouteProblem.damaged }
+            }
             if let account = newSelectionAccount {
                 var expected = old.selections
                 expected[account] = id
@@ -155,6 +221,19 @@ struct RouteTransaction: Codable {
             throw RouteProblem.damaged
         }
     }
+
+    @discardableResult
+    func validateCodexModelOrigin(_ load: (UUID) throws -> RouteTransaction) throws -> RouteTransaction? {
+        guard tool == .codex, kind == .apply || kind == .restore,
+              let origin = next.codexModelOrigin ?? old.codexModelOrigin else { return nil }
+        let first = try origin == id ? self : load(origin)
+        guard first.kind == .apply, first.next.codexModelOrigin == first.id,
+              first.next.baseline == (next.baseline ?? old.baseline), first.fields.first?.path == RoutePolicy.codexModel else {
+            throw RouteProblem.damaged
+        }
+        if next.codexModelOrigin == nil, fields.first?.after != first.fields.first?.before { throw RouteProblem.damaged }
+        return first
+    }
 }
 
 final class RouteJournal {
@@ -195,8 +274,7 @@ final class RouteJournal {
         let (current, _) = try state()
         guard current.pending == transaction.id, current.pointers == transaction.old else { throw RouteProblem.drift }
         let backup = try self.transaction(transaction.id)
-        guard backup.before == transaction.before, backup.after == transaction.after,
-              backup.old == transaction.old, backup.next == transaction.next else { throw RouteProblem.damaged }
+        guard backup == transaction else { throw RouteProblem.damaged }
     }
 
     func transaction(_ id: UUID) throws -> RouteTransaction {
@@ -211,6 +289,7 @@ final class RouteJournal {
 
     func save(_ snapshot: RouteTransaction) throws {
         try snapshot.validate(for: policy, path: path, id: snapshot.id)
+        try snapshot.validateCodexModelOrigin(transaction)
         try write(snapshot, name: snapshot.id.uuidString.lowercased() + ".snapshot", expecting: .missing)
         _ = try transaction(snapshot.id)
     }
@@ -301,6 +380,12 @@ extension RouteJournal {
             let referenced = [pointers.active, pointers.baseline, pointers.restored, state.pending].compactMap { $0 }
             guard pointers.valid, referenced.allSatisfy({ transactions[$0] != nil }),
                   state.pending.map({ transactions[$0]?.old == pointers }) != false else { throw RouteProblem.damaged }
+        }
+        for saved in transactions.values {
+            try saved.validateCodexModelOrigin { id in
+                guard let original = transactions[id] else { throw RouteProblem.damaged }
+                return original
+            }
         }
         return Backup(state: state, transactions: transactions, stamps: stamps)
     }

@@ -21,6 +21,12 @@ struct ClaudeDesktopGatewayStatus: Equatable, Sendable {
 
     fileprivate let issue: ClaudeDesktopGatewayIssue?
     fileprivate let fingerprint: String?
+
+    /// The running flag may change while waiting for Claude to exit. The selected Profile must not.
+    func matchesLocalConfiguration(_ expected: Self) -> Bool {
+        guard canApply, expected.canApply, !canRecover, !expected.canRecover, let fingerprint else { return false }
+        return fingerprint == expected.fingerprint && usingBeeBridge == expected.usingBeeBridge
+    }
 }
 
 enum ClaudeDesktopGatewayIssue: LocalizedError, Equatable {

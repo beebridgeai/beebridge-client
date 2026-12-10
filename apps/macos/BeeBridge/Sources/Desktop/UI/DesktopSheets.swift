@@ -42,6 +42,8 @@ struct DesktopSheetView: View {
             DesktopClaudeGatewaySheet(store: store)
         case .claudeDesktopRestore:
             DesktopClaudeGatewayRestoreSheet(store: store)
+        case .desktopLaunch(let tool):
+            DesktopLaunchSheet(store: store, tool: tool)
         }
     }
 }
@@ -213,6 +215,7 @@ private struct DesktopAccountSheet: View {
 private struct DesktopBindingSheet: View {
     @ObservedObject var store: DesktopStore
     let tool: ClientTool
+    @State private var showAdvancedModels = false
 
     private var selectedKey: Binding<Int64?> {
         Binding(get: { store.selectedKeyID }, set: { id in
@@ -221,7 +224,7 @@ private struct DesktopBindingSheet: View {
     }
 
     var body: some View {
-        DesktopModal(title: "将 \(tool.configurationName) 接入蜂桥", subtitle: "选择这款工具使用的 API Key 与模型。") {
+        DesktopModal(title: "将 Codex 接入蜂桥", subtitle: "选择 Codex 使用的蜂桥 API Key。") {
             DesktopMark(tool: tool, size: 43)
         } content: {
             VStack(alignment: .leading, spacing: 13) {
@@ -241,23 +244,24 @@ private struct DesktopBindingSheet: View {
                         .accessibilityLabel("模型 API Key")
                         .disabled(store.needsReconnect || !store.keys.contains(where: \.usable))
                     }
-                    GridRow {
-                        Text("模型").font(.callout.weight(.semibold))
-                        Picker("模型", selection: $store.selectedModel) {
-                            Text("请选择模型").tag("")
-                            ForEach(store.models, id: \.self) { model in Text(model).tag(model) }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 292, alignment: .leading)
-                        .accessibilityLabel("模型")
-                        .disabled(store.busyBinding || store.needsReconnect || store.models.isEmpty)
+                }
+                DisclosureGroup(isExpanded: $showAdvancedModels) {
+                    Picker("模型", selection: $store.selectedModel) {
+                        Text("沿用 Codex 设置").tag("")
+                        ForEach(store.models, id: \.self) { model in Text(model).tag(model) }
                     }
+                    .frame(maxWidth: 335, alignment: .leading)
+                    .padding(.top, 6)
+                    .disabled(!store.hasVerifiedCodexKey || store.busyBinding || store.needsReconnect)
+                    .accessibilityIdentifier("codex.binding.model")
+                } label: {
+                    Text(store.selectedModel.isEmpty ? "高级模型设置" : "高级模型设置 · \(store.selectedModel)")
                 }
                 DesktopDetails(rows: routeDetails)
                 if store.busyBinding {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(store.selectedKeyID == nil ? "正在加载 API Key…" : "正在加载模型…")
+                        Text(store.selectedKeyID == nil ? "正在加载 API Key…" : "正在验证 API Key…")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .combine)
@@ -267,12 +271,10 @@ private struct DesktopBindingSheet: View {
                         Link("打开蜂桥 API Key 管理", destination: Self.keyManagementURL)
                             .font(.callout)
                     }
-                } else {
-                    DesktopInlineNotice(text: "客户端使用你的蜂桥授权读取所选 Key 和模型。", symbol: "key")
                 }
             }
         } actions: {
-            if store.needsReconnect || (store.bindingMessage != nil && store.models.isEmpty) {
+            if store.needsReconnect || (store.bindingMessage != nil && !store.hasVerifiedCodexKey) {
                 Button(store.needsReconnect ? "重新连接" : "重新加载") {
                     if let id = store.selectedKeyID, !store.needsReconnect { store.selectKey(id) }
                     else { store.retryBinding(tool) }
@@ -365,9 +367,7 @@ private struct DesktopClaudeGatewaySheet: View {
                     .buttonStyle(DesktopActionStyle())
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
-                if applied {
-                    if store.claudeDesktopStatus?.isRunning != true { openClaudeDesktopButton(store) }
-                } else {
+                if !applied {
                     Button("应用到 Claude Desktop", action: store.applyClaudeDesktopGateway)
                         .buttonStyle(DesktopActionStyle(emphasis: .primary))
                         .disabled(!store.canApplyClaudeDesktopGateway)
@@ -524,13 +524,20 @@ private struct DesktopClaudeGatewayRestoreSheet: View {
         DesktopModal(title: "恢复 Claude Desktop 配置", subtitle: "切回接入蜂桥前选用的 Profile。") {
             DesktopMark(tool: .claude, size: 43)
         } content: {
-            DesktopClaudeGatewayRecovery(store: store)
+            DesktopClaudeGatewayRecovery(store: store, restorePreview: store.claudeDesktopRestorePreview)
         } actions: {
             Button("关闭", action: store.dismissSheet)
                 .buttonStyle(DesktopActionStyle())
                 .keyboardShortcut(.cancelAction)
                 .disabled(store.claudeDesktopOperation != nil)
-            DesktopClaudeGatewayRestoreAction(store: store)
+            if store.bindingWillLaunch(.claude) {
+                Button("恢复原配置", action: store.confirmClaudeDesktopRestore)
+                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                    .disabled(!store.canConfirmClaudeDesktopRestore)
+                    .accessibilityIdentifier("claude-desktop.gateway.restore.confirm")
+            } else {
+                DesktopClaudeGatewayRestoreAction(store: store)
+            }
         }
     }
 }
@@ -540,18 +547,15 @@ struct DesktopClaudeGatewaySettings: View {
     @ObservedObject var store: DesktopStore
 
     var body: some View {
-        Form {
-            Section("Claude Desktop Gateway") {
-                DesktopClaudeGatewayRecovery(store: store)
-                HStack {
-                    Spacer()
-                    DesktopClaudeGatewayRestoreAction(store: store)
-                }
+        Section("Claude Desktop Gateway") {
+            DesktopClaudeGatewayRecovery(store: store)
+            HStack {
+                Spacer()
+                DesktopClaudeGatewayRestoreAction(store: store)
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 500, height: 400)
-        .task {
+        .task(id: store.credentialsPending) {
+            guard !store.credentialsPending else { return }
             store.recheckClaudeDesktopGateway()
             store.detectInstallation(.claudeApp)
         }
@@ -561,11 +565,13 @@ struct DesktopClaudeGatewaySettings: View {
 @MainActor
 private struct DesktopClaudeGatewayRecovery: View {
     @ObservedObject var store: DesktopStore
+    var restorePreview: ClaudeDesktopGatewayStatus? = nil
 
     var body: some View {
+        let status = restorePreview ?? store.claudeDesktopStatus
         VStack(alignment: .leading, spacing: 11) {
-            DesktopClaudeGatewayReadback(status: store.claudeDesktopStatus)
-            if let status = store.claudeDesktopStatus, status.canRestore && store.claudeDesktopOperation == nil {
+            DesktopClaudeGatewayReadback(status: status)
+            if let status, status.canRestore && store.claudeDesktopOperation == nil {
                 DesktopDetails(rows: [("恢复目标", status.originalProfileName ?? "接入蜂桥前的配置")])
                 Text("恢复可以离线完成。下次完整启动 Claude Desktop 时读取。")
                     .foregroundStyle(.secondary)
@@ -717,7 +723,7 @@ private struct DesktopConflictSheet: View {
                     if preview.source == .bee && !previousCodexRoute {
                         DesktopInlineNotice(text: "这份配置恢复后仍会使用蜂桥。")
                     } else if preview.source == .unknown {
-                        DesktopInlineNotice(text: "可以恢复预览中的字段。请在 CLI 中核对实际服务来源。")
+                        DesktopInlineNotice(text: "可以恢复预览中的字段。恢复后请核对实际服务来源。")
                     }
                     if let note = preview.statusNote { DesktopInlineNotice(text: note) }
                     if preview.hasConflicts {
@@ -837,6 +843,45 @@ private struct DesktopConflictSheet: View {
 }
 
 @MainActor
+private struct DesktopLaunchSheet: View {
+    @ObservedObject var store: DesktopStore
+    let tool: ClientTool
+
+    var body: some View {
+        let status = store.desktopLaunchStatus
+        let title = switch status {
+        case .waitingForClaude: "等待 Claude Desktop 退出"
+        case .failed: "未能打开 \(tool.desktopAppName)"
+        default: "打开 \(tool.desktopAppName)"
+        }
+        let detail = switch status {
+        case .preparing: "正在核验桌面应用和当前配置。"
+        case .updatingConfiguration: "正在保存并回读本机配置。"
+        case .waitingForClaude: "本机配置已保存。请在当前会话结束后完全退出 Claude Desktop，蜂桥会重新打开它。"
+        case .opening: "本机配置已保存，正在打开 \(tool.desktopAppName)。"
+        case .failed: "本机配置已保存。可以重新尝试打开应用。"
+        case nil: ""
+        }
+        DesktopModal(title: title, subtitle: detail) {
+            DesktopMark(tool: tool, size: 43)
+        } content: {
+            if case .failed(let message) = status { DesktopInlineNotice(text: message) }
+            else { ProgressView().controlSize(.small).accessibilityLabel(detail) }
+        } actions: {
+            Button(status == .waitingForClaude ? "取消重新打开" : "取消", action: store.cancelDesktopLaunch)
+                .buttonStyle(DesktopActionStyle())
+                .keyboardShortcut(.cancelAction)
+            if case .failed = status {
+                Button("重试打开", action: store.retryDesktopLaunch)
+                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("desktop.launch.retry")
+            }
+        }
+    }
+}
+
+@MainActor
 private struct DesktopInstallSheet: View {
     @ObservedObject var store: DesktopStore
     let target: DesktopInstallTarget
@@ -914,13 +959,12 @@ private struct DesktopInstallSheet: View {
 
     private func subtitle(_ state: DesktopToolState) -> String {
         if state.installed == true {
-            return target == .claudeApp ? "可在连接中心或菜单栏打开 Claude。" : "已检测到本机工具，可在连接中心选择服务来源。"
+            return "可在连接中心或菜单栏选择打开方式。"
         }
         if state.installationUnverified { return "请检查本机安装后重新检测。" }
         if state.awaitingExternalInstall {
-            if target == .tool(.claude) { return "请在终端中完成 Claude Code CLI 安装。" }
             return "请在磁盘映像中将 \(target.name) 拖入「应用程序」。"
         }
-        return target == .tool(.claude) ? "客户端会打开官方原生安装程序。" : "客户端会准备适用于这台 Mac 的磁盘映像。"
+        return "客户端会准备适用于这台 Mac 的磁盘映像。"
     }
 }

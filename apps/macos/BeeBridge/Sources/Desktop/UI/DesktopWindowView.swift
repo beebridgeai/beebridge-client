@@ -110,6 +110,7 @@ struct DesktopWindowView: View {
         .onChange(of: store.sheet) { _, sheet in
             if sheet != nil { contextTool = nil }
         }
+        .onDisappear { store.cancelDesktopLaunch() }
         .sheet(isPresented: Binding(get: { isPresentingSheet }, set: { isPresented in
             if !isPresented {
                 contextTool = nil
@@ -282,20 +283,16 @@ private struct DesktopHomeView: View {
     @ObservedObject var store: DesktopStore
     let editContext: (ClientTool) -> Void
 
-    private var configuredCount: Int {
-        ClientTool.allCases.filter { store.tools[$0]?.installed == true && store.tools[$0]?.source == .bee }.count
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            DesktopHeading(title: "连接中心", subtitle: "管理 Codex、Claude Desktop 和 Claude Code CLI 的接入配置。")
+            DesktopHeading(title: "连接中心", subtitle: "管理 Codex 和 Claude Desktop 的接入配置。")
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     DesktopSectionTitle(title: "本机工具")
                     Spacer(minLength: 4)
                     HStack(spacing: 5) {
                         Circle().fill(DesktopPalette.goldBarSelected).frame(width: 6, height: 6).accessibilityHidden(true)
-                        Text("Codex / Claude Code CLI · \(configuredCount) 项使用蜂桥")
+                        Text("Codex / Claude Desktop · \(store.configuredDesktopCount) 项使用蜂桥")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -303,26 +300,7 @@ private struct DesktopHomeView: View {
                 VStack(spacing: 0) {
                     ForEach(ClientTool.allCases) { tool in
                         if tool != ClientTool.allCases.first { Divider() }
-                        let state = store.tools[tool] ?? DesktopToolState()
-                        DesktopToolRow(
-                            tool: tool, state: state, claudeApp: store.claudeApp,
-                            opening: store.openingTools.contains(tool),
-                            openTool: { store.openTool(tool) }, recheck: store.detect,
-                            choose: { store.selectSource($0, for: tool) },
-                            showInstall: store.showInstall,
-                            showConflict: { store.openConflict(tool) },
-                            replaceBinding: { store.retryBinding(tool) },
-                            editContext: { editContext(tool) },
-                            customContext: store.contexts[tool]?.isCustomized == true,
-                            openCLI: { store.openCLI(tool) }, openingCLI: store.openingCLIs.contains(tool),
-                            cliStatus: store.codexCLI,
-                            claudeDesktopStatus: store.claudeDesktopStatus,
-                            checkingClaudeDesktopGateway: store.checkingClaudeDesktopGateway,
-                            claudeDesktopOperation: store.claudeDesktopOperation,
-                            claudeDesktopGatewayError: store.claudeDesktopOperationError,
-                            showClaudeDesktopGateway: store.openClaudeDesktopGateway,
-                            showClaudeDesktopRestore: store.openClaudeDesktopRestore
-                        )
+                        DesktopToolRow(store: store, tool: tool, editContext: tool == .codex ? { editContext(tool) } : nil)
                     }
                 }
                 .padding(.horizontal, 15)

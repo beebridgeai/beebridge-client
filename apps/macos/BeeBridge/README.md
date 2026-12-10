@@ -1,20 +1,16 @@
 # 蜂桥桌面端 · macOS
 
-双击应用打开连接中心。菜单栏可打开 Codex 和 Claude，切换 Codex 与 Claude Code CLI 的服务来源，并查看余额。关闭主窗口后仍可使用菜单栏，选择「退出蜂桥」结束应用。窗口右上角提供刷新（⌘R）和账号操作菜单，内容使用设计稿中的浅色。最低 macOS 14。
+双击应用打开连接中心。菜单栏可以查看余额、安装桌面应用或切换配置后打开 Codex 和 Claude Desktop。关闭主窗口后仍可使用菜单栏。支持 macOS 14 或更新版本。
 
-连接中心和菜单栏都能打开已安装的工具。点 Codex 行的「打开」会启动或激活桌面 App。仅安装 CLI，或选择了专用配置目录或 Profile 时，会在终端启动 Codex CLI。选择项目目录后，支持打开文件夹的 Codex App 会直接打开该项目。点 Claude 行的「打开」会启动或激活 Anthropic 的桌面应用 `Claude.app`。如果这台 Mac 只装了 `claude` 命令，蜂桥会显示桌面版的安装入口。行内「Claude Code CLI」的配置位置、服务来源和 API Key 作用于命令行工具。需要使用已选配置和项目时，点 CLI 下的「在终端中打开」。Claude 桌面聊天的网关使用桌面应用自己的 Profile。[Claude 桌面版下载](https://claude.com/download) · [桌面网关设置](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
+本机未安装桌面 App 时点「下载安装」。仅安装命令行工具也会显示桌面版安装入口。完成安装后，点「使用蜂桥打开」接入，点「默认配置打开」切回原先的服务。原先使用第三方服务的配置会恢复为该服务。Codex 的「在终端中打开」继续使用已选择的配置目录、项目和 Profile。[Claude 桌面版下载](https://claude.com/download)
 
-连接中心和菜单栏的服务开关显示本机配置的当前来源。Codex 与 Claude Code CLI 均可从「API Key…」进入密钥和模型选择，首次接入默认使用列表中的第一个可用 Key。点「在终端中打开」会按已选目录运行对应的 CLI。蜂桥在启动和打开菜单时静态检查 Codex，只有用户点「打开」后才请求系统评估并启动它。
+首次接入 Codex，选择有效的 API Key，完成核验后即可保存。「高级模型设置」默认使用「沿用 Codex 设置」，也可从当前 Key 支持的 Responses 模型中选择。点「API Key…」可以重新选择。原有显式选择会在展开后显示。
 
-要恢复 Claude Code CLI，在工具行点「恢复配置…」。先核对将恢复的来源和字段。若接入前的记录也指向蜂桥，可查看较早的记录，或点「选择备份文件…」选择自己保存的设置文件。确认后在新的 CLI 会话中使用恢复的配置。
-
-Claude Code CLI 的「配置位置」会显示实际用户配置目录。默认是 `~/.claude/`，按当前 Mac 用户展开；指定 `CLAUDE_CONFIG_DIR` 或手动选择文件夹时显示相应路径。恢复自动后，CLI 继续按照当前环境选择目录。
+「设置…」中可以进入蜂桥控制台，或开启「开机自启动」。macOS 用户登录时，蜂桥驻留菜单栏。系统要求批准时，在登录项中允许蜂桥。如果旧版蜂桥曾接管 Claude Code CLI，这里还可以恢复接入前的配置。恢复时核对目标和差异，即使已卸载 CLI 也可操作。
 
 Claude 桌面应用的「桌面 Gateway」使用独立的本机 Profile。选择模型 API Key 后，默认由 Claude Desktop 在启动时请求网关的 `/v1/models`，填充该 Key 可用且能识别的 Claude 模型。需要固定模型或使用路由别名时，可显式指定。应用会保存并选中 BeeBridge Profile，记住前一个 Profile 供恢复。以前通过蜂桥固定到单一模型的用户，可以选择自动发现并重新应用。Claude 完全退出并重新打开后加载已保存的 Gateway。首次使用时，确认「应用到 Claude Desktop」会创建本机 Profile。如果 Claude 重启后仍进入 Claude.ai，请在 Developer → Configure Third-Party Inference… 右上角选择 BeeBridge，再点 Apply Changes → Relaunch now。若没有 Developer 菜单，先打开 Help → Troubleshooting → Enable Developer Mode。[本地配置与生效时机](https://claude.com/docs/third-party/claude-desktop/configuration-format) · [官方导入流程](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
 
-如果现有 Codex 配置已指向蜂桥，但这台 Mac 没有蜂桥的切换记录，点击来源开关可预览「切回 Codex 官方默认」。确认后可再次打开开关恢复刚保存的蜂桥路由。Codex 的项目配置和登录文件保留，官方服务可能要求登录自己的 ChatGPT 账户。
-
-连接中心和菜单栏分别显示 Claude Desktop Gateway 与 Claude Code CLI 的来源开关。确认接入蜂桥或恢复原配置后，两处的对应开关随本机配置更新。取消会保留当前选择。
+现有 Codex 配置已经指向蜂桥，但本机没有接入前记录时，点「默认配置打开」会进入「切回 Codex 官方默认」预览。确认后可通过「使用蜂桥打开」切回已保存的蜂桥路由。官方服务可能要求登录自己的 ChatGPT 账户。
 
 账户用量默认显示滚动的近 24 小时。近 24 小时、今天、昨天的消费趋势按北京时间的小时显示，近 7 天和近 30 天按日显示。用量窗口可见时每 60 秒刷新当前范围，首页概览单独统计近 7 天。热力图默认读取含今天的近 30 天，手动选择一年时加载年度记录。
 

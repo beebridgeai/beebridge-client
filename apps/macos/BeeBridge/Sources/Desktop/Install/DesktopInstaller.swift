@@ -109,6 +109,8 @@ struct InstallerDependencies: Sendable {
     var handoff: @Sendable (InstallerHandoff, URL) async throws -> Void = { try await $0.open($1) }
     var environment: [String: String] = [:]
     var runningApplications: @MainActor @Sendable (String) -> [URL] = { _ in [] }
+    var isApplicationRunning: @MainActor @Sendable (String) -> Bool = { _ in false }
+    var observeApplicationTerminations: @MainActor @Sendable (@escaping @Sendable (String) -> Void) -> (() -> Void) = { _ in {} }
     var openApplication: @MainActor @Sendable (URL) async throws -> Void = { url in
         try Task.checkCancellation()
         let configuration = NSWorkspace.OpenConfiguration()
@@ -124,6 +126,26 @@ struct InstallerDependencies: Sendable {
         _ = try await NSWorkspace.shared.open([folder], withApplicationAt: app, configuration: configuration)
     }
 
+    @MainActor
+    fileprivate func waitForTermination(of identifier: String) async throws {
+        try Task.checkCancellation()
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // Subscribe before taking the snapshot so an exit during setup cannot be lost.
+        let stopObserving = observeApplicationTerminations { terminatedIdentifier in
+            if terminatedIdentifier == identifier { continuation.yield() }
+        }
+        defer {
+            stopObserving()
+            continuation.finish()
+        }
+        var iterator = events.makeAsyncIterator()
+        while isApplicationRunning(identifier) {
+            _ = await iterator.next()
+            try Task.checkCancellation()
+        }
+        try Task.checkCancellation()
+    }
+
     static var live: Self {
         let files = FileManager.default
         let cache = files.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -137,6 +159,20 @@ struct InstallerDependencies: Sendable {
             runningApplications: { identifier in
                 NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
                     .filter { !$0.isTerminated }.compactMap(\.bundleURL)
+            },
+            isApplicationRunning: { identifier in
+                NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains { !$0.isTerminated }
+            },
+            observeApplicationTerminations: { onTermination in
+                let center = NSWorkspace.shared.notificationCenter
+                let observer = center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
+                                                  object: nil, queue: .main) { notification in
+                    if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                       let identifier = app.bundleIdentifier {
+                        onTermination(identifier)
+                    }
+                }
+                return { center.removeObserver(observer) }
             }
         )
     }
@@ -146,6 +182,8 @@ actor DesktopInstaller {
     static let claudeAppInstallURL = InstallerSources.claudeAppDownloadPage
 
     private static let detectionCancelled = InstallStatus(state: .unverified, detail: "检测已取消，请重新检测。")
+    private static let missingCodexDesktop = "在常用安装位置未找到 Codex 桌面端。"
+    private static let claudeDesktopIdentifier = InstallerCodeIdentity.claudeDesktop.identifiers[0]
 
     private let dependencies: InstallerDependencies
     private var preparing: Set<DesktopInstallTarget> = []
@@ -173,16 +211,15 @@ actor DesktopInstaller {
         do {
             // Discover the CLI first so the app's normal selection is fresh when the results are published.
             let cli = try await discoverCLI(.codex, includeBundle: true)
-            let app = try await desktopApp(.codex) ?? .missing
+            let app = try await desktopApp(.codex)
             try Task.checkCancellation()
-            let primary = app.isVerified ? app : cli.fallingBackIfMissing(to: app)
             let cliStatus: InstallStatus
             if case .verified(let target, _) = cli, !target.isCurrent {
                 cliStatus = InstallStatus(state: .unverified, detail: InstallerOpenError.unverifiedCodexCLI.localizedDescription)
             } else {
                 cliStatus = cli.status(missingDetail: InstallerOpenError.missingCodexCLI.localizedDescription)
             }
-            return (primary.status(missingDetail: "在常用安装位置未找到 Codex。"), cliStatus)
+            return (app.status(missingDetail: Self.missingCodexDesktop), cliStatus)
         } catch {
             return (Self.detectionCancelled, Self.detectionCancelled)
         }
@@ -192,58 +229,78 @@ actor DesktopInstaller {
         do {
             let discovery: Discovery
             switch product {
-            case .tool(let tool): discovery = try await discover(tool, includeApp: true)
-            case .claudeApp: discovery = try await desktopApp(.claude) ?? .missing
+            case .tool(.codex): discovery = try await desktopApp(.codex)
+            case .tool(.claude): discovery = try await discoverCLI(.claude, includeBundle: false)
+            case .claudeApp: discovery = try await desktopApp(.claude)
             }
             try Task.checkCancellation()
-            return discovery.status(missingDetail: "在常用安装位置未找到 \(product.name)。")
+            let missing = product == .tool(.codex) ? Self.missingCodexDesktop : "在常用安装位置未找到 \(product.name)。"
+            return discovery.status(missingDetail: missing)
         } catch {
             return Self.detectionCancelled
         }
     }
 
-    func open(_ tool: ClientTool, context: DesktopToolContext) async throws {
+    func preflightOpen(_ tool: ClientTool, context: DesktopToolContext) async throws {
+        _ = try await applicationForLaunch(tool, context: context)
+    }
+
+    func open(_ tool: ClientTool, context: DesktopToolContext,
+              beforeHandoff: (@MainActor @Sendable () async throws -> Void)? = nil) async throws {
+        let (target, folder) = try await applicationForLaunch(tool, context: context)
+        try await beforeHandoff?()
         try Task.checkCancellation()
-        if tool == .claude {
-            try await openClaudeApp()
-            return
+        guard target.isCurrent else { throw InstallerOpenError.unverified(tool) }
+        if let folder, (try? RouteDirectory.open(folder.path))?.path != folder.path {
+            throw InstallerOpenError.invalidProjectDirectory
         }
-        let launch = try InstallerLaunchContext(tool, context: context, dependencies: dependencies)
-        let useApp = !launch.requiresCLI
-        let folder = launch.projectURL
-        var discovery = try await discover(tool, includeApp: useApp, requireFolderSupport: folder != nil)
-        try Task.checkCancellation()
-        if case .verified(let target, _) = discovery, target.isApplication {
-            try await approveCodexLaunch(target)
-            if let folder, (try? RouteDirectory.open(folder.path))?.path != folder.path {
-                throw InstallerOpenError.invalidProjectDirectory
+        do {
+            if let folder { try await dependencies.openApplicationFolder(target.url, folder) }
+            else { try await dependencies.openApplication(target.url) }
+        } catch {
+            let failure = try openFailure(error, otherwise: tool == .codex ? .applicationFailed : .claudeApplicationFailed)
+            let nativeError = error as NSError
+            if folder != nil, nativeError.domain == NSOSStatusErrorDomain,
+               nativeError.code == Int(kLSAppDoesNotClaimTypeErr) {
+                throw InstallerOpenError.codexContextRequiresCLI
             }
-            do {
-                if let folder { try await dependencies.openApplicationFolder(target.url, folder) }
-                else { try await dependencies.openApplication(target.url) }
-                return
-            } catch {
-                let failure = try openFailure(error, otherwise: .applicationFailed)
-                let nativeError = error as NSError
-                guard folder != nil, nativeError.domain == NSOSStatusErrorDomain,
-                      nativeError.code == Int(kLSAppDoesNotClaimTypeErr) else { throw failure }
-                discovery = try await discover(tool, includeApp: false)
-            }
+            throw failure
         }
+    }
+
+    func isClaudeDesktopRunning() async -> Bool {
+        await dependencies.isApplicationRunning(Self.claudeDesktopIdentifier)
+    }
+
+    func waitForClaudeDesktopTermination() async throws {
+        try await dependencies.waitForTermination(of: Self.claudeDesktopIdentifier)
+    }
+
+    private func applicationForLaunch(_ tool: ClientTool,
+                                      context: DesktopToolContext) async throws -> (InstallerVerifiedPath, URL?) {
         try Task.checkCancellation()
+        let folder: URL?
+        if tool == .codex {
+            let launch = try InstallerLaunchContext(tool, context: context, dependencies: dependencies)
+            guard !launch.requiresCLI else { throw InstallerOpenError.codexContextRequiresCLI }
+            folder = launch.projectURL
+        } else {
+            folder = nil
+        }
+        let discovery = try await desktopApp(tool, requireFolderSupport: folder != nil)
+        try Task.checkCancellation()
+        let target: InstallerVerifiedPath
         switch discovery {
-        case .verified(let target, _):
-            guard target.isCurrent else { throw InstallerOpenError.unverified(tool) }
-            try await openInTerminal(tool, target: target, context: launch)
-        case .unverified:
-            throw InstallerOpenError.unverified(tool)
-        case .missing:
-            if (!useApp || folder != nil), let app = try await desktopApp(.codex) {
-                if case .verified = app { throw InstallerOpenError.codexContextRequiresCLI }
-                throw InstallerOpenError.unverified(tool)
-            }
-            throw InstallerOpenError.missing(tool)
+        case .verified(let app, _) where app.isCurrent: target = app
+        case .verified, .unverified: throw InstallerOpenError.unverified(tool)
+        case .unsupportedFolder: throw InstallerOpenError.codexContextRequiresCLI
+        case .missing: throw InstallerOpenError.missing(tool)
         }
+        if tool == .codex { try await approveCodexLaunch(target) }
+        if let folder, (try? RouteDirectory.open(folder.path))?.path != folder.path {
+            throw InstallerOpenError.invalidProjectDirectory
+        }
+        return (target, folder)
     }
 
     func openCLI(_ tool: ClientTool, context: DesktopToolContext) async throws {
@@ -260,17 +317,6 @@ actor DesktopInstaller {
             if tool == .claude { throw InstallerError.unverifiedInstallation }
             throw InstallerOpenError.unverifiedCodexCLI
         }
-    }
-
-    private func openClaudeApp() async throws {
-        let app = try await desktopApp(.claude)
-        try Task.checkCancellation()
-        guard let app else { throw InstallerOpenError.missing(.claude) }
-        guard case .verified(let target, _) = app, target.isCurrent else {
-            throw InstallerOpenError.unverified(.claude)
-        }
-        do { try await dependencies.openApplication(target.url) }
-        catch { throw try openFailure(error, otherwise: .claudeApplicationFailed) }
     }
 
     private func openInTerminal(_ tool: ClientTool, target: InstallerVerifiedPath, context: InstallerLaunchContext) async throws {
@@ -339,33 +385,18 @@ actor DesktopInstaller {
     private enum Discovery {
         case verified(InstallerVerifiedPath, detail: String)
         case unverified(String)
+        case unsupportedFolder
         case missing
-
-        var isVerified: Bool {
-            if case .verified = self { return true }
-            return false
-        }
 
         func status(missingDetail: String) -> InstallStatus {
             switch self {
             case .verified(_, let detail): return InstallStatus(state: .verified, detail: detail)
             case .unverified(let detail): return InstallStatus(state: .unverified, detail: detail)
+            case .unsupportedFolder:
+                return InstallStatus(state: .unverified, detail: InstallerOpenError.codexContextRequiresCLI.localizedDescription)
             case .missing: return InstallStatus(state: .missing, detail: missingDetail)
             }
         }
-
-        func fallingBackIfMissing(to other: Discovery) -> Discovery {
-            if case .missing = self { return other }
-            return self
-        }
-    }
-
-    private func discover(_ tool: ClientTool, includeApp: Bool, requireFolderSupport: Bool = false) async throws -> Discovery {
-        let app = tool == .codex && includeApp
-            ? try await desktopApp(.codex, requireFolderSupport: requireFolderSupport) ?? .missing : .missing
-        if app.isVerified { return app }
-        let cli = try await discoverCLI(tool, includeBundle: tool == .codex)
-        return cli.fallingBackIfMissing(to: app)
     }
 
     private func discoverCLI(_ tool: ClientTool, includeBundle: Bool) async throws -> Discovery {
@@ -531,29 +562,35 @@ actor DesktopInstaller {
         }
     }
 
-    private func desktopApp(_ tool: ClientTool, requireFolderSupport: Bool = false) async throws -> Discovery? {
+    private func desktopApp(_ tool: ClientTool, requireFolderSupport: Bool = false) async throws -> Discovery {
         let name = tool == .codex ? "Codex 桌面端" : "Claude 桌面端"
-        var found = false
-        for (app, identity, bundle) in try await desktopCandidates(tool) {
+        let candidates = try await desktopCandidates(tool)
+        var foundVerifiedAppWithoutFolderSupport = false
+        for (app, identity, bundle) in candidates {
             try Task.checkCancellation()
-            if requireFolderSupport {
-                let types = bundle.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]] ?? []
-                guard types.contains(where: { ($0["LSItemContentTypes"] as? [String])?.contains("public.folder") == true }) else { continue }
-            }
-            found = true
             guard let target = InstallerVerifiedPath(app, isApplication: true, codeIdentity: identity,
                                                      applicationExecutable: bundle.executableURL) else { continue }
             do {
                 try await dependencies.validateCode(app, identity, nil, false, dependencies.run)
                 try Task.checkCancellation()
-                if target.isCurrent { return .verified(target, detail: "已检测到 \(name)。") }
+                guard target.isCurrent else { continue }
+                if requireFolderSupport {
+                    let types = bundle.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]] ?? []
+                    if !types.contains(where: { ($0["LSItemContentTypes"] as? [String])?.contains("public.folder") == true }) {
+                        foundVerifiedAppWithoutFolderSupport = true
+                        continue
+                    }
+                }
+                return .verified(target, detail: "已检测到 \(name)。")
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
             }
         }
-        guard found else { return nil }
+        try Task.checkCancellation()
+        if foundVerifiedAppWithoutFolderSupport { return .unsupportedFolder }
+        guard !candidates.isEmpty else { return .missing }
         return .unverified(tool == .codex ? InstallerOpenError.unverified(.codex).localizedDescription : "检测到 \(name)，无法验证其签名。")
     }
 

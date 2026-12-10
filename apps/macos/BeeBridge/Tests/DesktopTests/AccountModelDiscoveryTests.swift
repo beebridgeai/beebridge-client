@@ -207,6 +207,69 @@ final class AccountModelDiscoveryTests: XCTestCase {
         XCTAssertNil(try fixture.service.cachedModelKey(accountID: session.id, keyID: 42))
     }
 
+    func testCodexDesktopVerifiesAndCachesKeysForFollowAndExplicitModes() async throws {
+        let fixture = try AccountFixture()
+        let session = try await fixture.service.connect()
+        mockDiscovery(fixture, catalogBodies: [
+            41: #"{"data":[]}"#,
+            42: #"{"data":[{"id":"legacy-private"},{"id":"native-chat","supported_endpoint_types":["openai"]}]}"#,
+            43: #"{"data":[{"id":"native-response","supported_endpoint_types":["openai-response"]},{"id":"native-chat","supported_endpoint_types":["openai"]},{"id":"legacy-response"}]}"#
+        ], pricing: .init(status: 200, body: #"{"success":true,"data":[{"model_name":"legacy-response","supported_endpoint_types":["openai-response"]}]}"#))
+
+        let empty = try await fixture.service.codexDesktopModels(session, keyID: 41)
+        let unknown = try await fixture.service.codexDesktopModels(session, keyID: 42)
+        let verified = try await fixture.service.codexDesktopModels(session, keyID: 43)
+        XCTAssertEqual(empty, [])
+        XCTAssertEqual(unknown, [])
+        XCTAssertEqual(verified, ["native-response", "legacy-response"])
+        XCTAssertEqual(fixture.requests.filter { $0 == "GET /api/pricing" }.count, 2)
+        for id: Int64 in [41, 42, 43] {
+            XCTAssertEqual(try fixture.service.cachedModelKey(accountID: session.id, keyID: id), "sk-SyntheticSelected\(id)")
+            XCTAssertNil(try fixture.service.cachedModelKey(accountID: session.id + 1, keyID: id))
+        }
+    }
+
+    func testCodexDesktopRejectsUnusableOrMalformedSelectedKeyCatalogs() async throws {
+        let fixture = try AccountFixture()
+        let session = try await fixture.service.connect()
+        let key = "sk-SyntheticSelected\(42)"
+        let outcomes: [(Int?, String, DesktopAccountError)] = [
+            (401, #"{"data":[]}"#, .modelKeyRejected),
+            (403, #"{"data":[]}"#, .modelKeyRejected),
+            (nil, "", .unavailable),
+            (200, #"{"data":[{"id":"chat","supported_endpoint_types":["openai"]}]}"#, .noResponsesModels),
+            (200, #"{"supported_endpoint":{"openai-response":{"method":"GET","path":"/v1/responses"}},"data":[{"id":"fixture","supported_endpoint_types":["openai-response"]}]}"#, .noResponsesModels),
+            (200, #"{"data":[{"id":"fixture","supported_endpoint_types":"openai-response"}]}"#, .invalidResponse),
+            (200, #"{"supported_endpoint":"fixture","data":[]}"#, .invalidResponse),
+            (200, #"{"error":{"code":"unauthorized"},"data":[]}"#, .invalidResponse),
+            (200, #"{"object":"list"}"#, .invalidResponse)
+        ]
+        for (status, body, expected) in outcomes {
+            fixture.reply = { [unowned fixture] request in
+                switch request.url?.path {
+                case "/api/token/42/key":
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(fixture.token.pat)")
+                    return (200, #"{"success":true,"data":{"key":"\#(key)"}}"#)
+                case "/v1/models":
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(key)")
+                    guard let status else { throw URLError(.timedOut) }
+                    return (status, body)
+                default:
+                    XCTFail("Unexpected request outside selected-Key verification")
+                    throw URLError(.badURL)
+                }
+            }
+            do {
+                _ = try await fixture.service.codexDesktopModels(session, keyID: 42)
+                XCTFail("Expected \(expected)")
+            } catch {
+                XCTAssertEqual(error as? DesktopAccountError, expected)
+                XCTAssertFalse(error.localizedDescription.contains(key))
+            }
+            XCTAssertNil(try fixture.service.cachedModelKey(accountID: session.id, keyID: 42))
+        }
+    }
+
     func testPricingCannotSupplyAnUnavailableKeyCatalog() async throws {
         let fixture = try AccountFixture()
         let session = try await fixture.service.connect()
