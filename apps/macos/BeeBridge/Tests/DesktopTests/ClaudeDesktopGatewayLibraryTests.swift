@@ -376,8 +376,12 @@ final class ClaudeDesktopGatewayLibraryTests: XCTestCase {
         let fixture = try Fixture()
         let service = fixture.service()
         let initial = try await service.inspect()
+        let running = try await fixture.service(running: { true }).inspect()
+        XCTAssertTrue(running.matchesLocalConfiguration(initial))
         let originalMeta = try Data(contentsOf: fixture.meta)
         try fixture.write(originalMeta, to: fixture.meta)
+        let replaced = try await service.inspect()
+        XCTAssertFalse(replaced.matchesLocalConfiguration(initial))
         await rejects(.conflict) {
             _ = try await service.apply(model: "claude-test", key: "sk-SyntheticStaleMeta", expecting: initial)
         }

@@ -203,7 +203,7 @@ final class AccountServiceTests: XCTestCase {
             }
         }
         let refresh = Task { try await fixture.service.refresh(connected) }
-        let models = Task { try await fixture.service.models(connected, keyID: 42, tool: .codex) }
+        let models = Task { try await fixture.service.codexDesktopModels(connected, keyID: 42) }
         await oldProfile.waitForArrival()
         await oldModels.waitForArrival()
         try fixture.service.disconnect()
@@ -214,7 +214,7 @@ final class AccountServiceTests: XCTestCase {
         }
         let current = try await fixture.service.connect()
         oldProfile.resume((401, #"{"success":false,"code":"AUTH_UNAUTHORIZED"}"#))
-        oldModels.resume((200, #"{"data":[{"id":"old-model"}]}"#))
+        oldModels.resume((200, #"{"data":[]}"#))
         await expectCancellation { _ = try await refresh.value }
         await expectCancellation { _ = try await models.value }
         XCTAssertEqual(try fixture.snapshotFile.load()?.id, 52)

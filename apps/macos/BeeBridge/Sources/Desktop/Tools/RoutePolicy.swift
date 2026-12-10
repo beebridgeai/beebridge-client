@@ -5,6 +5,7 @@ import CredentialVault
 
 struct RoutePolicy {
     static let gateway = "https://api.beeaicloud.com"
+    static let codexModel = ["model"]
     static let codexProvider = ["model_providers", "beebridge"]
     private static let codexEndpoints = ["openai_base_url", "chatgpt_base_url"]
     static let codexDefaultPaths = (["model", "review_model", "model_provider"] + codexEndpoints).map { [$0] }
@@ -30,13 +31,15 @@ struct RoutePolicy {
     var ownedPaths: [[String]] {
         if tool == .codex {
             let auth = Self.codexProvider + ["auth"]
-            return [["model"], ["model_provider"]] +
+            return [Self.codexModel, ["model_provider"]] +
                 ["name", "base_url", "wire_api"].map { Self.codexProvider + [$0] } +
                 ["command", "args", "timeout_ms", "refresh_interval_ms"].map { auth + [$0] }
         }
         let environment = Self.claudeModels + Self.claudeRemoved + ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]
         return [["model"], ["apiKeyHelper"]] + environment.map { ["env", $0] }
     }
+
+    var codexFollowPaths: [[String]] { Array(ownedPaths.dropFirst()) }
 
     // Apply still refuses an ambiguous route. Restore also owns the credentials carried by custom headers.
     var restorePaths: [[String]] {
@@ -47,13 +50,14 @@ struct RoutePolicy {
         tool == .codex ? [["model_providers"], Self.codexProvider, Self.codexProvider + ["auth"]] : [["env"]]
     }
 
-    func fields(model: String, key: String, helper: String?, id: UUID) throws -> [RouteValue?] {
+    func fields(model: String?, key: String, helper: String?, id: UUID) throws -> [RouteValue?] {
         if tool == .codex {
             guard let helper, helper.hasPrefix("/") else { throw RouteProblem.unsafe }
-            return [.string(model), .string("beebridge"), .string("BeeBridge"), .string(Self.gateway + "/v1"), .string("responses"),
+            return [model.map(RouteValue.string), .string("beebridge"), .string("BeeBridge"), .string(Self.gateway + "/v1"), .string("responses"),
                     .string(helper), .array([.string("credential"), .string("--id"), .string(id.uuidString.lowercased())]),
                     .number("5000"), .number("0")]
         }
+        guard let model else { throw RouteProblem.invalid }
         return [.string(model), nil] + Self.claudeModels.map { _ in .string(model) } +
             Self.claudeRemoved.map { _ in nil } + [.string(Self.gateway), .string(key)]
     }
@@ -176,5 +180,9 @@ struct RoutePolicy {
         (1...200).contains(model.utf8.count) && model.unicodeScalars.allSatisfy {
             !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
         }
+    }
+
+    static func validSelectionModel(_ model: String?, for tool: ClientTool) -> Bool {
+        model.map(validModel) ?? (tool == .codex)
     }
 }

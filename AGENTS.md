@@ -4,7 +4,7 @@
 
 ## 项目概况
 
-蜂桥（BeeBridge）客户端是 macOS 原生的窗口加菜单栏应用。它把 Codex、Claude Code CLI 和 Claude Desktop 接入蜂桥模型网关（`https://api.beeaicloud.com`），显示账户余额和用量，也能把工具恢复到原来的配置。
+蜂桥（BeeBridge）客户端是 macOS 原生的窗口加菜单栏应用。它把 Codex 和 Claude Desktop 接入蜂桥模型网关（`https://api.beeaicloud.com`），显示账户余额和用量，也能把工具恢复到原来的配置。
 
 - 只有 `apps/macos/BeeBridge/` 有代码（SwiftUI，macOS 14+）。`apps/windows/` 目前只有规划说明。
 - 账户授权、接口和用量口径维护在 `docs/client-contract.md`。改 OAuth、接口调用或用量显示之前先读这份文档。
@@ -62,7 +62,7 @@ apps/macos/BeeBridge/release/test.sh                    # 发布脚本自身的�
 
 ### 入口与进程
 
-- `Sources/Desktop/Core/DesktopApp.swift` 是 `@main` 入口。`Window`（连接中心）、`Settings`（Claude Desktop Gateway 设置）和 `MenuBarExtra` 共用同一个 `DesktopStore`。关闭最后一个窗口时应用不退出。
+- `Sources/Desktop/Core/DesktopApp.swift` 是 `@main` 入口。`Window`（连接中心）、`Settings`（登录项、控制台、Gateway 和旧 CLI 恢复）和 `MenuBarExtra` 共用同一个 `DesktopStore`。关闭最后一个窗口时应用不退出。
 - `Sources/Credential/main.swift` 是 `BeeBridgeCredential` 助手。Codex 用 `credential --id <小写 UUID>` 调用它，stdout 必须是管道。助手从凭据文件里读出对应的 Codex Key，只写到 stdout。用户机器上已经写好的 Codex 配置依赖这套参数和输出约定，不要改动它。
 
 ### 状态中心
@@ -76,7 +76,7 @@ apps/macos/BeeBridge/release/test.sh                    # 发布脚本自身的�
 这是最复杂、测试最多的部分（见 `ToolRouteTests`）。`DesktopRouteService` 用事务的方式改写两个文件：
 
 - Codex 的 `$CODEX_HOME/config.toml`（默认在 `~/.codex/`），可以选择配置目录、项目目录和 profile。
-- Claude Code CLI 的 `$CLAUDE_CONFIG_DIR/settings.json`（默认在 `~/.claude/`）。
+- 旧版管理过的 Claude Code CLI 可在设置里恢复 `$CLAUDE_CONFIG_DIR/settings.json`（默认在 `~/.claude/`）。
 
 关键约定：
 
@@ -119,7 +119,7 @@ apps/macos/BeeBridge/release/test.sh                    # 发布脚本自身的�
 
 ### 安装与启动（`Sources/Desktop/Install/`）
 
-`DesktopInstaller` 探测 Codex（桌面 App 或 npm 安装的 CLI）、Claude Code CLI 和 `Claude.app`。它负责下载、校验并安装这些工具。它也负责按所选的配置目录、项目和 Profile 打开 App，或者在终端里启动 CLI。应用启动和打开菜单时只做静态检查。用户点「打开」以后，才请求系统评估并启动工具。
+`DesktopInstaller` 分别检测 Codex 桌面 App、Codex CLI 和 `Claude.app`。连接中心和菜单栏的安装与打开主操作使用桌面 App 检测结果。显式的终端入口使用 CLI 检测结果及所选配置目录、项目和 Profile。用户选择打开后才请求系统执行评估。
 
 ## 本机数据位置
 

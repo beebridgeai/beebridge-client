@@ -1,6 +1,6 @@
 # BeeBridge 客户端
 
-蜂桥的 macOS 原生连接工具。在连接中心或系统菜单栏选择模型 Key，为 Codex、Claude Code CLI 和 Claude Desktop Gateway 分别接入蜂桥，查看余额和用量，或恢复原来的工具配置。模型目录根据所选 Key 读取。
+蜂桥的 macOS 原生连接工具。在连接中心或菜单栏安装 Codex 和 Claude Desktop，用蜂桥或原有配置打开桌面应用，并查看余额和用量。
 
 ## 关于蜂桥 AI
 
@@ -22,9 +22,9 @@ macOS 14 或更新版本可从源码构建。正式签名与公证的 Universal 
 
 ### 连接中心
 
-管理 Codex、Claude Desktop 和 Claude Code CLI 的连接状态、API Key 和本机配置。首页同时显示钱包余额与近 7 天消费。
+本机缺少桌面应用时点「下载安装」。已安装的应用显示「使用蜂桥打开」或「默认配置打开」。首次接入 Codex，选好可用的 API Key 就能保存。想指定模型时展开「高级模型设置」。首页同时显示钱包余额与近 7 天消费。
 
-![蜂桥连接中心，显示三个工具的接入状态和账户概览](docs/screenshots/connection-center.png)
+![蜂桥连接中心，显示 Codex、Claude Desktop 的配置和账户概览](docs/screenshots/connection-center.png)
 
 ### 账户用量
 
@@ -46,9 +46,9 @@ macOS 14 或更新版本可从源码构建。正式签名与公证的 Universal 
 
 ### 菜单栏
 
-在 macOS 菜单栏查看钱包余额、打开工具或切换接入配置。
+菜单栏提供与连接中心相同的打开方式。在「设置…」里可以打开蜂桥控制台，也可以启用「开机自启动」，让蜂桥在登录 Mac 时驻留菜单栏。旧版曾接管 Claude Code CLI 时，设置里还会出现恢复原配置的入口。
 
-<img src="docs/screenshots/menu-bar.png" alt="蜂桥菜单栏，显示钱包余额和三个工具的快捷操作" width="320">
+<img src="docs/screenshots/menu-bar.png" alt="蜂桥菜单栏，显示钱包余额和两款桌面应用的快捷操作" width="320">
 
 ## 从源码构建
 

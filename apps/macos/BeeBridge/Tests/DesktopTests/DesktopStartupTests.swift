@@ -1,0 +1,130 @@
+import AppKit
+import CoreServices
+import Security
+import ServiceManagement
+import XCTest
+@testable import BeeBridgeDesktop
+
+@MainActor
+final class DesktopStartupTests: XCTestCase {
+    func testMarkedLoginStartsStoreWithoutOpeningAWindow() async throws {
+        let event = openApplicationEvent()
+        event.setParam(NSAppleEventDescriptor(enumCode: AEKeyword(keyAELaunchedAsLogInItem)), forKeyword: AEKeyword(keyAEPropData))
+        let fixture = try StartupFixture(event: event, loginStatus: .notRegistered)
+        fixture.finishLaunching()
+
+        XCTAssertTrue(fixture.delegate.store.credentialsPending)
+        XCTAssertEqual(fixture.delegate.store.sheet, .credentialMigration)
+        XCTAssertEqual(fixture.actions, [.background])
+    }
+
+    func testLoginMarkerInAnEventAttributeStartsInTheBackground() async throws {
+        let event = openApplicationEvent()
+        event.setAttribute(NSAppleEventDescriptor(boolean: true), forKeyword: AEKeyword(keyAELaunchedAsLogInItem))
+        let fixture = try StartupFixture(event: event, loginStatus: .notRegistered)
+        fixture.finishLaunching()
+        XCTAssertEqual(fixture.actions, [.background])
+    }
+
+    func testDirectManualLaunchWithoutEventOpensTheCenterWithLoginItemEnabled() async throws {
+        let fixture = try StartupFixture(event: nil, loginStatus: .enabled)
+        XCTAssertEqual(fixture.loginItem.status, .enabled)
+        fixture.finishLaunching()
+        XCTAssertTrue(fixture.delegate.store.credentialsPending)
+        XCTAssertEqual(fixture.actions, [.open])
+    }
+
+    func testFinderLaunchOpensTheCenterWithLoginItemEnabled() async throws {
+        let fixture = try StartupFixture(event: openApplicationEvent(), loginStatus: .enabled)
+        fixture.finishLaunching()
+        XCTAssertEqual(fixture.actions, [.open])
+        XCTAssertEqual(fixture.sheetWhenOpened, .credentialMigration)
+    }
+
+    func testDirectLaunchWithLoginItemAwaitingApprovalOpensTheCenter() async throws {
+        let fixture = try StartupFixture(event: nil, loginStatus: .requiresApproval)
+        fixture.finishLaunching()
+        XCTAssertEqual(fixture.actions, [.open])
+    }
+
+    func testManualOpenWaitsForTheWindowActionFromSwiftUI() async throws {
+        let fixture = try StartupFixture(event: openApplicationEvent(), loginStatus: .notRegistered)
+        fixture.finishLaunching(attachWindowAction: false)
+        XCTAssertTrue(fixture.delegate.store.credentialsPending)
+        XCTAssertTrue(fixture.actions.isEmpty)
+
+        fixture.attachWindowAction()
+        XCTAssertEqual(fixture.actions, [.open])
+        fixture.attachWindowAction()
+        XCTAssertEqual(fixture.actions, [.open])
+    }
+
+    private func openApplicationEvent() -> NSAppleEventDescriptor {
+        NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+                               targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                               transactionID: AETransactionID(kAnyTransactionID))
+    }
+}
+
+@MainActor
+private final class StartupFixture {
+    enum Action { case background, open }
+
+    let account: AccountFixture
+    let route: ToolRouteFixture
+    let installer: InstallerFixture
+    let store: DesktopStore
+    let event: NSAppleEventDescriptor?
+    let loginItem: DesktopLoginItem
+    var actions: [Action] = []
+    var sheetWhenOpened: DesktopSheet?
+
+    lazy var delegate = DesktopDelegate(
+        store: store, currentLaunchEvent: { [unowned self] in self.event },
+        stayInMenuBar: { [unowned self] in self.actions.append(.background) }
+    )
+
+    init(event: NSAppleEventDescriptor?, loginStatus: SMAppService.Status) throws {
+        self.event = event
+        self.loginItem = DesktopLoginItem(readStatus: { loginStatus }, register: {
+            XCTFail("Startup must leave the login item untouched.")
+        }, unregister: {
+            XCTFail("Startup must leave the login item untouched.")
+        })
+        account = try AccountFixture()
+        route = try ToolRouteFixture()
+        installer = try InstallerFixture()
+        let records = route.storage.appendingPathComponent("Desktop/state.json")
+        let snapshot = AccountSnapshotFile(url: records.deletingLastPathComponent().appendingPathComponent("account.json"))
+        try snapshot.save(AccountSnapshot(id: 41, name: "Synthetic startup", quota: 100, quotaPerUSD: 10, credentialID: UUID()))
+        let legacy = LegacyCredentialStore(operations: .init(copy: { _, _ in
+            XCTFail("Startup must defer reading the keychain until consent.")
+            return errSecItemNotFound
+        }, delete: { _ in
+            XCTFail("Startup must defer deleting keychain items until consent.")
+            return errSecItemNotFound
+        }))
+        store = DesktopStore(accounts: account.makeService(snapshotFile: snapshot), routes: route.service(),
+                             installer: DesktopInstaller(dependencies: installer.dependencies),
+                             stats: DesktopUsageService(cacheDirectory: nil, now: { Date() }) { _, _ in
+                                 throw URLError(.notConnectedToInternet)
+                             }, recordsURL: records, credentialMigration: CredentialMigration(
+                                 home: route.home.path, storage: route.storage.path, environment: [:],
+                                 legacy: legacy))
+    }
+
+    deinit { installer.remove() }
+
+    func attachWindowAction() {
+        delegate.setConnectionCenterAction { [unowned self] in
+            self.sheetWhenOpened = self.store.sheet
+            self.actions.append(.open)
+        }
+    }
+
+    func finishLaunching(attachWindowAction: Bool = true) {
+        if attachWindowAction { self.attachWindowAction() }
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        XCTAssertTrue(account.requests.isEmpty)
+    }
+}

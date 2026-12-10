@@ -49,23 +49,15 @@ final class InstallerLaunchTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
     }
 
-    @MainActor
-    func testStoreShowsOfficialReinstallMessageWhenMacOSDeniesCodex() async throws {
-        let fixture = try InstallerFixture(), account = try AccountFixture(), route = try ToolRouteFixture()
+    func testPreflightRejectsCodexWhenMacOSDeniesExecution() async throws {
+        let fixture = try InstallerFixture()
         defer { fixture.remove() }
         try fixture.makeApp("Codex.app", identifier: "com.openai.codex")
         var dependencies = fixture.dependencies
-        dependencies.validateCode = { _, _, _, _, _ in }
+        dependencies.validateCode = { _, identity, _, _, _ in XCTAssertEqual(identity, .codexDesktop) }
         dependencies.assessCodexExecution = { _, _, _ in throw InstallerError.codexSystemAssessmentFailed }
-        let stats = DesktopUsageService(cacheDirectory: nil, now: { Date() }) { _, _ in throw URLError(.notConnectedToInternet) }
-        let store = DesktopStore(accounts: account.service, routes: route.service(),
-                                 installer: DesktopInstaller(dependencies: dependencies), stats: stats,
-                                 recordsURL: fixture.home.appendingPathComponent("state.json"))
-        store.start()
-        try await Self.waitUntil { store.tools[.codex]?.installed == true }
-        store.openTool(.codex)
-        try await Self.waitUntil { store.openingTools.isEmpty }
-        XCTAssertEqual(store.notice, InstallerOpenError.codexSystemAssessmentFailed.localizedDescription)
+        try await Self.assertPreflightError(.codexSystemAssessmentFailed, in: DesktopInstaller(dependencies: dependencies))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
     }
 
     func testBlockedStandaloneCLIStopsBeforeProfileReadAndBundledFallback() async throws {
@@ -150,7 +142,7 @@ final class InstallerLaunchTests: XCTestCase {
             opened.append(String(decoding: result.output, as: UTF8.self))
         }
 
-        try await DesktopInstaller(dependencies: dependencies).open(.codex, context: .init(configDirectory: config.path))
+        try await DesktopInstaller(dependencies: dependencies).openCLI(.codex, context: .init(configDirectory: config.path))
         XCTAssertEqual(checked.values.map(\.path), [app.path, native.path])
         XCTAssertEqual(opened.values, [config.path + "\n"])
     }
@@ -252,59 +244,6 @@ final class InstallerLaunchTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testStoreCLIUsesSavedContextAndBlocksDuplicateLaunchAndSourceChanges() async throws {
-        let fixture = try InstallerFixture(), account = try AccountFixture(), route = try ToolRouteFixture()
-        defer { fixture.remove() }
-        let config = try Self.makeDirectory("Codex's config", in: route.home)
-        let project = try Self.makeDirectory("project with spaces", in: route.home)
-        let context = DesktopToolContext(configDirectory: config.path, projectDirectory: project.path, profile: "team's test")
-        let recordsURL = route.home.appendingPathComponent("store/state.json")
-        var records = LocalRecords()
-        records.setContext(context, for: .codex)
-        try records.save(to: recordsURL)
-        try fixture.makeApp("ChatGPT.app", identifier: "com.openai.codex")
-        try fixture.makeCLI(.codex, text: #"""
-        #!/bin/sh
-        [ "$#" = 1 ] && [ -z "${CODEX_PROFILE+x}" ] || exit 42
-        printf '%s\n%s\n%s\n' "$PWD" "$CODEX_HOME" "$1"
-        """#)
-        let (resume, release) = AsyncStream<Void>.makeStream()
-        defer { release.finish() }
-        let opened = InstallerTrace<String>()
-        var dependencies = fixture.dependencies
-        dependencies.validateCode = { _, _, _, _, _ in }
-        dependencies.handoff = { target, command in
-            XCTAssertEqual(target, .terminal)
-            let result = try await Self.runCodexCommand(command, environment: ["CODEX_PROFILE": "other"])
-            XCTAssertEqual(result.status, 0)
-            opened.append(String(decoding: result.output, as: UTF8.self))
-            var iterator = resume.makeAsyncIterator()
-            _ = await iterator.next()
-        }
-        let stats = DesktopUsageService(cacheDirectory: nil, now: { Date() }) { _, _ in throw URLError(.notConnectedToInternet) }
-        let store = DesktopStore(accounts: account.service, routes: route.service(), installer: DesktopInstaller(dependencies: dependencies),
-                                 stats: stats, recordsURL: recordsURL)
-        XCTAssertNil(store.codexCLI)
-        store.start()
-        try await Self.waitUntil { store.codexCLI?.installed == true && store.tools[.codex]?.installed == true }
-        store.openCLI(.codex)
-        store.openCLI(.codex)
-        store.openTool(.codex)
-        store.selectSource(.bee, for: .codex)
-        XCTAssertEqual(store.openingCLIs, [.codex])
-        XCTAssertTrue(store.openingTools.isEmpty)
-        XCTAssertNil(store.sheet)
-        try await Self.waitUntil { !opened.values.isEmpty }
-        let rejected = await store.setContext(.codex, configDirectory: "", projectDirectory: "", profile: "")
-        XCTAssertEqual(rejected, "请等待当前工具操作完成。")
-        XCTAssertEqual(store.contexts[.codex], context)
-        release.finish()
-        try await Self.waitUntil { store.openingCLIs.isEmpty }
-        XCTAssertEqual(opened.values, ["\(project.path)\n\(config.path)\n--profile=\(context.profile)\n"])
-        XCTAssertEqual(try LocalRecords.load(from: recordsURL).contexts[.codex], context)
-    }
-
     func testCodexProjectUsesVerifiedAppDeclaringFolderSupport() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
@@ -315,41 +254,45 @@ final class InstallerLaunchTests: XCTestCase {
         let app = try XCTUnwrap(InstallerCodexNPM.realURL(fixture.home.appendingPathComponent("Applications/ChatGPT.app")))
         let opened = InstallerTrace<URL>()
         var dependencies = fixture.dependencies
-        dependencies.validateCode = { url, identity, _, _, _ in
-            XCTAssertEqual(identity, .codexDesktop)
-            XCTAssertEqual(url.path, app.path)
-        }
+        dependencies.validateCode = { _, identity, _, _, _ in XCTAssertEqual(identity, .codexDesktop) }
+        dependencies.assessCodexExecution = { url, _, _ in XCTAssertEqual(url, app) }
         dependencies.openApplicationFolder = { appURL, folderURL in
             XCTAssertEqual(appURL.path, app.path)
             opened.append(folderURL)
         }
-        try await DesktopInstaller(dependencies: dependencies).open(.codex, context: .init(projectDirectory: project.path))
+        let installer = DesktopInstaller(dependencies: dependencies)
+        let context = DesktopToolContext(projectDirectory: project.path)
+        try await installer.preflightOpen(.codex, context: context)
+        XCTAssertTrue(opened.values.isEmpty)
+        try await installer.open(.codex, context: context)
         XCTAssertEqual(opened.values.map(\.path), [project.path])
     }
 
-    func testCodexProjectFallsBackToCLIWhenAppDoesNotAcceptFolders() async throws {
+    func testCodexProjectPreflightAndNativeFolderRejectionDoNotFallBackToCLI() async throws {
         for declaresSupport in [false, true] {
             let fixture = try InstallerFixture()
             defer { fixture.remove() }
             try fixture.makeApp("Codex.app", identifier: "com.openai.codex", opensFolders: declaresSupport)
-            try fixture.makeCLI(.codex, text: "#!/bin/sh\nprintf '%s\\n' \"$PWD\"\n")
+            try fixture.makeCLI(.codex, text: "unused CLI fixture")
             let project = try Self.makeDirectory("test project", in: fixture.home)
-            let checked = InstallerTrace<InstallerCodeIdentity>()
-            let opened = InstallerTrace<String>()
+            let context = DesktopToolContext(projectDirectory: project.path)
+            let opened = InstallerTrace<URL>()
             var dependencies = fixture.dependencies
-            dependencies.validateCode = { _, identity, _, _, _ in checked.append(identity) }
+            dependencies.validateCode = { _, identity, _, _, _ in XCTAssertEqual(identity, .codexDesktop) }
+            dependencies.openApplicationFolder = { _, folder in
+                opened.append(folder)
+                throw NSError(domain: NSOSStatusErrorDomain, code: -10820)
+            }
+            let installer = DesktopInstaller(dependencies: dependencies)
             if declaresSupport {
-                dependencies.openApplicationFolder = { _, _ in throw NSError(domain: NSOSStatusErrorDomain, code: -10820) }
+                try await installer.preflightOpen(.codex, context: context)
+            } else {
+                try await Self.assertPreflightError(.codexContextRequiresCLI, in: installer, context: context)
             }
-            dependencies.handoff = { target, command in
-                XCTAssertEqual(target, .terminal)
-                let result = try await Self.runCodexCommand(command)
-                XCTAssertEqual(result.status, 0)
-                opened.append(String(decoding: result.output, as: UTF8.self))
-            }
-            try await DesktopInstaller(dependencies: dependencies).open(.codex, context: .init(projectDirectory: project.path))
-            XCTAssertEqual(checked.values, declaresSupport ? [.codexDesktop, .codexCLI] : [.codexCLI])
-            XCTAssertEqual(opened.values, [project.path + "\n"])
+            XCTAssertTrue(opened.values.isEmpty)
+            await Self.assertOpenError(.codexContextRequiresCLI, .codex, context: context, dependencies: dependencies)
+            XCTAssertEqual(opened.values.map(\.path), declaresSupport ? [project.path] : [])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
         }
     }
 
@@ -388,7 +331,7 @@ final class InstallerLaunchTests: XCTestCase {
             opened.append(command)
         }
 
-        try await DesktopInstaller(dependencies: dependencies).open(.codex, context: .init())
+        try await DesktopInstaller(dependencies: dependencies).openCLI(.codex, context: .init())
         XCTAssertEqual(opened.values.count, 1)
     }
 
@@ -446,71 +389,6 @@ final class InstallerLaunchTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: settings, encoding: .utf8), marker)
     }
 
-    @MainActor
-    func testClaudeContextSavesOnlyAnExplicitDirectoryAndRestoresAutomaticLaunch() async throws {
-        let fixture = try InstallerFixture(), account = try AccountFixture()
-        defer { fixture.remove() }
-        let home = try XCTUnwrap(InstallerCodexNPM.realURL(fixture.home))
-        let inherited = try Self.makeDirectory("inherited config", in: home)
-        let selected = try Self.makeDirectory("selected config", in: home)
-        let project = try Self.makeDirectory("project", in: home)
-        try fixture.makeCLI(.claude, text: #"""
-        #!/bin/sh
-        printf '%s\n%s\n' "$PWD" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-        """#)
-
-        let opened = InstallerTrace<String>()
-        var dependencies = fixture.dependencies
-        dependencies.validateCode = { _, identity, _, _, _ in XCTAssertEqual(identity, .claudeCLI) }
-        dependencies.run = { process in
-            XCTAssertEqual(process.arguments, ["--version"])
-            return .init(status: 0, output: Data("2.1.337 (Claude Code)\n".utf8))
-        }
-        dependencies.handoff = { target, command in
-            XCTAssertEqual(target, .terminal)
-            let result = try await Self.runCommand(command, environment: [
-                "HOME": home.path, "CLAUDE_CONFIG_DIR": "/synthetic-terminal-config"
-            ])
-            XCTAssertEqual(result.status, 0)
-            opened.append(String(decoding: result.output, as: UTF8.self))
-        }
-        let stats = DesktopUsageService(cacheDirectory: nil, now: { Date() }) { _, _ in throw URLError(.notConnectedToInternet) }
-        for environment in [[:], ["CLAUDE_CONFIG_DIR": inherited.path]] {
-            dependencies.environment = environment
-            let automatic = environment.isEmpty ? home.appendingPathComponent(".claude", isDirectory: true) : inherited
-            let storage = home.appendingPathComponent(UUID().uuidString)
-            let routes = DesktopRouteService(home: home.path, storage: storage.path, environment: environment,
-                                             secrets: .init(read: { _, _ in XCTFail("Unexpected secret read"); return nil },
-                                                            add: { _, _, _ in XCTFail("Unexpected secret write") },
-                                                            remove: { _, _ in XCTFail("Unexpected secret removal") }),
-                                             helper: { throw InstallerError.preparationFailed })
-            let recordsURL = storage.appendingPathComponent("state.json")
-            let installer = DesktopInstaller(dependencies: dependencies)
-            let store = DesktopStore(accounts: account.service, routes: routes, installer: installer,
-                                     stats: stats, recordsURL: recordsURL)
-            let choices: [(DesktopToolContext, URL)] = [
-                (.init(), automatic),
-                (.init(configDirectory: selected.path), selected),
-                (.init(projectDirectory: project.path), automatic)
-            ]
-            for (context, expected) in choices {
-                let editor = DesktopToolContextEditor(tool: .claude, context: context, home: home.path,
-                                                      environment: environment, save: { _ in nil }, close: {})
-                let draft = editor.contextToSave
-                let error = await store.setContext(.claude, configDirectory: draft.configDirectory,
-                                                   projectDirectory: draft.projectDirectory, profile: draft.profile)
-                XCTAssertNil(error)
-                let persisted = try LocalRecords.load(from: recordsURL).contexts[.claude]
-                XCTAssertEqual(persisted, context.isCustomized ? context : nil)
-                XCTAssertEqual(store.tools[.claude]?.path, expected.appendingPathComponent("settings.json").path)
-                try await installer.openCLI(.claude, context: persisted ?? .init())
-                let cwd = context.projectDirectory.isEmpty ? home.path : project.path
-                XCTAssertEqual(opened.values.last, "\(cwd)\n\(expected.path)\n")
-            }
-        }
-        XCTAssertEqual(opened.values.count, 6)
-    }
-
     func testClaudeDesktopOnlyDetectsAndOpensClaudeApp() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
@@ -531,6 +409,8 @@ final class InstallerLaunchTests: XCTestCase {
         let cli = await installer.detect(.claude)
         XCTAssertEqual(desktop.state, .verified)
         XCTAssertEqual(cli.state, .missing)
+        try await installer.preflightOpen(.claude, context: .init())
+        XCTAssertTrue(opened.values.isEmpty)
         try await installer.open(.claude, context: .init())
         XCTAssertEqual(opened.values, [expected])
     }
@@ -553,6 +433,10 @@ final class InstallerLaunchTests: XCTestCase {
         let cli = await installer.detect(.claude)
         XCTAssertEqual(desktop.state, .missing)
         XCTAssertEqual(cli, InstallStatus(state: .verified, detail: "Claude Code 2.1.337"))
+        do {
+            try await installer.preflightOpen(.claude, context: .init())
+            XCTFail("Claude Code satisfied the desktop preflight")
+        } catch let error as InstallerOpenError { XCTAssertEqual(error, .missing(.claude)) }
         await Self.assertOpenError(.missing(.claude), .claude, dependencies: dependencies)
         XCTAssertEqual(checked.values, [.claudeCLI])
     }
@@ -694,18 +578,54 @@ final class InstallerLaunchTests: XCTestCase {
             XCTAssertEqual(String(decoding: result.output, as: UTF8.self), "\(project.path)\n\(config.path)\n--profile=\(profile)\n")
         }
         let context = DesktopToolContext(projectDirectory: project.path, profile: profile)
-        try await DesktopInstaller(dependencies: dependencies).open(.codex, context: context)
+        try await DesktopInstaller(dependencies: dependencies).openCLI(.codex, context: context)
         XCTAssertEqual(assessments.values, [native])
     }
 
-    func testCustomCodexWithoutCLIRequiresCompatibleLauncher() async throws {
+    func testCodexDesktopPreflightRejectsExplicitAndInheritedCLIContexts() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
-        try fixture.makeApp("Codex.app", identifier: "com.openai.codex")
+        try fixture.makeApp("Codex.app", identifier: "com.openai.codex", opensFolders: true)
+        try fixture.makeCLI(.codex, text: "unused CLI fixture")
+        let config = try Self.makeDirectory("custom config", in: fixture.home)
+        let cases: [([String: String], DesktopToolContext)] = [
+            ([:], .init(configDirectory: config.path)),
+            ([:], .init(profile: "work")),
+            (["CODEX_HOME": config.path], .init()),
+            (["CODEX_PROFILE": "work"], .init())
+        ]
+        for (environment, context) in cases {
+            var dependencies = fixture.dependencies
+            dependencies.environment = environment
+            let installer = DesktopInstaller(dependencies: dependencies)
+            try await Self.assertPreflightError(.codexContextRequiresCLI, in: installer, context: context)
+            await Self.assertOpenError(.codexContextRequiresCLI, .codex, context: context, dependencies: dependencies)
+        }
+    }
+
+    func testCodexPreflightRejectsInvalidDirectoriesAndProfile() async throws {
+        let fixture = try InstallerFixture()
+        defer { fixture.remove() }
+        let invalid = fixture.home.appendingPathComponent("missing").path
+        let installer = DesktopInstaller(dependencies: fixture.dependencies)
+        try await Self.assertPreflightError(.invalidConfigDirectory, in: installer, context: .init(configDirectory: invalid))
+        try await Self.assertPreflightError(.invalidProjectDirectory, in: installer, context: .init(projectDirectory: invalid))
+        try await Self.assertPreflightError(.invalidProfile, in: installer, context: .init(profile: "invalid\nprofile"))
+    }
+
+    func testCodexPreflightAndOpenRequireADesktopAppEvenWhenCLIIsPresent() async throws {
+        let fixture = try InstallerFixture()
+        defer { fixture.remove() }
+        try fixture.makeCLI(.codex, text: "unused CLI fixture")
         var dependencies = fixture.dependencies
-        dependencies.validateCode = { _, identity, _, _, _ in XCTAssertEqual(identity, .codexDesktop) }
-        await Self.assertOpenError(.codexContextRequiresCLI, .codex, context: .init(projectDirectory: fixture.home.path), dependencies: dependencies)
-        await Self.assertOpenError(.invalidProjectDirectory, .codex, context: .init(projectDirectory: "/does-not-exist"), dependencies: dependencies)
+        dependencies.validateCode = { _, identity, _, _, _ in XCTAssertEqual(identity, .codexCLI) }
+        let installer = DesktopInstaller(dependencies: dependencies)
+        let status = await installer.detectCodex()
+        XCTAssertTrue(status.primary.canInstall)
+        XCTAssertTrue(status.cli.installed)
+        try await Self.assertPreflightError(.missing(.codex), in: installer)
+        await Self.assertOpenError(.missing(.codex), .codex, dependencies: dependencies)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
     }
 
     func testCodexChangedDuringAssessmentCannotReachNamedProfileHandoff() async throws {
@@ -725,32 +645,48 @@ final class InstallerLaunchTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
     }
 
-    func testOpenRechecksMissingOrUntrustedExecutableAndNeverHandsOff() async throws {
+    func testOpenRechecksDesktopSignatureAndPresenceAfterPreflight() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
-        try fixture.makeCLI(.codex, text: "verified fixture")
-        let binary = fixture.home.appendingPathComponent(".local/bin/codex")
+        try fixture.makeApp("Codex.app", identifier: "com.openai.codex")
+        try fixture.makeCLI(.codex, text: "unused CLI fixture")
+        let app = fixture.home.appendingPathComponent("Applications/Codex.app")
+        let signature = app.appendingPathComponent("Contents/synthetic-signature")
+        try Data("valid".utf8).write(to: signature)
         var dependencies = fixture.dependencies
-        dependencies.validateCode = { executable, _, _, _, _ in
-            guard try String(contentsOf: executable, encoding: .utf8) == "verified fixture" else {
+        dependencies.validateCode = { _, identity, _, _, _ in
+            XCTAssertEqual(identity, .codexDesktop)
+            guard try String(contentsOf: signature, encoding: .utf8) == "valid" else {
                 throw InstallerError.invalidSignature
             }
         }
         let installer = DesktopInstaller(dependencies: dependencies)
-        let before = await installer.detect(.codex)
-        XCTAssertTrue(before.installed)
+        try await installer.preflightOpen(.codex, context: .init())
 
-        try fixture.makeCLI(.codex, text: "different fixture")
+        try Data("invalid".utf8).write(to: signature)
+        try await Self.assertPreflightError(.unverified(.codex), in: installer)
         do {
             try await installer.open(.codex, context: .init())
-            XCTFail("Changed CLI was accepted")
+            XCTFail("Untrusted desktop app was accepted")
         } catch let error as InstallerOpenError { XCTAssertEqual(error, .unverified(.codex)) }
 
-        try FileManager.default.removeItem(at: binary)
+        try FileManager.default.removeItem(at: app)
         do {
             try await installer.open(.codex, context: .init())
-            XCTFail("Missing CLI was accepted")
+            XCTFail("Missing desktop app was accepted")
         } catch let error as InstallerOpenError { XCTAssertEqual(error, .missing(.codex)) }
+    }
+
+    func testPreflightRechecksProjectAfterGatekeeperAssessment() async throws {
+        let fixture = try InstallerFixture()
+        defer { fixture.remove() }
+        try fixture.makeApp("Codex.app", identifier: "com.openai.codex", opensFolders: true)
+        let project = try Self.makeDirectory("project", in: fixture.home)
+        var dependencies = fixture.dependencies
+        dependencies.validateCode = { _, _, _, _, _ in }
+        dependencies.assessCodexExecution = { _, _, _ in try FileManager.default.removeItem(at: project) }
+        try await Self.assertPreflightError(.invalidProjectDirectory, in: DesktopInstaller(dependencies: dependencies),
+                                            context: .init(projectDirectory: project.path))
     }
 
     func testTerminalCommandStopsIfPolicyNowDeniesTheCLI() async throws {
@@ -779,7 +715,7 @@ final class InstallerLaunchTests: XCTestCase {
             XCTAssertEqual(result.status, 1)
             XCTAssertTrue(result.output.isEmpty)
         }
-        try await DesktopInstaller(dependencies: dependencies).open(.codex, context: .init())
+        try await DesktopInstaller(dependencies: dependencies).openCLI(.codex, context: .init())
     }
 
     func testAppAndTerminalHandoffErrorsUseStableMessagesAndCleanUp() async throws {
@@ -794,15 +730,15 @@ final class InstallerLaunchTests: XCTestCase {
         await Self.assertOpenError(.applicationFailed, .codex, dependencies: dependencies)
 
         dependencies.handoff = { _, _ in throw nativeError }
-        await Self.assertOpenError(.terminalFailed(.codex), .codex,
-                                   context: .init(projectDirectory: fixture.home.path), dependencies: dependencies)
+        await Self.assertCodexCLIError(.terminalFailed(.codex), DesktopInstaller(dependencies: dependencies),
+                                       context: .init(projectDirectory: fixture.home.path))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dependencies.staging.path).isEmpty)
     }
 
     func testOpenCancellationBeforeHandoffAndSystemHandoffCancellation() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
-        try fixture.makeCLI(.codex, text: "verified fixture")
+        try fixture.makeApp("Codex.app", identifier: "com.openai.codex")
         let checking = expectation(description: "signature verification started")
         var dependencies = fixture.dependencies
         dependencies.validateCode = { _, _, _, _, _ in
@@ -821,12 +757,12 @@ final class InstallerLaunchTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
 
         dependencies.validateCode = { _, _, _, _, _ in }
-        dependencies.handoff = { _, _ in throw CocoaError(.userCancelled) }
+        dependencies.openApplication = { _ in throw CocoaError(.userCancelled) }
         do {
             try await DesktopInstaller(dependencies: dependencies).open(.codex, context: .init())
             XCTFail("System cancellation was not propagated")
         } catch is CancellationError {}
-        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dependencies.staging.path).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
     }
 
     private static func assertOpenError(_ expected: InstallerOpenError, _ tool: ClientTool,
@@ -842,13 +778,14 @@ final class InstallerLaunchTests: XCTestCase {
         }
     }
 
-    @MainActor
-    private static func waitUntil(_ predicate: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        guard predicate() else {
-            XCTFail("The expected launch state was not reached", file: file, line: line)
-            throw URLError(.timedOut)
+    private static func assertPreflightError(_ expected: InstallerOpenError, in installer: DesktopInstaller,
+                                              context: DesktopToolContext = .init(),
+                                              file: StaticString = #filePath, line: UInt = #line) async throws {
+        do {
+            try await installer.preflightOpen(.codex, context: context)
+            XCTFail("Expected a Codex desktop preflight error", file: file, line: line)
+        } catch let error as InstallerOpenError {
+            XCTAssertEqual(error, expected, file: file, line: line)
         }
     }
 

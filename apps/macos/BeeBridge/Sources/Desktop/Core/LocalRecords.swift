@@ -2,7 +2,7 @@ import Foundation
 
 struct ToolBinding: Codable, Equatable {
     let keyID: Int64
-    let model: String
+    let model: String?
 }
 
 /// Account-scoped selections and local events.

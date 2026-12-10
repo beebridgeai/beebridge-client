@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import XCTest
 @testable import BeeBridgeDesktop
@@ -8,12 +7,14 @@ import CredentialVault
 
 @MainActor
 final class DesktopWorkflowTests: XCTestCase {
-    func testWindowAndMenuShareFirstBindingAndOfflineRestore() async throws {
+    func testPrimaryDesktopActionCanAuthorizeConnectAndRestoreOfflineWithoutDuplicatingLaunch() async throws {
         let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture()
         defer { install.remove() }
         var dependencies = install.dependencies
         try install.makeApp("Codex.app", identifier: "com.openai.codex")
         dependencies.validateCode = { _, _, _, _, _ in }
+        let launches = InstallerTrace<String>()
+        dependencies.openApplication = { launches.append($0.lastPathComponent) }
         let stats = DesktopUsageService(cacheDirectory: nil, now: { Date() }) { _, _ in throw URLError(.notConnectedToInternet) }
         let file = route.home.appendingPathComponent("store/state.json")
         let store = DesktopStore(accounts: account.service, routes: route.service(), installer: DesktopInstaller(dependencies: dependencies), stats: stats, recordsURL: file)
@@ -28,29 +29,33 @@ final class DesktopWorkflowTests: XCTestCase {
             }
         }
         store.start()
-        try await waitUntil { store.tools[.codex]?.installed == true && store.tools[.claude]?.installed == false }
-        store.selectSource(.bee, for: .codex)
-        XCTAssertEqual(store.sheet, .account)
+        try await waitUntil { store.tools[.codex]?.source == .official }
+        XCTAssertEqual(store.primaryDesktopAction(for: .codex), .useBeeBridge)
+        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
+        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
+        try await waitUntil { store.sheet == .account }
+        XCTAssertTrue(launches.values.isEmpty)
         XCTAssertFalse(account.requests.contains { $0.contains("/42/key") })
         store.connect()
         try await waitUntil { store.sheet == .bind(.codex) && !store.busyBinding }
         XCTAssertEqual(store.selectedKeyID, 42)
-        XCTAssertEqual(store.selectedModel, "compatible-model")
+        XCTAssertTrue(store.selectedModel.isEmpty)
+        XCTAssertTrue(store.canConfirmBinding(.codex))
         store.confirmBinding(.codex)
-        try await waitUntil { store.tools[.codex]?.source == .bee && store.history.count == 1 }
+        try await waitUntil { store.tools[.codex]?.source == .bee && store.history.count == 1 && launches.values.count == 1 && !store.isDesktopLaunchActive }
         XCTAssertEqual(account.requests.filter { $0 == "POST /api/token/42/key" }.count, 1)
         XCTAssertFalse(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains(secret))
         store.openPage(.history); store.menuOpened()
         account.reply = { _ in throw URLError(.notConnectedToInternet) }
-        store.selectSource(.official, for: .codex)
-        try await waitUntil { store.tools[.codex]?.source == .official && store.history.count == 2 }
-        store.selectSource(.bee, for: .codex)
-        try await waitUntil { store.tools[.codex]?.source == .bee && store.history.count == 3 }
-        XCTAssertEqual(store.tools[.claude]?.installed, false)
+        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
+        try await waitUntil { store.tools[.codex]?.source == .official && store.history.count == 2 && launches.values.count == 2 && !store.isDesktopLaunchActive }
+        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
+        try await waitUntil { store.tools[.codex]?.source == .bee && store.history.count == 3 && launches.values.count == 3 && !store.isDesktopLaunchActive }
+        XCTAssertEqual(launches.values, ["Codex.app", "Codex.app", "Codex.app"])
         XCTAssertEqual(account.requests.filter { $0 == "POST /api/token/42/key" }.count, 1)
         store.disconnect(); XCTAssertNil(store.account); XCTAssertNil(store.usage); XCTAssertNil(store.overview)
-        store.selectSource(.official, for: .codex)
-        try await waitUntil { store.tools[.codex]?.source == .official && store.history.count == 4 }
+        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
+        try await waitUntil { store.tools[.codex]?.source == .official && store.history.count == 4 && launches.values.count == 4 && !store.isDesktopLaunchActive }
         XCTAssertEqual(try LocalRecords.load(from: file).events.map(\.to), [.official,.bee,.official,.bee])
     }
 
@@ -69,7 +74,7 @@ final class DesktopWorkflowTests: XCTestCase {
         let store = DesktopStore(accounts: account.service, routes: route.service(), installer: DesktopInstaller(dependencies: dependencies),
                                  stats: stats, recordsURL: route.home.appendingPathComponent("store/state.json"))
         store.start()
-        try await waitUntil { store.tools[.codex]?.installed == true && store.tools[.claude]?.installed == false }
+        try await waitUntil { store.tools[.codex]?.installed == true && store.claudeApp.installed == false }
         let source = store.tools[.codex]?.source
         store.openTool(.claude)
         XCTAssertTrue(store.openingTools.isEmpty)
@@ -110,25 +115,24 @@ final class DesktopWorkflowTests: XCTestCase {
             dependencies.openApplication = { launches.append($0) }
             let store = makeStore(account, routes: route.service(), installer: dependencies, recordsURL: recordsURL)
             store.start()
-            try await waitUntil { store.claudeApp.installed != nil && store.tools[.claude]?.installed != nil }
+            try await waitUntil { store.claudeApp.installed != nil && store.tools[.codex]?.installed != nil }
 
             XCTAssertEqual(store.claudeApp.installed, appInstalled)
             XCTAssertEqual(store.claudeApp.canInstall, !appInstalled)
-            XCTAssertEqual(store.tools[.claude]?.installed, cliInstalled)
-            XCTAssertEqual(store.tools[.claude]?.canInstall, !cliInstalled)
+            XCTAssertFalse(store.hasManagedClaudeCLI)
             store.openTool(.claude)
             XCTAssertEqual(store.openingTools.contains(.claude), appInstalled)
             try await waitUntil { store.openingTools.isEmpty }
             XCTAssertEqual(launches.values.map(\.lastPathComponent), appInstalled ? ["Claude.app"] : [])
 
-            store.selectSource(.bee, for: .claude)
-            XCTAssertEqual(store.sheet, cliInstalled ? .account : nil)
+            store.openLegacyClaudeRestore()
+            XCTAssertNil(store.sheet)
             XCTAssertEqual(try Data(contentsOf: settings), original)
             XCTAssertTrue(store.history.isEmpty)
         }
     }
 
-    func testUnverifiedClaudeAppOffersDetailsAndKeepsVerifiedCLIAvailable() async throws {
+    func testUnverifiedClaudeAppOffersDetailsEvenWithASeparateCLI() async throws {
         let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture()
         defer { install.remove() }
         try install.makeApp("Claude.app", identifier: "com.anthropic.claudefordesktop")
@@ -140,7 +144,7 @@ final class DesktopWorkflowTests: XCTestCase {
         dependencies.run = { _ in .init(status: 0, output: Data("2.1.337 (Claude Code)\n".utf8)) }
         let store = makeStore(account, routes: route.service(), installer: dependencies, recordsURL: route.home.appendingPathComponent("state.json"))
         store.start()
-        try await waitUntil { store.claudeApp.installationUnverified && store.tools[.claude]?.installed == true }
+        try await waitUntil { store.claudeApp.installationUnverified }
 
         store.openTool(.claude)
         XCTAssertTrue(store.openingTools.isEmpty)
@@ -148,71 +152,40 @@ final class DesktopWorkflowTests: XCTestCase {
         XCTAssertEqual(store.sheet, .install(.claudeApp))
         XCTAssertFalse(store.claudeApp.busy)
         XCTAssertFalse(store.claudeApp.canInstall)
-        store.selectSource(.bee, for: .claude)
-        XCTAssertEqual(store.sheet, .account)
+        store.dismissSheet()
+        store.openLegacyClaudeRestore()
+        XCTAssertNil(store.sheet)
     }
 
-    func testClaudeCLIApplyAndRestoreAreRecordedWhileDesktopIsAvailable() async throws {
+    func testUpgradeCanRestoreManagedCustomCLIConfigAfterTheCLIIsUninstalled() async throws {
         let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture()
         defer { install.remove() }
         let settings = try route.writeClaudeSettings(in: "custom CLI settings")
         let original = try Data(contentsOf: settings)
-        let desktopSettings = route.home.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")
-        try FileManager.default.createDirectory(at: desktopSettings.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let desktopOriginal = Data(#"{"fixture":"desktop config"}"#.utf8)
-        try desktopOriginal.write(to: desktopSettings)
+        let oldService = route.service()
+        try await oldService.setContext(.claude, configDirectory: settings.deletingLastPathComponent(), projectDirectory: nil, profile: nil)
+        _ = try await oldService.apply(.claude, model: "old-model", key: "sk-synthetic-fixture-upgrade", accountID: 41)
+        let managed = try Data(contentsOf: settings)
+        let url = route.home.appendingPathComponent("store/state.json")
+        var records = LocalRecords()
+        records.setContext(.init(configDirectory: settings.deletingLastPathComponent().path), for: .claude)
+        records.record(.init(date: Date(), tool: .claude, from: .official, to: .bee, detail: "旧版接入记录"))
+        try records.save(to: url)
 
-        let recordsURL = route.home.appendingPathComponent("state.json")
-        var saved = LocalRecords()
-        saved.setContext(.init(configDirectory: settings.deletingLastPathComponent().path), for: .claude)
-        try saved.save(to: recordsURL)
-        try install.makeApp("Claude.app", identifier: "com.anthropic.claudefordesktop")
-        try install.makeCLI(.claude, text: "Verified CLI fixture")
-        var dependencies = install.dependencies
-        dependencies.validateCode = { _, _, _, _, _ in }
-        dependencies.run = { _ in .init(status: 0, output: Data("2.1.337 (Claude Code)\n".utf8)) }
-        let store = makeStore(account, routes: route.service(), installer: dependencies, recordsURL: recordsURL)
-        account.reply = { [unowned account] request in
-            switch request.url?.path {
-            case "/api/token", "/api/token/":
-                return (200, #"{"success":true,"data":{"page":1,"page_size":100,"total":1,"items":[{"id":42,"name":"test","key":"ABCD**********WXYZ","status":1,"expired_time":-1,"remain_quota":100,"unlimited_quota":true,"group":"auto"}]}}"#)
-            case "/api/token/42/key": return (200, #"{"success":true,"data":{"key":"sk-SyntheticClaudeWorkflow00042"}}"#)
-            case "/v1/models": return (200, #"{"data":[{"id":"messages-model","supported_endpoint_types":["anthropic"]}]}"#)
-            default: return try account.defaultReply(request)
-            }
-        }
+        let store = makeStore(account, routes: route.service(), installer: install.dependencies, recordsURL: url)
         store.start()
-        try await waitUntil { store.claudeApp.installed == true && store.tools[.claude]?.source == .official }
-        XCTAssertEqual(store.tools[.claude]?.path, settings.path)
-        store.selectSource(.bee, for: .claude)
-        XCTAssertEqual(store.sheet, .account)
-        store.connect()
-        try await waitUntil { !store.busyAccount && !store.busyBinding }
-        XCTAssertEqual(store.sheet, .bind(.claude), store.accountMessage ?? "")
-        XCTAssertEqual(store.keys.map(\.id), [42], store.bindingMessage ?? "")
-        XCTAssertEqual(store.selectedKeyID, 42)
-        XCTAssertEqual(store.selectedModel, "messages-model")
-        store.confirmBinding(.claude)
-        try await waitUntil { store.tools[.claude]?.source == .bee && store.history.count == 1 }
-        XCTAssertEqual(store.claudeApp.installed, true)
-        XCTAssertTrue(store.notice?.contains("Claude Code CLI") == true)
-        XCTAssertNotEqual(try Data(contentsOf: settings), original)
-
-        let appliedSettings = try Data(contentsOf: settings)
-        store.selectSource(.official, for: .claude)
-        XCTAssertEqual(store.sheet, .conflict(.claude))
-        try await waitUntil { store.restorePreview != nil }
+        try await waitUntil { store.hasManagedClaudeCLI && store.claudeApp.installed == false }
+        store.openLegacyClaudeRestore()
+        try await waitUntil { store.canConfirmRestore(.claude) }
         XCTAssertEqual(store.restorePreview?.source, .official)
-        XCTAssertEqual(try Data(contentsOf: settings), appliedSettings)
+        XCTAssertEqual(try Data(contentsOf: settings), managed)
         store.confirmRestore(.claude)
-        try await waitUntil { store.tools[.claude]?.source == .official && store.history.count == 2 }
-        XCTAssertEqual(try Data(contentsOf: desktopSettings), desktopOriginal)
-        let restored = try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? NSDictionary
-        XCTAssertEqual(restored, try JSONSerialization.jsonObject(with: original) as? NSDictionary)
-        let records = try LocalRecords.load(from: recordsURL)
-        XCTAssertEqual(records.events.map(\.tool.rawValue), ["claude", "claude"])
-        XCTAssertEqual(records.events.map(\.to), [.official, .bee])
-        XCTAssertTrue(records.events.allSatisfy { $0.detail.contains("Claude Code CLI") })
+        try await waitUntil { store.sheet == nil && !store.hasManagedClaudeCLI }
+        XCTAssertEqual(try Data(contentsOf: settings), original)
+        XCTAssertEqual(try LocalRecords.load(from: url).events.map(\.to), [.official, .bee])
+        store.openLegacyClaudeRestore()
+        XCTAssertNil(store.sheet)
+        XCTAssertTrue(account.requests.isEmpty)
     }
 
     func testIdenticalClaudeRestoreEndsManagementButModeOnlyRestoreRecordsAnEdit() async throws {
@@ -240,13 +213,14 @@ final class DesktopWorkflowTests: XCTestCase {
             deps.run = { _ in .init(status: 0, output: Data("2.1.337 (Claude Code)\n".utf8)) }
             let store = makeStore(account, routes: service, installer: deps, recordsURL: recordsURL)
             store.start()
-            try await waitUntil { store.tools[.claude]?.canRestore == true }
-            store.selectSource(.official, for: .claude)
+            try await waitUntil { store.hasManagedClaudeCLI }
+            store.openLegacyClaudeRestore()
             try await waitUntil { store.canConfirmRestore(.claude) }
             XCTAssertTrue(try XCTUnwrap(store.restorePreview).changes.isEmpty)
             store.confirmRestore(.claude)
-            try await waitUntil { store.sheet == nil && store.tools[.claude]?.canRestore == false }
-            XCTAssertEqual(store.tools[.claude]?.source, .bee)
+            try await waitUntil { store.sheet == nil && !store.hasManagedClaudeCLI }
+            let result = try await service.inspect(.claude)
+            XCTAssertEqual(result.source, .bee)
             let after = try directory.read(settings.lastPathComponent)
             XCTAssertEqual(after.version.mode, UInt16(originalMode))
             if originalMode == 0o600 {
@@ -254,70 +228,26 @@ final class DesktopWorkflowTests: XCTestCase {
                 XCTAssertEqual(store.history.map(\.tool), [.codex])
                 XCTAssertEqual(try Data(contentsOf: recordsURL), initialLedger)
                 XCTAssertTrue(store.notice?.contains("已结束") == true)
-                XCTAssertFalse(store.tools[.claude]?.detail.contains("已写入") == true)
             } else {
                 XCTAssertEqual(store.history.map(\.tool), [.claude, .codex])
             }
         }
     }
 
-    func testUnmanagedClaudeBackupPickerBlocksMissingBeeAndStaleSelections() async throws {
+    func testHandWrittenClaudeCLIConfigDoesNotOfferLegacyRecovery() async throws {
         let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture()
         defer { install.remove() }
         let settings = try route.writeClaudeSettings()
-        let before = Data(#"{"model":"bee","env":{"ANTHROPIC_BASE_URL":"https://api.beeaicloud.com"},"hooks":{"keep":true}}"#.utf8)
-        try before.write(to: settings)
-        let backup = route.home.appendingPathComponent("settings.json.bak.20261109-154223")
-        try install.makeCLI(.claude, text: "Verified CLI fixture")
-        var dependencies = install.dependencies
-        dependencies.validateCode = { _, identity, _, _, _ in XCTAssertEqual(identity, .claudeCLI) }
-        dependencies.run = { _ in .init(status: 0, output: Data("2.1.337 (Claude Code)\n".utf8)) }
-        let records = route.home.appendingPathComponent("events.json")
-        let store = makeStore(account, routes: route.service(), installer: dependencies, recordsURL: records)
+        let original = Data(#"{"model":"bee","env":{"ANTHROPIC_BASE_URL":"https://api.beeaicloud.com"},"hooks":{"keep":true}}"#.utf8)
+        try original.write(to: settings)
+        let store = makeStore(account, routes: route.service(), installer: install.dependencies, recordsURL: route.home.appendingPathComponent("events.json"))
         store.start()
-        try await waitUntil { store.tools[.claude]?.source == .bee }
-        XCTAssertEqual(store.tools[.claude]?.canRestore, false)
-        store.openConflict(.claude)
-        try await waitUntil { store.restoreOptions?.canSelectBackup == true }
-        XCTAssertFalse(store.canConfirmRestore(.claude))
-        store.confirmRestore(.claude)
+        await store.refreshLegacyClaudeRestore()
+        XCTAssertFalse(store.hasManagedClaudeCLI)
+        store.openLegacyClaudeRestore()
+        XCTAssertNil(store.sheet)
+        XCTAssertEqual(try Data(contentsOf: settings), original)
         XCTAssertTrue(store.history.isEmpty)
-        try before.write(to: backup)
-        store.selectRestoreBackup(backup, for: .claude)
-        try await waitUntil { !store.busyRestorePreview && store.restoreMessage != nil }
-        XCTAssertTrue(store.restoreMessage?.contains("仍指向蜂桥") == true)
-        XCTAssertFalse(store.canConfirmRestore(.claude))
-        let source = Data(#"{"env":{"ANTHROPIC_BASE_URL":"https://service.invalid","ANTHROPIC_API_KEY":"sk-synthetic-original"}}"#.utf8)
-        try source.write(to: backup)
-        store.selectRestoreBackup(backup, for: .claude)
-        try await waitUntil { store.canConfirmRestore(.claude) }
-        XCTAssertEqual(store.restorePreview?.origin, .backupFile(backup))
-        XCTAssertEqual(try Data(contentsOf: settings), before)
-        store.dismissSheet()
-        store.confirmRestore(.claude)
-        XCTAssertEqual(try Data(contentsOf: settings), before)
-        store.selectSource(.official, for: .claude)
-        try await waitUntil { store.restoreOptions?.canSelectBackup == true }
-        store.selectRestoreBackup(backup, for: .claude)
-        try await waitUntil { store.canConfirmRestore(.claude) }
-        try (Data("\n".utf8) + source).write(to: backup)
-        store.confirmRestore(.claude)
-        try await waitUntil { store.restoreMessage != nil && store.tools[.claude]?.busy == false }
-        XCTAssertNil(store.restorePreview)
-        XCTAssertFalse(store.canConfirmRestore(.claude))
-        XCTAssertTrue(store.history.isEmpty)
-        XCTAssertEqual(try Data(contentsOf: settings), before)
-        store.prepareRestore(.claude)
-        try await waitUntil { store.restoreOptions?.canSelectBackup == true }
-        store.selectRestoreBackup(backup, for: .claude)
-        try await waitUntil { store.canConfirmRestore(.claude) }
-        store.confirmRestore(.claude)
-        store.confirmRestore(.claude)
-        try await waitUntil { store.sheet == nil && store.tools[.claude]?.source == .other }
-        XCTAssertEqual(store.history.map(\.to), [.other])
-        let document = try RouteValue.parse(Data(contentsOf: settings), for: .claude)
-        XCTAssertEqual(try document.value(at: ["hooks", "keep"]), .bool(true))
-        XCTAssertFalse(String(decoding: try Data(contentsOf: records), as: UTF8.self).contains("sk-synthetic"))
         XCTAssertTrue(account.requests.isEmpty)
     }
 
@@ -338,8 +268,8 @@ final class DesktopWorkflowTests: XCTestCase {
         dependencies.run = { _ in .init(status: 0, output: Data("2.1.337 (Claude Code)\n".utf8)) }
         let store = makeStore(account, routes: service, installer: dependencies, recordsURL: route.home.appendingPathComponent("events.json"))
         store.start()
-        try await waitUntil { store.tools[.claude]?.source == .bee }
-        store.openConflict(.claude)
+        try await waitUntil { store.hasManagedClaudeCLI }
+        store.openLegacyClaudeRestore()
         try await waitUntil { store.restoreOptions?.earlier != nil }
         let baseline = try XCTUnwrap(store.restorePreview), earlier = try XCTUnwrap(store.restoreOptions?.earlier)
         XCTAssertEqual(baseline.source, .bee)
@@ -355,84 +285,53 @@ final class DesktopWorkflowTests: XCTestCase {
         XCTAssertEqual(store.restorePreview?.origin, .history)
         XCTAssertEqual(try Data(contentsOf: settings), before)
         store.confirmRestore(.claude)
-        try await waitUntil { store.sheet == nil && store.tools[.claude]?.source == .other }
+        try await waitUntil { store.sheet == nil && !store.hasManagedClaudeCLI }
         let restored = try RouteValue.parse(Data(contentsOf: settings), for: .claude)
         XCTAssertEqual(try restored.value(at: ["model"]), .string("original"))
         XCTAssertEqual(store.history.map(\.to), [.other])
     }
 
-    func testClaudeInstallsKeepTheirSheetsProgressAndCancellationIndependent() async throws {
+    func testTwoDesktopInstallationsKeepTheirProgressAndCancellationIndependent() async throws {
         let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture()
         defer { install.remove() }
-        let binary = Data("Synthetic Claude CLI payload".utf8)
-        let checksum = SHA256.hash(data: binary).map { String(format: "%02x", $0) }.joined()
-        var dependencies = install.claudeDependencies(binary: binary, checksum: checksum)
-        let downloadCLI = dependencies.download
-        let cliDownload = DetectionGate(), appDownload = DetectionGate()
-        defer { Task { await cliDownload.release(); await appDownload.release() } }
+        let (codexStream, codexGate) = AsyncStream<Void>.makeStream()
+        let (claudeStream, claudeGate) = AsyncStream<Void>.makeStream()
+        defer { codexGate.finish(); claudeGate.finish() }
         let handoffs = InstallerTrace<InstallerHandoff>()
-        dependencies.download = { asset, destination, progress in
-            if asset.url == InstallerSources.claudeAppImage.url {
-                progress(0.25)
-                await appDownload.pause()
-                try Task.checkCancellation()
-                try Data("Synthetic Claude DMG".utf8).write(to: destination)
-            } else {
-                if asset.url.lastPathComponent == "latest" {
-                    progress(0.5)
-                    await cliDownload.pause()
-                    try Task.checkCancellation()
-                }
-                try await downloadCLI(asset, destination, progress)
-            }
+        var deps = install.dependencies
+        deps.download = { asset, url, progress in
+            let isClaude = asset.url == InstallerSources.claudeAppImage.url
+            progress(isClaude ? 0.25 : 0.5)
+            var stream = (isClaude ? claudeStream : codexStream).makeAsyncIterator()
+            _ = await stream.next()
+            try Task.checkCancellation()
+            try Data("Synthetic DMG".utf8).write(to: url)
         }
-        dependencies.validateCode = { _, _, _, _, _ in }
-        dependencies.validateDiskImage = { _, _, _, _ in }
-        dependencies.quarantine = { _, _ in }
-        dependencies.handoff = { handoff, _ in handoffs.append(handoff) }
-        let store = makeStore(account, routes: route.service(), installer: dependencies, recordsURL: route.home.appendingPathComponent("state.json"))
-        let cli = DesktopInstallTarget.tool(.claude)
+        deps.validateCode = { _,_,_,_,_ in }
+        deps.validateDiskImage = { _,_,_,_ in }
+        deps.quarantine = { _,_ in }
+        deps.handoff = { target,_ in handoffs.append(target) }
+        let store = makeStore(account, routes: route.service(), installer: deps, recordsURL: route.home.appendingPathComponent("events.json"))
         store.start()
-        try await waitUntil { store.installState(.claudeApp).canInstall && store.installState(cli).canInstall }
+        try await waitUntil { store.claudeApp.canInstall && store.installState(.tool(.codex)).canInstall }
         store.showInstall(.claudeApp)
-        XCTAssertEqual(store.sheet, .install(.claudeApp))
         try await waitUntil { store.claudeApp.detail.hasSuffix("25%") }
         store.dismissSheet()
-        store.showInstall(cli)
-        XCTAssertEqual(store.sheet, .install(cli))
-        try await waitUntil { store.installState(cli).detail.hasSuffix("50%") }
-
+        store.showInstall(.tool(.codex))
+        try await waitUntil { store.installState(.tool(.codex)).detail.hasSuffix("50%") }
         store.cancelInstall(.claudeApp)
-        await appDownload.release()
+        claudeGate.finish()
         try await waitUntil { !store.claudeApp.busy }
-        XCTAssertEqual(store.claudeApp.detail, "已取消下载。")
+        XCTAssertEqual(store.sheet, .install(.tool(.codex)))
+        XCTAssertTrue(store.installState(.tool(.codex)).busy)
         XCTAssertFalse(store.claudeApp.installPending)
-        XCTAssertEqual(store.sheet, .install(cli))
-        XCTAssertTrue(store.installState(cli).busy)
-        XCTAssertTrue(store.installState(cli).detail.hasSuffix("50%"))
-
-        await cliDownload.release()
-        try await waitUntil { store.installState(cli).awaitingExternalInstall }
-        XCTAssertEqual(handoffs.values, [.terminal])
-        XCTAssertEqual(store.claudeApp.detail, "已取消下载。")
-
-        store.showInstall(.claudeApp)
-        try await waitUntil { store.claudeApp.detail.hasSuffix("25%") }
-        XCTAssertEqual(store.sheet, .install(.claudeApp))
-        store.endInstallWait(cli)
-        XCTAssertFalse(store.installState(cli).installPending)
-        XCTAssertEqual(store.sheet, .install(.claudeApp))
-        await appDownload.release()
-        try await waitUntil { store.claudeApp.awaitingExternalInstall }
-        XCTAssertEqual(handoffs.values, [.terminal, .diskImage])
-
-        try install.makeApp("Claude.app", identifier: "com.anthropic.claudefordesktop")
-        try await waitUntil {
-            store.detectInstallation(.claudeApp)
-            return store.claudeApp.installed == true
-        }
-        XCTAssertFalse(store.claudeApp.installPending)
-        XCTAssertEqual(store.installState(cli).installed, false)
+        codexGate.finish()
+        try await waitUntil { store.installState(.tool(.codex)).awaitingExternalInstall }
+        XCTAssertEqual(handoffs.values, [.diskImage])
+        try install.makeApp("Codex.app", identifier: "com.openai.codex")
+        try await waitUntil { store.detectInstallation(.tool(.codex)); return store.tools[.codex]?.installed == true }
+        XCTAssertFalse(store.installState(.tool(.codex)).installPending)
+        XCTAssertEqual(store.claudeApp.installed, false)
     }
 
     func testCodexInstallRechecksAfterDiscardingAnInFlightProbe() async throws {
@@ -462,7 +361,7 @@ final class DesktopWorkflowTests: XCTestCase {
             }
             let store = makeStore(account, routes: route.service(), installer: dependencies, recordsURL: route.home.appendingPathComponent("state.json"))
             store.start()
-            try await waitUntil { store.installState(target).canInstall && store.tools[.claude]?.installed != nil }
+            try await waitUntil { store.installState(target).canInstall && store.claudeApp.installed != nil }
 
             try install.makeCLI(.codex, text: "stale Codex probe fixture")
             store.detectInstallation(target)
@@ -498,7 +397,7 @@ final class DesktopWorkflowTests: XCTestCase {
         let failure = await store.setContext(.codex, configDirectory: new.path, projectDirectory: "", profile: "")
         XCTAssertNil(failure)
         await gate.release()
-        try await waitUntil { store.tools[.claude]?.installed == false }
+        try await waitUntil { store.claudeApp.installed == false }
         let config = try await routes.inspect(.codex)
         XCTAssertEqual(config.path, new.appendingPathComponent("config.toml").path)
         XCTAssertEqual(store.contexts[.codex]?.configDirectory, new.path)

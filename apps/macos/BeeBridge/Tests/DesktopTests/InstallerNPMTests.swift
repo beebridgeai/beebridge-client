@@ -4,16 +4,10 @@ import XCTest
 @testable import BeeBridgeDesktop
 
 final class InstallerNPMTests: XCTestCase {
-    @MainActor
     func testPassiveNPMDiscoveryNeverExecutesDetectedCode() async throws {
-        let fixture = try InstallerFixture(), account = try AccountFixture(), route = try ToolRouteFixture()
+        let fixture = try InstallerFixture()
         defer { fixture.remove() }
         let npm = try NPMPackage(fixture)
-        let recordsURL = fixture.home.appendingPathComponent("state.json")
-        var records = LocalRecords()
-        records.setContext(.init(profile: "work"), for: .codex)
-        try records.save(to: recordsURL)
-        let subprocesses = InstallerTrace<URL>()
         let validated = InstallerTrace<URL>()
         var dependencies = npm.dependencies
         dependencies.validateCode = { url, identity, _, _, _ in
@@ -21,30 +15,13 @@ final class InstallerNPMTests: XCTestCase {
             validated.append(url)
         }
         dependencies.assessCodexExecution = { _, _, _ in XCTFail("Passive discovery requested execution approval") }
-        dependencies.run = { request in
-            subprocesses.append(request.executable)
-            return .init(status: 0, output: Data("codex-cli 0.174.0\n".utf8))
+        let installer = DesktopInstaller(dependencies: dependencies)
+        for scan in 1...2 {
+            let status = await installer.detectCodex()
+            XCTAssertEqual(status.primary.state, .missing)
+            XCTAssertEqual(status.cli.state, .verified)
+            XCTAssertEqual(validated.values.count, scan)
         }
-        let stats = DesktopUsageService(cacheDirectory: nil, now: { Date() }) { _, _ in throw URLError(.notConnectedToInternet) }
-        let store = DesktopStore(accounts: account.service, routes: route.service(),
-                                 installer: DesktopInstaller(dependencies: dependencies), stats: stats,
-                                 recordsURL: recordsURL)
-        let initialDetection = expectation(description: "menu startup detects the CLI")
-        let first = store.$tools.sink { if $0[.claude]?.installed == false { initialDetection.fulfill() } }
-        store.menuOpened()
-        await fulfillment(of: [initialDetection], timeout: 3)
-        first.cancel()
-        XCTAssertEqual(store.codexCLI?.state, .verified)
-        XCTAssertEqual(validated.values.count, 1)
-
-        let refreshed = expectation(description: "refresh detects the CLI again")
-        let second = store.$codexCLI.dropFirst().sink { if $0?.installed == true { refreshed.fulfill() } }
-        store.detect()
-        await fulfillment(of: [refreshed], timeout: 3)
-        second.cancel()
-        XCTAssertEqual(store.contexts[.codex]?.profile, "work")
-        XCTAssertEqual(validated.values.count, 2)
-        XCTAssertTrue(subprocesses.values.isEmpty)
     }
 
     func testNVMDetectionWithDifferentAbsoluteSpellingsOfTemporaryHome() async throws {
@@ -59,7 +36,7 @@ final class InstallerNPMTests: XCTestCase {
             XCTAssertNotEqual(dependencies.processPath, alias.path)
             dependencies.processPath = alias.path
             dependencies.validateCode = { _, _, _, _, _ in }
-            let status = await DesktopInstaller(dependencies: dependencies).detect(.codex)
+            let status = await DesktopInstaller(dependencies: dependencies).detectCodex().cli
             XCTAssertEqual(status.state, .verified, "HOME \(homeBase), PATH \(pathBase)")
             XCTAssertFalse(status.canInstall)
         }
@@ -80,7 +57,7 @@ final class InstallerNPMTests: XCTestCase {
         var dependencies = fixture.dependencies
         dependencies.processPath = version.appendingPathComponent("bin").path
         dependencies.codexNPM = npm.dependencies.codexNPM
-        let status = await DesktopInstaller(dependencies: dependencies).detect(.codex)
+        let status = await DesktopInstaller(dependencies: dependencies).detectCodex().cli
         XCTAssertEqual(status.state, .missing)
     }
 
@@ -96,7 +73,7 @@ final class InstallerNPMTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: package, withDestinationURL: npm.root)
         var dependencies = fixture.dependencies
         dependencies.codexNPM = npm.dependencies.codexNPM
-        let status = await DesktopInstaller(dependencies: dependencies).detect(.codex)
+        let status = await DesktopInstaller(dependencies: dependencies).detectCodex().cli
         XCTAssertEqual(status.state, .unverified)
         XCTAssertFalse(status.canInstall)
     }
@@ -122,7 +99,7 @@ final class InstallerNPMTests: XCTestCase {
                 XCTAssertEqual(verified.values, [executable])
                 return readVersion(executable)
             }
-            let status = await DesktopInstaller(dependencies: dependencies).detect(.codex)
+            let status = await DesktopInstaller(dependencies: dependencies).detectCodex().cli
             XCTAssertEqual(status, InstallStatus(state: .verified, detail: "Codex CLI 0.174.0（npm）"))
             XCTAssertFalse(status.canInstall)
         }
@@ -192,22 +169,22 @@ final class InstallerNPMTests: XCTestCase {
             try Data("new NPM binary".utf8).write(to: npm.binary, options: .atomic)
         }
         do {
-            try await DesktopInstaller(dependencies: dependencies).open(.codex, context: .init())
+            try await DesktopInstaller(dependencies: dependencies).openCLI(.codex, context: .init())
             XCTFail("Replaced native binary reached Terminal")
         } catch let error as InstallerOpenError {
-            XCTAssertEqual(error, .unverified(.codex))
+            XCTAssertEqual(error, .unverifiedCodexCLI)
         }
 
         try Data("unknown npm launcher".utf8).write(to: npm.launcher)
         do {
-            try await DesktopInstaller(dependencies: npm.dependencies).open(.codex, context: .init())
+            try await DesktopInstaller(dependencies: npm.dependencies).openCLI(.codex, context: .init())
             XCTFail("Unknown npm launcher reached Terminal")
         } catch let error as InstallerOpenError {
-            XCTAssertEqual(error, .unverified(.codex))
+            XCTAssertEqual(error, .unverifiedCodexCLI)
         }
     }
 
-    func testStandardBinSymlinkToBundledLegacyVendorPreventsDuplicateInstall() async throws {
+    func testStandardBinSymlinkFindsLegacyVendorCLI() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
         let npm = try NPMPackage(fixture, prefix: "version managed/node", layout: .legacyVendor)
@@ -222,13 +199,9 @@ final class InstallerNPMTests: XCTestCase {
             XCTAssertEqual(architecture, .arm64)
         }
         let installer = DesktopInstaller(dependencies: dependencies)
-        let status = await installer.detect(.codex)
-        XCTAssertEqual(status.state, .verified)
-        do {
-            try await installer.install(.codex)
-            XCTFail("Existing npm install was ignored")
-        } catch let error as InstallerError { XCTAssertEqual(error, .alreadyAvailable) }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
+        let status = await installer.detectCodex()
+        XCTAssertEqual(status.primary.state, .missing)
+        XCTAssertEqual(status.cli.state, .verified)
     }
 
     func testUnknownWrapperMalformedManifestsAndExternalVendorLinksAreUnverified() async throws {
@@ -251,7 +224,7 @@ final class InstallerNPMTests: XCTestCase {
                 try FileManager.default.createSymbolicLink(at: npm.binary, withDestinationURL: outside)
             case .missingBinary: try FileManager.default.removeItem(at: npm.binary)
             }
-            let status = await DesktopInstaller(dependencies: npm.dependencies).detect(.codex)
+            let status = await DesktopInstaller(dependencies: npm.dependencies).detectCodex().cli
             XCTAssertEqual(status.state, .unverified, "\(change)")
             XCTAssertFalse(status.canInstall)
         }
@@ -268,7 +241,7 @@ final class InstallerNPMTests: XCTestCase {
                 XCTAssertEqual(architecture, .arm64)
                 throw failure
             }
-            let status = await DesktopInstaller(dependencies: dependencies).detect(.codex)
+            let status = await DesktopInstaller(dependencies: dependencies).detectCodex().cli
             XCTAssertEqual(status.state, .unverified)
             XCTAssertFalse(status.canInstall)
         }
@@ -283,7 +256,7 @@ final class InstallerNPMTests: XCTestCase {
         for nativeVersion: String? in [nil, "0.173.0", "0.174.0\nsk-synthetic"] {
             dependencies.codexCLIVersion = { _ in nativeVersion }
             let status = await DesktopInstaller(dependencies: dependencies).detectCodex()
-            XCTAssertEqual(status.primary.state, .unverified)
+            XCTAssertEqual(status.primary.state, .missing)
             XCTAssertEqual(status.cli.state, .unverified)
             XCTAssertFalse(status.cli.canInstall)
             XCTAssertFalse(status.cli.detail.contains("sk-synthetic"))
@@ -306,7 +279,7 @@ final class InstallerNPMTests: XCTestCase {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
         let npm = try NPMPackage(fixture, prefix: "project/tools")
-        let status = await DesktopInstaller(dependencies: npm.dependencies).detect(.codex)
+        let status = await DesktopInstaller(dependencies: npm.dependencies).detectCodex().cli
         XCTAssertEqual(status.state, .missing)
         XCTAssertTrue(status.canInstall)
     }
@@ -332,7 +305,7 @@ final class InstallerNPMTests: XCTestCase {
         XCTAssertEqual(mismatch.cli.state, .unverified)
     }
 
-    func testIncompleteNPMSetupPreventsDuplicateDownload() async throws {
+    func testIncompleteNPMSetupDoesNotBlockDesktopDownload() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
         let prefix = fixture.home.appendingPathComponent(".npm-global")
@@ -341,16 +314,19 @@ final class InstallerNPMTests: XCTestCase {
         try Data(#"{"name":"@openai/codex","version":"0.174.0","bin":{"codex":"bin/codex.js"}}"#.utf8)
             .write(to: package.appendingPathComponent("package.json"))
         var dependencies = fixture.dependencies
-        dependencies.download = { _, _, _ in XCTFail("Duplicate download"); throw InstallerError.serviceUnavailable }
+        dependencies.download = { asset, _, _ in
+            XCTAssertEqual(asset.url, InstallerSources.codexImage(.arm64).url)
+            throw InstallerError.invalidDownload
+        }
         let installer = DesktopInstaller(dependencies: dependencies)
-        let status = await installer.detect(.codex)
-        XCTAssertEqual(status.state, .unverified)
-        XCTAssertFalse(status.installed)
-        XCTAssertFalse(status.canInstall)
+        let status = await installer.detectCodex()
+        XCTAssertEqual(status.cli.state, .unverified)
+        XCTAssertTrue(status.primary.canInstall)
         do {
             try await installer.install(.codex)
-            XCTFail("Incomplete npm installation was overwritten")
-        } catch let error as InstallerError { XCTAssertEqual(error, .unverifiedInstallation) }
+            XCTFail("Expected the injected download failure")
+        } catch let error as InstallerError { XCTAssertEqual(error, .invalidDownload) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: package.appendingPathComponent("package.json").path))
     }
 }
 

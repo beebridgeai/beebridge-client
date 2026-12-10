@@ -4,10 +4,11 @@ import XCTest
 @testable import BeeBridgeDesktop
 
 final class InstallerWorkflowTests: XCTestCase {
-    func testCodexHandoffOnlyFollowsValidationAndRedetectionRequiresInstalledApp() async throws {
+    func testExistingCodexCLIDoesNotBlockVerifiedDesktopDownloadOrCountAsInstalledApp() async throws {
         for architecture in InstallerArchitecture.allCases {
             let fixture = try InstallerFixture(architecture)
             defer { fixture.remove() }
+            try fixture.makeCLI(.codex, text: "standalone CLI fixture")
             var dependencies = fixture.dependencies
             let trace = InstallerTrace<String>()
             let stages = InstallerTrace<InstallProgress>()
@@ -48,11 +49,17 @@ final class InstallerWorkflowTests: XCTestCase {
             XCTAssertEqual(stages.values.map(\.stage), [.preparing, .downloading, .downloading, .verifying, .opening])
             XCTAssertEqual(stages.values[2].fractionCompleted, 0.5)
             let afterHandoff = await installer.detect(.codex)
-            XCTAssertFalse(afterHandoff.installed)
+            XCTAssertEqual(afterHandoff.state, .missing)
+            XCTAssertTrue(afterHandoff.canInstall)
 
             try fixture.makeApp("ChatGPT.app", identifier: "com.openai.codex")
             let afterInstall = await installer.detect(.codex)
             XCTAssertTrue(afterInstall.installed)
+            do {
+                try await installer.install(.codex)
+                XCTFail("Existing desktop app was ignored")
+            } catch let error as InstallerError { XCTAssertEqual(error, .alreadyAvailable) }
+            XCTAssertEqual(trace.values, ["download", "validate", "quarantine", "open"])
         }
     }
 
@@ -73,21 +80,30 @@ final class InstallerWorkflowTests: XCTestCase {
         }
     }
 
-    func testCodexDetectionRejectsClassicChatGPTUnauthenticatedAppAndFakeCLI() async throws {
+    func testCodexDesktopSignatureFailureIsIndependentOfCLIStatusAndBlocksInstall() async throws {
         let fixture = try InstallerFixture()
         defer { fixture.remove() }
-        var dependencies = fixture.dependencies
-        let checked = InstallerTrace<InstallerCodeIdentity>()
-        dependencies.validateCode = { _, identity, _, _, _ in
-            checked.append(identity)
-            throw InstallerError.invalidSignature
-        }
         try fixture.makeApp("ChatGPT.app", identifier: "com.openai.chat")
         try fixture.makeApp("Codex.app", identifier: "com.openai.codex")
         try fixture.makeCLI(.codex, text: "#!/bin/sh\nprintf 'codex-cli 9.9.9\\n'\n")
-        let status = await DesktopInstaller(dependencies: dependencies).detect(.codex)
-        XCTAssertFalse(status.installed)
-        XCTAssertEqual(checked.values, [.codexDesktop, .codexCLI])
+        for cliIsVerified in [true, false] {
+            var dependencies = fixture.dependencies
+            let checked = InstallerTrace<InstallerCodeIdentity>()
+            dependencies.validateCode = { _, identity, _, _, _ in
+                checked.append(identity)
+                if identity == .codexDesktop || !cliIsVerified { throw InstallerError.invalidSignature }
+            }
+            let installer = DesktopInstaller(dependencies: dependencies)
+            let status = await installer.detectCodex()
+            XCTAssertEqual(status.primary.state, .unverified)
+            XCTAssertEqual(status.cli.state, cliIsVerified ? .verified : .unverified)
+            do {
+                try await installer.install(.codex)
+                XCTFail("Unverified desktop installation was ignored")
+            } catch let error as InstallerError { XCTAssertEqual(error, .unverifiedInstallation) }
+            XCTAssertEqual(checked.values, [.codexCLI, .codexDesktop, .codexDesktop])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dependencies.staging.path))
+        }
     }
 
     func testClaudeHandoffValidatesOfficialReleaseAndTerminalRunsOnlyVerifiedBinary() async throws {

@@ -5,7 +5,6 @@ import SwiftUI
 struct DesktopMenuView: View {
     @ObservedObject var store: DesktopStore
     @Environment(\.openWindow) private var openWindow
-    @State private var switchingTools = Set<ClientTool>()
 
     var body: some View {
         if store.credentialsPending {
@@ -43,39 +42,7 @@ struct DesktopMenuView: View {
             VStack(spacing: 0) {
                 ForEach(ClientTool.allCases) { tool in
                     if tool != ClientTool.allCases.first { Divider().overlay { DesktopPalette.border } }
-                    let state = store.tools[tool] ?? DesktopToolState()
-                    DesktopToolRow(
-                        tool: tool, state: state, claudeApp: store.claudeApp,
-                        compact: true, opening: store.openingTools.contains(tool),
-                        openTool: { store.openTool(tool) }, recheck: store.detect,
-                        choose: { select($0, for: tool) },
-                        showInstall: { target in
-                            openConnectionCenter()
-                            store.showInstall(target)
-                        },
-                        showConflict: {
-                            openConnectionCenter()
-                            store.openConflict(tool)
-                        },
-                        replaceBinding: {
-                            openConnectionCenter()
-                            store.retryBinding(tool)
-                        },
-                        openCLI: { store.openCLI(tool) }, openingCLI: store.openingCLIs.contains(tool),
-                        cliStatus: store.codexCLI,
-                        claudeDesktopStatus: store.claudeDesktopStatus,
-                        checkingClaudeDesktopGateway: store.checkingClaudeDesktopGateway,
-                        claudeDesktopOperation: store.claudeDesktopOperation,
-                        claudeDesktopGatewayError: store.claudeDesktopOperationError,
-                        showClaudeDesktopGateway: {
-                            openConnectionCenter()
-                            store.openClaudeDesktopGateway()
-                        },
-                        showClaudeDesktopRestore: {
-                            openConnectionCenter()
-                            store.openClaudeDesktopRestore()
-                        }
-                    )
+                    DesktopToolRow(store: store, tool: tool, compact: true, showConnectionCenter: openConnectionCenter)
                 }
             }
             if let notice = store.notice {
@@ -102,11 +69,6 @@ struct DesktopMenuView: View {
         .padding(14)
         .frame(width: 316)
         .background(DesktopPalette.panel)
-        .onChange(of: store.sheet) { _, sheet in
-            if case .conflict(let tool) = sheet, switchingTools.remove(tool) != nil {
-                openConnectionCenter()
-            }
-        }
     }
 
     private var balance: some View {
@@ -133,26 +95,15 @@ struct DesktopMenuView: View {
         return updated ? "\(label) · \(desktopSyncTime(account.updatedAt))" : label
     }
 
-    private func select(_ source: ToolSource, for tool: ClientTool) {
-        let previous = store.sheet
-        store.selectSource(source, for: tool)
-        if let sheet = store.sheet,
-           sheet != previous || sheet == .bind(tool) || sheet == .conflict(tool)
-            || (source == .bee && (store.account == nil || store.needsReconnect) && sheet == .account) {
-            switchingTools.remove(tool)
-            openConnectionCenter()
-        } else if store.tools[tool]?.busy == true {
-            switchingTools.insert(tool)
-        }
-    }
-
     private func present(_ sheet: DesktopSheet) {
-        openConnectionCenter()
+        guard store.sheet == nil || store.sheet == sheet else { openConnectionCenter(); return }
         store.sheet = sheet
+        openConnectionCenter()
     }
 
     private func openConnectionCenter() {
         store.openPage(.home)
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         openWindow(id: "main")
     }

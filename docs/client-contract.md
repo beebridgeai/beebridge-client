@@ -10,7 +10,7 @@
 | --- | --- |
 | `GET /api/user/self`、`GET /api/status` | 本人资料与原生额度、当前 quota/USD 比例。以十进制换算金额，比例未知时保留未知。 |
 | `GET /api/token/`、`POST /api/token/{id}/key` | 分页读取脱敏 Key，按选中的 ID 取密。 |
-| `GET /v1/models` | 用所选模型 Key 读取可用模型。 |
+| `GET /v1/models` | 验证所选 Key 并读取其模型目录。Codex 的「沿用 Codex 设置」允许有效空目录或缺少协议声明。手动下拉项只展示已核实支持 Responses 的模型。网关拒绝 Key、响应损坏或网络错误时提示重试。 |
 | `GET /desktop/v1/usage` | 用本人 PAT 读取窗口内的用量。日期、模型、小时、请求数、Tokens 和账户费用保持同一统计口径。 |
 
 ## 时间区间与显示

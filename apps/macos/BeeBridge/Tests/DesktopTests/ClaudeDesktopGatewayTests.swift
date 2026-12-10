@@ -9,7 +9,7 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         let fixture = try GatewayFixture(cliInstalled: true, automaticConfiguration: false)
         let store = fixture.store
         try await fixture.start()
-        XCTAssertEqual(store.tools[.claude]?.source, .bee)
+        XCTAssertFalse(store.hasManagedClaudeCLI)
 
         store.openClaudeDesktopGateway()
         XCTAssertEqual(store.sheet, .account)
@@ -97,7 +97,7 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         let fixture = try GatewayFixture()
         let store = fixture.store
         try await fixture.start()
-        XCTAssertEqual(store.tools[.claude]?.installed, false)
+        XCTAssertFalse(store.hasManagedClaudeCLI)
 
         store.openClaudeDesktopRestore()
         XCTAssertEqual(store.sheet, .claudeDesktopRestore)
@@ -196,7 +196,7 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
                        [["name": "route/custom\"model", "behavesAs": "claude-opus-fixture"]])
         XCTAssertTrue(fixture.transfers.copied.isEmpty)
         XCTAssertTrue(fixture.transfers.opened.isEmpty)
-        XCTAssertEqual(store.tools[.claude]?.source, .bee)
+        XCTAssertFalse(store.hasManagedClaudeCLI)
         XCTAssertTrue(store.history.isEmpty)
         try fixture.assertOriginalFiles(metadataUnchanged: false)
     }
@@ -487,20 +487,17 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
 
     func testDesktopGatewayControlsFitTheMainAndMenuRows() async throws {
         let fixture = try GatewayFixture(running: true)
-        let before = try await fixture.library.inspect()
-        let discovered = try await fixture.library.apply(key: "sk-SyntheticMenuReadback")
-        let menuContentWidth: CGFloat = 316 - 28
-        let narrowWindowContentWidth: CGFloat = 720 - 154 - 2 * (19 + 15)
-        for (status, label) in [(before, "Gateway · Prior Profile"), (discovered, "Gateway · 本机已选蜂桥")] {
+        try await fixture.start()
+        for label in ["Gateway · Prior Profile", "Gateway · 本机已选蜂桥"] {
+            if label == "Gateway · 本机已选蜂桥" {
+                _ = try await fixture.library.apply(key: "sk-" + "SyntheticLayoutFixture")
+                fixture.store.recheckClaudeDesktopGateway()
+                try await eventually { fixture.store.claudeDesktopStatus?.usingBeeBridge == true }
+            }
             for compact in [false, true] {
-                let row = DesktopToolRow(tool: .claude, state: .init(installed: true, source: .bee),
-                                         claudeApp: .init(installed: true), compact: compact, opening: false,
-                                         openTool: {}, recheck: {}, choose: { _ in }, showInstall: { _ in }, showConflict: {},
-                                         replaceBinding: {}, editContext: compact ? nil : {}, openCLI: {},
-                                         claudeDesktopStatus: status,
-                                         showClaudeDesktopGateway: {}, showClaudeDesktopRestore: {})
-                XCTAssertEqual(row.claudeDesktopGatewayStatus, label)
-                let contentWidth = compact ? menuContentWidth : narrowWindowContentWidth
+                let row = DesktopToolRow(store: fixture.store, tool: .claude, compact: compact)
+                XCTAssertEqual(row.gatewayStatus, label)
+                let contentWidth: CGFloat = compact ? 288 : 498
                 XCTAssertLessThanOrEqual(NSHostingView(rootView: row).fittingSize.width, contentWidth)
             }
         }
@@ -609,8 +606,7 @@ private final class GatewayFixture {
     func start() async throws {
         store.start()
         try await eventually {
-            store.claudeApp.installed == true && store.tools[.claude]?.installed == cliInstalled
-                && store.claudeDesktopStatus != nil && !store.checkingClaudeDesktopGateway
+            store.claudeApp.installed == true && store.claudeDesktopStatus != nil && !store.checkingClaudeDesktopGateway
         }
     }
 

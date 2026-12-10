@@ -44,6 +44,22 @@ struct AccountAPI {
         return try catalog.verifiedModels(for: tool, fallback: pricing)
     }
 
+    func codexDesktopModels(key: String) async throws -> [String] {
+        let catalog = try await selectedKeyCatalog(key: key, requireValidMetadata: true)
+        if catalog.isEmpty { return [] }
+        let pricing = catalog.needsPricing ? try await publicProtocolPricing() : nil
+        try Task.checkCancellation()
+        let models: [String]
+        do {
+            models = try catalog.verifiedModels(for: .codex, fallback: pricing, rejectExplicitRouteMismatch: true)
+        } catch DesktopAccountError.modelCompatibilityPending(.codex) {
+            // The selected-Key response authenticated successfully. Codex can keep its own model.
+            return []
+        }
+        guard !models.isEmpty else { throw DesktopAccountError.noResponsesModels }
+        return models.filter(RoutePolicy.validModel)
+    }
+
     func claudeDesktopModels(key: String) async throws -> [String] {
         let catalog = try await selectedKeyCatalog(key: key)
         if catalog.isEmpty { return [] }
@@ -70,7 +86,7 @@ struct AccountAPI {
         }
     }
 
-    private func selectedKeyCatalog(key: String) async throws -> AccountKeyModelCatalog {
+    private func selectedKeyCatalog(key: String, requireValidMetadata: Bool = false) async throws -> AccountKeyModelCatalog {
         let (data, response) = try await send(path: "/v1/models", bearer: key)
         switch response.statusCode {
         case 200...299: break
@@ -78,7 +94,7 @@ struct AccountAPI {
         case 429, 500...599: throw DesktopAccountError.unavailable
         default: throw DesktopAccountError.requestRejected
         }
-        return try AccountKeyModelCatalog(data: data, key: key)
+        return try AccountKeyModelCatalog(data: data, key: key, requireValidMetadata: requireValidMetadata)
     }
 
     private func management<Payload: Decodable>(path: String, pat: String? = nil, method: String = "GET",

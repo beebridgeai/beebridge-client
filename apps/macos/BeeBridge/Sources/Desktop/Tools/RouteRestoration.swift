@@ -82,7 +82,8 @@ struct RouteRestoration {
 
     init(policy: RoutePolicy, path: String, current: RouteFileRead, document: RouteValue,
          active: RouteTransaction?, baseline: RouteTransaction?, original: RouteValue, origin: RouteRestoreOrigin,
-         stateStamp: String, project: String?, evidence: [String], previousCodexSwitch: RouteTransaction? = nil) throws {
+         stateStamp: String, project: String?, evidence: [String], previousCodexSwitch: RouteTransaction? = nil,
+         modelOrigin: RouteTransaction? = nil) throws {
         guard let currentMode = current.version.mode else {
             throw RouteProblem("当前配置文件已不存在，无法安全合并恢复。")
         }
@@ -99,8 +100,12 @@ struct RouteRestoration {
             }
         default:
             self.kind = exact ? .restore : .recover
-            self.fields = try policy.restorePaths.map { field in
-                RouteField(path: field, before: try document.value(at: field), after: try original.value(at: field))
+            let paths = policy.tool == .codex && modelOrigin == nil ? policy.codexFollowPaths : policy.restorePaths
+            self.fields = try paths.map { field in
+                if field == RoutePolicy.codexModel, let modelOrigin {
+                    return RouteField(path: field, before: try document.value(at: field), after: modelOrigin.fields.first?.before)
+                }
+                return RouteField(path: field, before: try document.value(at: field), after: try original.value(at: field))
             }
         }
         var merged = document
@@ -133,11 +138,20 @@ struct RouteRestoration {
         if merged == document && (!exact || baseline?.before.bytes != nil && baseline?.before.mode == currentMode) {
             self.file = current.version
         } else if exact, let active, let baseline {
-            if merged == original && (current.version == active.after || baseline.before.bytes == nil) {
+            let exactBytes = merged == original && (policy.tool == .claude && baseline.before.bytes == nil || Self.canRestoreBaselineBytes(
+                policy: policy, current: current.version, document: document, original: original,
+                active: active, baseline: baseline, fields: fields))
+            if exactBytes {
                 self.file = baseline.before
             } else {
                 let mode = currentMode == active.after.mode ? baseline.before.mode ?? currentMode : currentMode
-                self.file = .init(try merged.encode(for: policy.tool), mode: mode)
+                let bytes: Data
+                if policy.tool == .codex, let currentBytes = current.version.bytes {
+                    bytes = try RouteValue.editManagedCodexRoute(currentBytes, fields: fields, removing: removedParents, expecting: merged)
+                } else {
+                    bytes = try merged.encode(for: policy.tool)
+                }
+                self.file = .init(bytes, mode: mode)
             }
         } else if let previousCodexSwitch, current.version == previousCodexSwitch.after {
             self.file = previousCodexSwitch.before
@@ -176,6 +190,21 @@ struct RouteRestoration {
         } else { statusNote = nil }
         self.preview = .init(path: path, source: source, changes: changes, statusNote: statusNote,
                              endsManagementOnly: endsManagementOnly, origin: origin, confirmation: confirmation)
+    }
+
+    private static func canRestoreBaselineBytes(policy: RoutePolicy, current: RouteFileVersion, document: RouteValue,
+                                                 original: RouteValue, active: RouteTransaction, baseline: RouteTransaction,
+                                                 fields: [RouteField]) -> Bool {
+        guard current == active.after else { return false }
+        if policy.tool == .claude || active.next.codexModel == nil || active.id == baseline.id { return true }
+        let bytes = baseline.before.bytes ?? Data()
+        // A later apply can have captured edits to fields BeeBridge did not own, including Codex's model.
+        // Only return the exact baseline when replaying the current owned fields accounts for all bytes.
+        let replay = try? fields.map { field in
+            RouteField(path: field.path, before: try original.value(at: field.path), after: field.before)
+        }
+        guard let replay else { return false }
+        return (try? RouteValue.editManagedCodexRoute(bytes, fields: replay, expecting: document)) == current.bytes
     }
 
     private static func isSensitive(_ path: [String]) -> Bool {

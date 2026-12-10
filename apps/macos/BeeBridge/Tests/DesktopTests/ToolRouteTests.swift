@@ -45,6 +45,233 @@ final class ToolRouteTests: XCTestCase {
         XCTAssertEqual(try parse(config, .codex).value(at: ["model_providers", "beebridge", "auth", "args"]), helperArgs)
     }
 
+    func testCodexFollowPreservesModelEditsWhenRefreshingKeysRestoringThirdPartyAndReactivating() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let initialModel = "  'model' = 'third-party-initial' # local spelling\r\n"
+        let latestModel = "  'model' = 'third-party-current' # edited while following\r\n"
+        let provider = "[model_providers.private]\r\nbase_url = 'https://third-party.invalid/v1'\r\n# retain provider comments\r\nretry = 0x10\r\n"
+        try write(initialModel + "model_provider = 'private'\r\n" + provider, to: config)
+        _ = try await service.apply(.codex, model: nil, key: firstKey, accountID: 41)
+        let applied = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(applied.contains(initialModel))
+        XCTAssertTrue(applied.contains(provider))
+        let current = applied.replacingOccurrences(of: initialModel, with: latestModel)
+        try write(current, to: config)
+
+        let offline = fixture.service()
+        let inspected = try await offline.inspect(.codex)
+        XCTAssertEqual(inspected.source, .bee)
+        _ = try await offline.apply(.codex, model: nil, key: secondKey, accountID: 41)
+        let preview = try await offline.previewRestore(.codex)
+        XCTAssertEqual(preview.source, .other)
+        XCTAssertFalse(preview.hasConflicts)
+        XCTAssertFalse(preview.changes.contains { $0.field == "model" })
+        let restored = try await offline.restore(.codex, confirming: preview, accountID: 41)
+        XCTAssertTrue(restored.canReactivate)
+        XCTAssertEqual(restored.source, .other)
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains(latestModel))
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains(provider))
+
+        try await rejects { try await offline.reactivate(.codex, accountID: 42) }
+        _ = try await offline.reactivate(.codex, accountID: 41)
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains(latestModel))
+        XCTAssertFalse(firstKeyInFiles(fixture.storage, containing: secondKey))
+    }
+
+    func testCodexExplicitOwnershipCapturesEachTakeoverAndRestoresAnAbsentModel() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let model = RoutePolicy.codexModel
+        try write("model = 'initial'\n", to: config)
+        _ = try await service.apply(.codex, model: nil, key: firstKey)
+        func editModel(_ value: RouteValue?) throws {
+            var document = try parse(config, .codex)
+            try document.set(value, at: model[...])
+            try write(try document.encode(for: .codex), to: config)
+        }
+        try editModel(nil)
+        _ = try await service.apply(.codex, model: "managed-first", key: firstKey)
+        _ = try await service.apply(.codex, model: "managed-second", key: secondKey)
+        _ = try await fixture.service().apply(.codex, model: nil, key: secondKey)
+        XCTAssertNil(try parse(config, .codex).value(at: model))
+        try editModel(.string("external-after-release"))
+        let status = try await service.inspect(.codex)
+        XCTAssertEqual(status.source, .bee)
+        _ = try await service.apply(.codex, model: "managed-third", key: firstKey)
+        _ = try await service.apply(.codex, model: "managed-fourth", key: secondKey)
+        let preview = try await fixture.service().previewRestore(.codex)
+        XCTAssertEqual(preview.changes.first { $0.field == "model" }?.restored, "external-after-release")
+        _ = try await service.restore(.codex, confirming: preview)
+        XCTAssertEqual(try parse(config, .codex).value(at: model), .string("external-after-release"))
+    }
+
+    func testLegacyCodexJournalRestoresTheModelFromItsOriginalBaseline() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let policy = RoutePolicy(tool: .codex), id = UUID()
+        let original = Data("model = 'legacy-original'\n".utf8)
+        let before = try RouteValue.parse(original, for: .codex)
+        let values = try policy.fields(model: "legacy-explicit", key: firstKey, helper: "/synthetic/BeeBridgeCredential", id: id)
+        let fields = try zip(policy.ownedPaths, values).map { path, value in
+            RouteField(path: path, before: try before.value(at: path), after: value)
+        }
+        var document = before
+        for field in fields { try document.set(field.after, at: field.path[...]) }
+        let applied = try document.encode(for: .codex)
+        try write(applied, to: config)
+        let scope = RouteJournal.scope(path: config.path, tool: .codex)
+        let directory = try XCTUnwrap(RouteDirectory.open(fixture.storage.path + "/Routes/" + scope, create: true, privateMode: true))
+        let journal = RouteJournal(directory: directory, scope: scope, policy: policy, path: config.path, secrets: fixture.vault.access)
+        let pointers = RoutePointers(active: id, baseline: id, activeSelection: id, selections: ["local": id])
+        try journal.save(.init(id: id, tool: .codex, path: config.path, kind: .apply,
+                               before: .init(original, mode: 0o600), after: .init(applied, mode: 0o600),
+                               old: .init(), next: pointers, fields: fields, removedParents: [], newSelectionAccount: "local"))
+        try journal.saveState(.init(pointers: pointers), expecting: .missing)
+        let selection = id.uuidString.lowercased()
+        try fixture.vault.access.add(Data(#"{"model":"legacy-explicit"}"#.utf8), .binding, selection)
+        try fixture.vault.access.add(Data(firstKey.utf8), .codexKey, selection)
+
+        let status = try await service.inspect(.codex)
+        XCTAssertEqual(status.source, .bee)
+        _ = try await service.apply(.codex, model: nil, key: firstKey)
+        XCTAssertEqual(try parse(config, .codex).value(at: RoutePolicy.codexModel), .string("legacy-original"))
+        _ = try await service.restore(.codex)
+        // The legacy writer already reformatted the file. After release, keep the live model spelling.
+        XCTAssertEqual(try parse(config, .codex), before)
+    }
+
+    func testCodexModelOwnershipTransitionsRecoverAcrossCommitPoints() async throws {
+        for stage in RouteCheckpoint.allCases {
+            let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+            try write("model = 'original'\n", to: config)
+            _ = try await service.apply(.codex, model: "original", key: firstKey)
+            let interrupted = fixture.service { if $0 == stage { throw TestFault.interrupted } }
+            try await rejects { try await interrupted.apply(.codex, model: nil, key: secondKey) }
+            let completed = stage == .replaced || stage == .verified
+            var doc = try parse(config, .codex)
+            if completed {
+                try doc.set(.string("external-after-publish"), at: RoutePolicy.codexModel[...])
+            } else {
+                try doc.set(.bool(true), at: ["feature_flag"][...])
+            }
+            try write(try doc.encode(for: .codex), to: config)
+            let inspected = try await service.inspect(.codex)
+            XCTAssertEqual(inspected.source, .bee, stage.rawValue)
+            let preview = try await service.previewRestore(.codex)
+            XCTAssertFalse(preview.hasConflicts, stage.rawValue)
+            _ = try await service.restore(.codex, confirming: preview)
+            XCTAssertEqual(try parse(config, .codex).value(at: RoutePolicy.codexModel),
+                           .string(completed ? "external-after-publish" : "original"), stage.rawValue)
+        }
+    }
+
+    func testCodexFollowDoesNotWriteModelAndKeepsModelAddedAfterCreatingConfig() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        _ = try await service.apply(.codex, model: nil, key: firstKey)
+        XCTAssertNil(try parse(config, .codex).value(at: RoutePolicy.codexModel))
+        let base = try String(contentsOf: config, encoding: .utf8)
+        let external = "model = 'user-model' # use this model\n"
+        try write(external + base, to: config)
+        _ = try await service.restore(.codex)
+        XCTAssertEqual(try Data(contentsOf: config), Data(external.utf8))
+        _ = try await service.reactivate(.codex)
+        XCTAssertEqual(try parse(config, .codex).value(at: RoutePolicy.codexModel), .string("user-model"))
+    }
+
+    func testCodexConfigurationFingerprintIncludesLocalEditsAndTheJournal() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let initiallyAbsent = try await service.inspect(.codex)
+        XCTAssertNotNil(initiallyAbsent.configurationFingerprint)
+        let applied = try await service.apply(.codex, model: nil, key: firstKey)
+        let inspected = try await fixture.service().inspect(.codex)
+        XCTAssertEqual(applied.configurationFingerprint, inspected.configurationFingerprint)
+        let restored = try await service.restore(.codex)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+        XCTAssertNotNil(restored.configurationFingerprint)
+        XCTAssertNotEqual(restored.configurationFingerprint, initiallyAbsent.configurationFingerprint)
+        let offline = try await fixture.service().inspect(.codex)
+        XCTAssertEqual(restored.configurationFingerprint, offline.configurationFingerprint)
+        try write("model = 'external'\n", to: config)
+        let edited = try await service.inspect(.codex)
+        XCTAssertEqual(edited.source, .official)
+        XCTAssertNotEqual(edited.configurationFingerprint, offline.configurationFingerprint)
+        try write("model = \"unterminated", to: config)
+        let invalid = try await service.inspect(.codex)
+        XCTAssertNil(invalid.configurationFingerprint)
+    }
+
+    func testCodexMetadataOnlyRestoreKeepsFollowModelAndPublishesTheJournal() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        try write("model = 'initial'\n", to: config)
+        _ = try await service.apply(.codex, model: nil, key: firstKey)
+        try write("model = 'external' # kept through metadata-only recovery\n", to: config)
+        let directory = try XCTUnwrap(RouteDirectory.open(config.deletingLastPathComponent().path))
+        let before = try directory.read(config.lastPathComponent)
+        let preview = try await service.previewRestore(.codex)
+        XCTAssertTrue(preview.endsManagementOnly)
+        let interrupted = fixture.service { if $0 == .verified { throw TestFault.interrupted } }
+        try await rejects { try await interrupted.restore(.codex, confirming: preview) }
+        XCTAssertEqual(try directory.read(config.lastPathComponent), before)
+        let recovered = try await service.previewRestore(.codex)
+        XCTAssertTrue(recovered.endsManagementOnly)
+        let restored = try await service.restore(.codex, confirming: recovered)
+        XCTAssertEqual(restored.source, .official)
+        XCTAssertTrue(restored.canReactivate)
+        XCTAssertEqual(try directory.read(config.lastPathComponent), before)
+    }
+
+    func testCodexFollowPreservesInlineDottedAndEmptyProviderLayouts() async throws {
+        let layouts = [
+            "model_providers = { private = { base_url = 'https://private.invalid/v1', retry = 0x10 } } # inline provider\n",
+            "model_providers.'private'.retry = 0x10 # dotted provider\n",
+            "model_providers = { } # empty inline provider\n",
+            "[model_providers] # empty provider table\n",
+            "[model_providers.private] # empty child table\n",
+            "[[features.'quoted.key']]\nvalue = { label = 'unrelated', retry = 0x10 } # array of tables\n"
+        ]
+        for layout in layouts {
+            let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+            let original = "'model' = 'start' # model formatting\n# unrelated spacing\n" + layout
+            let edited = "'model' = 'follow edit' # keep this comment"
+            try write(original, to: config)
+            _ = try await service.apply(.codex, model: nil, key: firstKey)
+            let applied = try String(contentsOf: config, encoding: .utf8)
+            if !layout.hasPrefix("model_providers =") { XCTAssertTrue(applied.contains(layout), layout) }
+            XCTAssertTrue(applied.contains("'model' = 'start' # model formatting"), layout)
+            try write(applied.replacingOccurrences(of: "'model' = 'start' # model formatting", with: edited), to: config)
+            _ = try await service.apply(.codex, model: nil, key: secondKey)
+            _ = try await service.restore(.codex)
+            let restored = try String(contentsOf: config, encoding: .utf8)
+            let expected = original.replacingOccurrences(of: "'model' = 'start' # model formatting", with: edited)
+            XCTAssertEqual(try RouteValue.parse(Data(restored.utf8), for: .codex),
+                           try RouteValue.parse(Data(expected.utf8), for: .codex), layout)
+            XCTAssertTrue(restored.contains(edited), layout)
+            XCTAssertTrue(restored.contains("# unrelated spacing"), layout)
+            XCTAssertTrue(restored.contains(layout), layout)
+        }
+    }
+
+    func testManagedClaudeCLIDetectionRequiresActiveJournalAndWorksOffline() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.claude), service = fixture.service()
+        let original = #"{"env":{"ANTHROPIC_BASE_URL":"https://api.beeaicloud.com","ANTHROPIC_AUTH_TOKEN":"sk-synthetic-previous"}}"#
+        try write(original, to: config)
+        let unmanaged = try await service.hasManagedClaudeCLI()
+        XCTAssertFalse(unmanaged)
+        _ = try await service.apply(.claude, model: "fixture-messages", key: firstKey, accountID: 41)
+        let offline = fixture.service(environment: ["PATH": ""])
+        let managed = try await offline.hasManagedClaudeCLI()
+        XCTAssertTrue(managed)
+        let managedSettings = config.deletingLastPathComponent().appendingPathComponent("managed-settings.json")
+        try write("{}", to: managedSettings)
+        let stillManaged = try await offline.hasManagedClaudeCLI()
+        XCTAssertTrue(stillManaged)
+        try await rejects { try await offline.restoreOptions(.claude) }
+        try FileManager.default.removeItem(at: managedSettings)
+        let preview = try await offline.previewRestore(.claude)
+        _ = try await offline.restore(.claude, confirming: preview)
+        let restored = try await offline.hasManagedClaudeCLI()
+        XCTAssertFalse(restored)
+        XCTAssertEqual(try Data(contentsOf: config), Data(original.utf8))
+    }
+
     func testUnmanagedCodexCanPreviewOfficialDefaultsAndReturnToExistingRoute() async throws {
         let fixture = try ToolRouteFixture()
         let service = fixture.service()

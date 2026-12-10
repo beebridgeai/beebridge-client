@@ -24,6 +24,7 @@ enum DesktopAccountError: LocalizedError, Equatable {
     case scopeDenied
     case invalidKeySelection
     case modelKeyRejected
+    case noResponsesModels
     case noMessagesModels
     case modelCompatibilityPending(ClientTool)
     case unavailable
@@ -46,6 +47,7 @@ enum DesktopAccountError: LocalizedError, Equatable {
         case .scopeDenied: "当前授权缺少此操作所需的权限。"
         case .invalidKeySelection: "请选择有效的 API Key。"
         case .modelKeyRejected: "蜂桥拒绝了此 API Key，请核对启用状态、额度和访问限制。"
+        case .noResponsesModels: "该 Key 没有支持 Responses 的模型，请选择其他 Key。"
         case .noMessagesModels: "该 Key 没有支持 Messages 的模型，请选择其他 Key。"
         case .modelCompatibilityPending(let tool):
             "模型协议待核验。当前目录暂时无法确认所选 Key 的模型是否支持 \(tool == .codex ? "Responses" : "Messages")，请刷新目录或选择其他 Key。"

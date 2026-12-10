@@ -146,7 +146,8 @@ struct CredentialMigration: Sendable {
             let bindingID = LegacyCredentialStore.ID.route(.binding, account)
             if let binding = try read(bindingID, required: selection?.required == true) {
                 if let saved = try? JSONDecoder().decode(RouteSelection.self, from: binding),
-                   RoutePolicy.validModel(saved.model), (saved.accountID ?? 1) > 0,
+                   RoutePolicy.validSelectionModel(saved.model, for: saved.claudeKey == nil ? .codex : .claude),
+                   (saved.accountID ?? 1) > 0,
                    selection.map({ $0.owner == (saved.accountID.map(String.init) ?? "local") }) != false,
                    saved.claudeKey.map(FileCredentialVault.validKey) != false,
                    selection.map({ ($0.tool == .codex) == (saved.claudeKey == nil) }) != false,

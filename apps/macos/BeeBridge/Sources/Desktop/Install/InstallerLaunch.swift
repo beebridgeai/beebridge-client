@@ -16,7 +16,7 @@ enum InstallerOpenError: Error, LocalizedError, Equatable, Sendable {
         case .missingClaudeCLI: return "未找到 Claude Code CLI。请安装后重新检测。"
         case .missing(.claude): return "未找到 Claude 桌面端。请安装后重新检测。"
         case .unverified(.claude): return "无法核验 Claude 桌面端。请检查安装后重新检测。"
-        case .missing(let tool): return "未找到 \(tool.name) 的安装。请安装后重新检测。"
+        case .missing(.codex): return "未找到 Codex 桌面端。请安装后重新检测。"
         case .unverified(.codex): return "无法核验 Codex 的安装。请从 OpenAI 官方来源更新或重新安装后重试。"
         case .applicationFailed: return "无法打开 Codex 桌面端。请从 OpenAI 官方下载页更新或重新安装后重试。"
         case .codexSystemAssessmentFailed: return "macOS 未批准打开此 Codex 安装。请从 OpenAI 官方下载页或按官方 CLI 指南更新或重新安装后重试。"
@@ -25,7 +25,7 @@ enum InstallerOpenError: Error, LocalizedError, Equatable, Sendable {
         case .invalidConfigDirectory: return "用户配置目录不存在或无法访问。请重新选择配置目录。"
         case .invalidProjectDirectory: return "工作目录不存在或无法访问。请重新选择项目目录。"
         case .invalidProfile: return "请选择有效的 Codex Profile 名称。"
-        case .codexContextRequiresCLI: return "当前 Codex 桌面端无法按此上下文打开。请安装 Codex CLI，或恢复默认上下文后重试。"
+        case .codexContextRequiresCLI: return "当前 Codex 桌面端无法按此上下文打开。请使用「在终端中打开」，或调整配置位置后重试。"
         }
     }
 }
