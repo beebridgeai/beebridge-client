@@ -8,7 +8,7 @@
 
 ## 获取
 
-macOS 14 或更新版本可从源码构建。正式签名与公证的 Universal 2 安装包完成验收后将发布到 GitHub Releases，支持 Apple Silicon 和 Intel。[发行页面](https://github.com/beebridgeai/beebridge-client/releases)
+支持 macOS 14 或更新版本。可在 GitHub Releases 下载已签名并经 Apple 公证的 Universal 2 安装包，适用于 Apple Silicon 和 Intel。[发行页面](https://github.com/beebridgeai/beebridge-client/releases)
 
 ## 授权登录
 
