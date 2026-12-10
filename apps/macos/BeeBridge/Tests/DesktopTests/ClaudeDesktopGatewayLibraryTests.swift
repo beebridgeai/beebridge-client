@@ -692,7 +692,8 @@ private final class Fixture: Sendable {
 
     func service(managed: [URL] = [], running: @escaping @Sendable () -> Bool = { false },
                  checkpoint: @escaping @Sendable (ClaudeDesktopGatewayCheckpoint) throws -> Void = { _ in }) -> ClaudeDesktopGatewayLibrary {
-        .init(libraryDirectory: library, stateDirectory: state, managedPreferences: managed, isRunning: running, checkpoint: checkpoint)
+        .init(libraryDirectory: library, stateDirectory: state, managedPreferences: managed,
+              runningProcessIDs: { running() ? [100] : [] }, checkpoint: checkpoint)
     }
 
     func file(_ id: String) -> URL { library.appendingPathComponent(id + ".json") }

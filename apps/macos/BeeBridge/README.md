@@ -1,8 +1,8 @@
 # 蜂桥桌面端 · macOS
 
-双击应用打开连接中心。菜单栏可以查看余额、安装桌面应用或切换配置后打开 Codex 和 Claude Desktop。关闭主窗口后仍可使用菜单栏。支持 macOS 14 或更新版本。
+双击应用打开连接中心。菜单栏可以查看余额、安装桌面应用或按当前配置打开 Codex 和 Claude Desktop。关闭主窗口后仍可使用菜单栏。支持 macOS 14 或更新版本。
 
-本机未安装桌面 App 时点「下载安装」。仅安装命令行工具也会显示桌面版安装入口。完成安装后，点「使用蜂桥打开」接入，点「默认配置打开」切回原先的服务。原先使用第三方服务的配置会恢复为该服务。Codex 的「在终端中打开」继续使用已选择的配置目录、项目和 Profile。[Claude 桌面版下载](https://claude.com/download)
+本机未安装桌面 App 时点「下载安装」。仅安装命令行工具也会显示桌面版安装入口。完成安装后，点「打开 Codex」或「打开 Claude」即可按当前配置启动。需要接入或恢复时，从「管理配置…」选择对应操作。原先使用第三方服务的配置会恢复为该服务。Codex 的「在终端中打开」继续使用已选择的配置目录、项目和 Profile。[Claude 桌面版下载](https://claude.com/download)
 
 首次接入 Codex，选择有效的 API Key，完成核验后即可保存。「高级模型设置」默认使用「沿用 Codex 设置」，也可从当前 Key 支持的 Responses 模型中选择。点「API Key…」可以重新选择。原有显式选择会在展开后显示。
 
@@ -10,7 +10,7 @@
 
 Claude 桌面应用的「桌面 Gateway」使用独立的本机 Profile。选择模型 API Key 后，默认由 Claude Desktop 在启动时请求网关的 `/v1/models`，填充该 Key 可用且能识别的 Claude 模型。需要固定模型或使用路由别名时，可显式指定。应用会保存并选中 BeeBridge Profile，记住前一个 Profile 供恢复。以前通过蜂桥固定到单一模型的用户，可以选择自动发现并重新应用。Claude 完全退出并重新打开后加载已保存的 Gateway。首次使用时，确认「应用到 Claude Desktop」会创建本机 Profile。如果 Claude 重启后仍进入 Claude.ai，请在 Developer → Configure Third-Party Inference… 右上角选择 BeeBridge，再点 Apply Changes → Relaunch now。若没有 Developer 菜单，先打开 Help → Troubleshooting → Enable Developer Mode。[本地配置与生效时机](https://claude.com/docs/third-party/claude-desktop/configuration-format) · [官方导入流程](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
 
-现有 Codex 配置已经指向蜂桥，但本机没有接入前记录时，点「默认配置打开」会进入「切回 Codex 官方默认」预览。确认后可通过「使用蜂桥打开」切回已保存的蜂桥路由。官方服务可能要求登录自己的 ChatGPT 账户。
+现有 Codex 配置已经指向蜂桥，但本机没有接入前记录时，从「管理配置…」选择恢复操作会进入「切回 Codex 官方默认」预览。之后可从「管理配置…」切回已保存的蜂桥路由。官方服务可能要求登录自己的 ChatGPT 账户。
 
 账户用量默认显示滚动的近 24 小时。近 24 小时、今天、昨天的消费趋势按北京时间的小时显示，近 7 天和近 30 天按日显示。用量窗口可见时每 60 秒刷新当前范围，首页概览单独统计近 7 天。热力图默认读取含今天的近 30 天，手动选择一年时加载年度记录。
 

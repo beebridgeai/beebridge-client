@@ -10,15 +10,7 @@ final class DesktopStore: ObservableObject {
     typealias RouteInspection = @MainActor (DesktopRouteService, ClientTool, Int64?) async throws -> RouteSnapshot
 
     @Published var page: DesktopPage = .home
-    @Published var sheet: DesktopSheet? {
-        didSet {
-            if sheet != oldValue && !changingLaunchSheet && desktopLaunch != nil {
-                abandonDesktopLaunch(closeSheet: false)
-                clearBinding()
-                clearRestorePreview()
-            }
-        }
-    }
+    @Published var sheet: DesktopSheet?
     @Published var notice: String?
     @Published private(set) var credentialsPending = false
     @Published private(set) var migratingCredentials = false
@@ -40,6 +32,7 @@ final class DesktopStore: ObservableObject {
     @Published private(set) var checkingClaudeDesktopGateway = false
     @Published private(set) var claudeDesktopOperation: DesktopGatewayOperation?
     @Published private(set) var claudeDesktopResult: DesktopGatewayOperation?
+    @Published private(set) var claudeDesktopNeedsRestart = false
     @Published private(set) var claudeDesktopOperationError: String?
     @Published private(set) var codexCLI: InstallStatus?
     @Published private(set) var openingTools: Set<ClientTool> = []
@@ -61,7 +54,6 @@ final class DesktopStore: ObservableObject {
     @Published private(set) var busyBinding = false
     @Published private(set) var hasVerifiedCodexKey = false
     @Published private(set) var hasManagedClaudeCLI = false
-    @Published private var desktopLaunch: DesktopLaunchRequest?
 
     private let accounts: DesktopAccountService
     private let routes: DesktopRouteService
@@ -110,7 +102,6 @@ final class DesktopStore: ObservableObject {
     private var bindID = UUID()
     private var usageID = UUID()
     private var accountTask: Task<Void, Never>?
-    private var loginLaunchID: UUID?
     private var usageTask: Task<Void, Never>?
     private var overviewTask: Task<Void, Never>?
     private var overviewID = UUID()
@@ -118,9 +109,8 @@ final class DesktopStore: ObservableObject {
     private var bindTask: Task<Void, Never>?
     private var detectionTask: Task<Void, Never>?
     private var claudeAppDetectionTask: Task<Void, Never>?
-    private var desktopLaunchTask: Task<Void, Never>?
-    private var changingLaunchSheet = false
     private var verifiedBindingKeyFingerprint: String?
+    private var claudeDesktopProcessesNeedingRestart: Set<pid_t> = []
     private var installTasks: [DesktopInstallTarget: Task<Void, Never>] = [:]
     // Probes compare against the latest install even after its task has finished.
     private var installIDs: [DesktopInstallTarget: UUID] = [:]
@@ -351,329 +341,50 @@ final class DesktopStore: ObservableObject {
         return (codex ? 1 : 0) + (claude ? 1 : 0)
     }
 
-    var isDesktopLaunchActive: Bool { desktopLaunch != nil }
-    var desktopLaunchStatus: DesktopLaunchStatus? { desktopLaunch?.status }
-    func bindingWillLaunch(_ tool: ClientTool) -> Bool { desktopLaunch?.tool == tool }
-
     func primaryDesktopAction(for tool: ClientTool) -> DesktopPrimaryAction {
-        if let desktopLaunch {
-            if desktopLaunch.tool == tool, sheet != nil { return .launchProgress }
-            return .busy
-        }
-        let state = installState(tool.desktopInstallTarget)
-        if installTasks[tool.desktopInstallTarget] != nil || state.installPending { return .installProgress }
+        let target = tool.desktopInstallTarget
+        let state = installState(target)
+        if installTasks[target] != nil || state.installPending { return .installProgress }
         if state.installed == nil { return .detecting }
         if state.installationUnverified { return .verifyInstallation }
         if state.canInstall { return .install }
-        if hasBusyDesktopTool(tool) { return .busy }
-        if tool == .codex {
-            switch state.source {
-            case .bee: return .useDefaultConfiguration
-            case .official, .other: return .useBeeBridge
-            case .conflict, .unknown: return .reviewConfiguration
-            }
-        }
-        guard let status = claudeDesktopStatus, status.canApply, !status.conflict, !status.canRecover else {
-            return .reviewConfiguration
-        }
-        if status.usingBeeBridge { return status.canRestore ? .useDefaultConfiguration : .reviewConfiguration }
-        return .useBeeBridge
+        if state.busy || hasBusyDesktopTool(tool) { return .busy }
+        return .openApp
     }
 
     private func hasBusyDesktopTool(_ tool: ClientTool) -> Bool {
         if openingTools.contains(tool) { return true }
         if tool == .codex { return routeJobs.contains(.codex) || openingCLIs.contains(.codex) }
-        return claudeDesktopOperation != nil || checkingClaudeDesktopGateway
+        return claudeDesktopOperation != nil
     }
 
     func performDesktopAction(_ tool: ClientTool, presentInConnectionCenter: (() -> Void)? = nil) {
-        guard credentialsReady else {
-            showCredentialMigration()
-            if sheet != nil { presentInConnectionCenter?() }
-            return
-        }
-        if let desktopLaunch {
-            guard desktopLaunch.tool == tool else { return }
-            if sheet != nil { presentInConnectionCenter?() }
-            return
-        }
-        let action = primaryDesktopAction(for: tool)
-        guard action.isEnabled else { return }
-        if let sheet {
-            if case .install = sheet, action == .install || action == .installProgress || action == .verifyInstallation {
-                showInstall(tool.desktopInstallTarget)
-                presentInConnectionCenter?()
-            } else if sheet == .install(tool.desktopInstallTarget) || sheet == .conflict(tool)
-                || (tool == .claude && sheet.isClaudeDesktopGateway)
-                || sheet == .bind(tool) || sheet == .account {
-                presentInConnectionCenter?()
-            }
-            return
-        }
-        switch action {
+        switch primaryDesktopAction(for: tool) {
+        case .openApp:
+            openTool(tool)
         case .install, .installProgress, .verifyInstallation:
-            showInstall(tool.desktopInstallTarget)
-        case .reviewConfiguration:
-            if tool == .codex {
-                if let context = contexts[.codex], !context.profile.isEmpty {
-                    notice = InstallerOpenError.codexContextRequiresCLI.localizedDescription
-                    presentInConnectionCenter?()
-                    return
-                }
-                openConflict(tool)
-            } else { openClaudeDesktopRestore() }
-        case .useBeeBridge, .useDefaultConfiguration:
-            let request = DesktopLaunchRequest(tool: tool, target: action == .useBeeBridge ? .bee : .original,
-                                               context: launchContext(tool), accountID: account?.id, accountGeneration: generation)
-            desktopLaunch = request
-            notice = nil
-            showLaunchSheet(.desktopLaunch(tool))
-            presentInConnectionCenter?()
-            desktopLaunchTask = Task { await prepareDesktopLaunch(request) }
-            return
-        case .detecting, .busy, .launchProgress:
-            return
-        }
-        if sheet != nil { presentInConnectionCenter?() }
-    }
-
-    private func launchContext(_ tool: ClientTool) -> DesktopToolContext {
-        tool == .codex ? contexts[tool] ?? .init() : .init()
-    }
-
-    private func prepareDesktopLaunch(_ request: DesktopLaunchRequest) async {
-        let id = request.id
-        do {
-            try await installer.preflightOpen(request.tool, context: request.context)
-            try requireCurrentLaunch(id)
-            if request.tool == .codex {
-                let current = try await inspectRoute(routes, .codex, request.accountID)
-                try requireCurrentLaunch(id)
-                var row = tools[.codex] ?? .init()
-                applySnapshot(current, to: &row, accountID: request.accountID)
-                tools[.codex] = row
-                let canBegin = request.usesBeeBridge ? current.source == .official || current.source == .other : current.source == .bee
-                guard canBegin else { throw RouteProblem("Codex 配置已变化。请核对当前来源。") }
-                if request.usesBeeBridge {
-                    desktopLaunch?.codexBindingBaseline = current.configurationFingerprint
-                    desktopLaunchTask = nil
-                    if let user = session, !needsReconnect, user.expiresAt > Date() {
-                        if current.canReactivate {
-                            performSwitch(.codex, to: .bee, key: nil, binding: nil, launchID: id)
-                            return
-                        }
-                        let saved = records.binding(accountID: user.id, tool: .codex)
-                        if let saved, let key = try? accounts.cachedModelKey(accountID: user.id, keyID: saved.keyID) {
-                            setLaunchSelection(id, keyID: saved.keyID, verifiedKey: key)
-                            performSwitch(.codex, to: .bee, key: key, binding: saved, launchID: id)
-                            return
-                        }
-                    }
-                    retryBinding(.codex, launchID: id)
-                } else if current.canRestore && !row.restoresOriginalService {
-                    let preview = try await routes.previewRestore(.codex)
-                    try requireCurrentLaunch(id)
-                    guard preview.source == .official, preview.origin == .baseline, !preview.hasConflicts else {
-                        desktopLaunchTask = nil
-                        openConflict(.codex, launchID: id)
-                        return
-                    }
-                    desktopLaunchTask = nil
-                    performSwitch(.codex, to: .official, key: nil, binding: nil, confirmed: preview, launchID: id)
-                } else {
-                    desktopLaunchTask = nil
-                    openConflict(.codex, launchID: id)
-                }
-            } else {
-                guard let library = claudeDesktopLibrary else { throw ClaudeDesktopGatewayIssue.unsafe }
-                await readClaudeDesktopGateway(library)
-                try requireCurrentLaunch(id)
-                guard let status = claudeDesktopStatus, status.canApply, !status.conflict, !status.canRecover,
-                      request.usesBeeBridge ? !status.usingBeeBridge : status.canRestore else {
-                    throw RouteProblem(claudeDesktopStatus?.detail ?? "Claude Desktop 的本机 Profile 已变化。请重新核对。")
-                }
-                desktopLaunchTask = nil
-                desktopLaunch?.claudeConfigurationBaseline = status
-                if request.usesBeeBridge { openClaudeDesktopGateway(launchID: id) }
-                else { openClaudeDesktopRestore(launchID: id) }
+            guard credentialsReady else {
+                showCredentialMigration()
+                if sheet != nil { presentInConnectionCenter?() }
+                return
             }
-        } catch {
-            guard desktopLaunch?.id == id else { return }
-            abandonDesktopLaunch()
-            if !(error is CancellationError) { notice = error.localizedDescription }
+            let target = tool.desktopInstallTarget
+            guard sheet == nil || sheet == .install(target) else { return }
+            showInstall(target)
+            if sheet != nil { presentInConnectionCenter?() }
+        case .detecting, .busy:
+            break
         }
-    }
-
-    func cancelDesktopLaunch() {
-        guard let request = desktopLaunch else { return }
-        if sheet == .account && busyAccount {
-            cancelLogin()
-        } else {
-            abandonDesktopLaunch()
-        }
-        if request.status == .waitingForClaude {
-            notice = "已取消重新打开。Claude Desktop 下次完整启动时会读取已保存的配置。"
-        }
-    }
-
-    private func abandonDesktopLaunch(closeSheet: Bool = true) {
-        guard let request = desktopLaunch else { return }
-        desktopLaunch = nil
-        desktopLaunchTask?.cancel()
-        desktopLaunchTask = nil
-        pendingBinding = nil
-        if loginLaunchID == request.id {
-            loginLaunchID = nil
-            generation = UUID()
-            accounts.cancel()
-            accountTask?.cancel()
-            accountTask = nil
-            busyAccount = false
-        }
-        if closeSheet && request.owns(sheet) {
-            clearBinding()
-            clearRestorePreview()
-            sheet = nil
-        }
-    }
-
-    private func showLaunchSheet(_ next: DesktopSheet) {
-        changingLaunchSheet = true
-        sheet = next
-        changingLaunchSheet = false
-    }
-
-    private func requireCurrentLaunch(_ id: UUID) throws {
-        try Task.checkCancellation()
-        guard let request = desktopLaunch, request.id == id, request.context == launchContext(request.tool),
-              request.accountID == account?.id, request.accountGeneration == generation,
-              request.owns(sheet) else { throw CancellationError() }
-        if request.usesBeeBridge, request.keyID != nil || request.status == .updatingConfiguration || request.readback != nil {
-            guard !needsReconnect, let user = session, user.expiresAt > Date() else { throw DesktopAccountError.invalidPAT }
-            if let keyID = request.keyID,
-               try accounts.cachedModelKey(accountID: user.id, keyID: keyID).map(Self.keyFingerprint) != request.keyFingerprint {
-                throw RouteProblem("所选 API Key 已变化。请重新验证。")
-            }
-        }
-    }
-
-    private func setLaunchSelection(_ id: UUID, keyID: Int64, verifiedKey: String) {
-        guard desktopLaunch?.id == id else { return }
-        desktopLaunch?.keyID = keyID
-        desktopLaunch?.keyFingerprint = Self.keyFingerprint(verifiedKey)
-    }
-
-    var claudeDesktopRestorePreview: ClaudeDesktopGatewayStatus? {
-        desktopLaunch?.usesBeeBridge == false ? desktopLaunch?.claudeConfigurationBaseline : nil
     }
 
     private static func keyFingerprint(_ key: String) -> String { routeDigest(Data(key.utf8)) }
 
-    private func beginDesktopConfiguration(_ id: UUID) {
-        guard desktopLaunch?.id == id, let tool = desktopLaunch?.tool else { return }
-        desktopLaunch?.status = .updatingConfiguration
-        showLaunchSheet(.desktopLaunch(tool))
-    }
-
-    private func endDesktopConfiguration(_ id: UUID, message: String) {
-        guard desktopLaunch?.id == id else { return }
-        abandonDesktopLaunch()
-        notice = message
-    }
-
-    private func openAfterConfiguration(_ readback: DesktopLaunchReadback, id: UUID) {
-        guard desktopLaunch?.id == id else { return }
-        desktopLaunch?.readback = readback
-        startVerifiedDesktopLaunch(id)
-    }
-
-    func retryDesktopLaunch() {
-        guard let request = desktopLaunch, case .failed = request.status, request.readback != nil,
-              desktopLaunchTask == nil else { return }
-        startVerifiedDesktopLaunch(request.id)
-    }
-
-    private func startVerifiedDesktopLaunch(_ id: UUID) {
-        guard let request = desktopLaunch, request.id == id, let readback = request.readback,
-              desktopLaunchTask == nil else { return }
-        notice = "本机配置已保存并回读。"
-        desktopLaunch?.status = .opening
-        showLaunchSheet(.desktopLaunch(request.tool))
-        desktopLaunchTask = Task {
-            defer { if desktopLaunch?.id == id { desktopLaunchTask = nil } }
-            do {
-                while true {
-                    if request.tool == .claude { try await waitForClaudeBeforeLaunch(id) }
-                    do {
-                        try await installer.open(request.tool, context: request.context, beforeHandoff: { [weak self] in
-                            guard let self else { throw CancellationError() }
-                            try await self.verifyDesktopLaunchReadback(readback, id: id)
-                        })
-                        break
-                    } catch DesktopLaunchGate.claudeRunning {
-                        // The app restarted during verification. Observe its exit before verifying a fresh target.
-                        continue
-                    }
-                }
-                try requireCurrentLaunch(id)
-                abandonDesktopLaunch()
-                notice = "已使用\(request.usesBeeBridge ? "蜂桥" : "恢复的")配置打开 \(request.tool.desktopAppName)。"
-                if request.tool == .claude { refreshClaudeDesktopGateway() }
-            } catch {
-                guard desktopLaunch?.id == id else { return }
-                if error is CancellationError { abandonDesktopLaunch(); return }
-                if error is RouteProblem || error is DesktopAccountError {
-                    endDesktopConfiguration(id, message: error.localizedDescription)
-                } else {
-                    desktopLaunch?.status = .failed(error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    private func waitForClaudeBeforeLaunch(_ id: UUID) async throws {
-        try requireCurrentLaunch(id)
-        if await installer.isClaudeDesktopRunning() {
-            try requireCurrentLaunch(id)
-            desktopLaunch?.status = .waitingForClaude
-            try await installer.waitForClaudeDesktopTermination()
-        }
-        try requireCurrentLaunch(id)
-        desktopLaunch?.status = .opening
-    }
-
-    private func verifyDesktopLaunchReadback(_ readback: DesktopLaunchReadback, id: UUID) async throws {
-        try requireCurrentLaunch(id)
-        switch readback {
-        case .codex(let expected):
-            let current = try await inspectRoute(routes, .codex, session?.id)
-            try requireCurrentLaunch(id)
-            var row = tools[.codex] ?? .init()
-            applySnapshot(current, to: &row, accountID: session?.id)
-            tools[.codex] = row
-            guard current.source == expected.source, current.path == expected.path,
-                  current.configurationFingerprint != nil,
-                  current.configurationFingerprint == expected.configurationFingerprint else {
-                throw RouteProblem("Codex 配置已变化。请核对当前来源。")
-            }
-        case .claude(let expected):
-            guard let library = claudeDesktopLibrary else { throw RouteProblem("无法读取 Claude Desktop 的本机 Profile。") }
-            let current = try await library.inspect()
-            try requireCurrentLaunch(id)
-            claudeDesktopStatus = current
-            guard current.matchesLocalConfiguration(expected) else {
-                throw RouteProblem("Claude Desktop Profile 已变化。请核对当前配置。")
-            }
-            if await installer.isClaudeDesktopRunning() { throw DesktopLaunchGate.claudeRunning }
-            try requireCurrentLaunch(id)
-        }
-    }
     func openTool(_ tool: ClientTool) {
-        let target: DesktopInstallTarget = tool == .claude ? .claudeApp : .tool(tool)
+        let target = tool.desktopInstallTarget
         let state = installState(target)
-        guard desktopLaunch == nil, state.installed == true, !state.busy,
-              tool == .claude ? claudeDesktopOperation == nil : (!routeJobs.contains(tool) && !openingCLIs.contains(tool)),
-              !openingTools.contains(tool) else { return }
+        guard state.installed == true, !state.busy, !state.installPending,
+              installTasks[target] == nil, !hasBusyDesktopTool(tool) else { return }
+        notice = nil
         if tool == .claude { claudeDesktopLaunchError = nil }
         openingTools.insert(tool)
         let context = tool == .codex ? contexts[tool] ?? DesktopToolContext() : DesktopToolContext()
@@ -699,7 +410,7 @@ final class DesktopStore: ObservableObject {
         let target = DesktopInstallTarget.tool(tool)
         let state = installState(target)
         let available = tool == .codex ? codexCLI?.installed == true : state.installed == true
-        guard tool == .codex, desktopLaunch == nil, available, !state.busy, !routeJobs.contains(tool), installTasks[target] == nil,
+        guard tool == .codex, available, !state.busy, !routeJobs.contains(tool), installTasks[target] == nil,
               !openingWithConfiguration(tool) else { return }
         openingCLIs.insert(tool)
         let context = contexts[tool] ?? DesktopToolContext()
@@ -735,8 +446,8 @@ final class DesktopStore: ObservableObject {
 
     func install(_ target: DesktopInstallTarget) {
         let state = installState(target)
-        guard target != .tool(.claude), desktopLaunch == nil, state.canInstall, !state.busy, installTasks[target] == nil,
-              target == .claudeApp || !openingWithConfiguration(target.tool) else { return }
+        guard target != .tool(.claude), state.canInstall, !state.busy, installTasks[target] == nil,
+              !hasBusyDesktopTool(target.tool) else { return }
         let id = UUID()
         installIDs[target] = id
         updateInstallState(target) { state in
@@ -804,7 +515,6 @@ final class DesktopStore: ObservableObject {
         guard [item.configDirectory,item.projectDirectory].allSatisfy({ $0.isEmpty || $0.hasPrefix("/") }) else { return "请选择绝对目录。" }
         guard recordsWritable else { return "当前本机状态文件不可写，请先恢复文件权限。" }
         let before = contexts[tool] ?? .init()
-        if before != item, desktopLaunch?.tool == tool { cancelDesktopLaunch() }
         beginRouteJob(tool)
         defer { routeJobs.remove(tool); tools[tool, default: .init()].busy = false }
         do {
@@ -830,10 +540,6 @@ final class DesktopStore: ObservableObject {
             resetUsage()
             usageAccessDenied = false
         }
-        if let launch = desktopLaunch, !reauthorized,
-           (launch.accountID != value.id || newAuthorization || (expired && launch.usesBeeBridge)) {
-            cancelDesktopLaunch()
-        }
         if session?.id != value.id || (newAuthorization && sheet == .claudeDesktopGateway) { clearBinding() }
         session = value; needsReconnect = expired || (needsReconnect && !newAuthorization)
         account = accountInfo(id: value.id, name: value.name, quota: value.quota, rate: value.quotaPerUSD, at: date)
@@ -845,36 +551,22 @@ final class DesktopStore: ObservableObject {
     func connect() {
         guard credentialsReady else { showCredentialMigration(); return }
         guard !busyAccount else { return }
-        let launchID = sheet == .account && pendingBinding != nil ? desktopLaunch?.id : nil
-        if launchID == nil { abandonDesktopLaunch() }
         generation = UUID(); let epoch = generation
-        if launchID != nil { desktopLaunch?.accountGeneration = epoch }
-        loginLaunchID = launchID
         accountMessage = nil; busyAccount = true
         accountTask = Task {
-            defer { if generation == epoch { busyAccount = false; accountTask = nil; loginLaunchID = nil } }
+            defer { if generation == epoch { busyAccount = false; accountTask = nil } }
             do {
                 let newSession = try await accounts.connect()
                 guard generation == epoch else { return }
-                loginLaunchID = nil
                 let requestedBinding = pendingBinding
-                if let launchID, let launch = desktopLaunch, launch.id == launchID {
-                    if let accountID = launch.accountID, accountID != newSession.id {
-                        abandonDesktopLaunch()
-                    } else {
-                        desktopLaunch?.accountID = newSession.id
-                    }
-                }
                 accept(newSession, at: Date(), reauthorized: true); lastAccountAttempt = Date()
                 pendingBinding = nil
-                if desktopLaunch == nil { sheet = nil }
+                sheet = nil
                 notice = "已连接蜂桥账户。"
-                if launchID == nil || desktopLaunch?.id == launchID {
-                    switch requestedBinding {
-                    case .bind(let tool): retryBinding(tool, launchID: launchID)
-                    case .claudeDesktopGateway: openClaudeDesktopGateway(launchID: launchID)
-                    default: break
-                    }
+                switch requestedBinding {
+                case .bind(let tool): retryBinding(tool)
+                case .claudeDesktopGateway: openClaudeDesktopGateway()
+                default: break
                 }
                 if page == .usage { fetchUsage() } else { fetchOverview() }
             } catch {
@@ -884,8 +576,6 @@ final class DesktopStore: ObservableObject {
         }
     }
     func cancelLogin() {
-        abandonDesktopLaunch()
-        loginLaunchID = nil
         pendingBinding = nil
         generation = UUID(); accounts.cancel(); accountTask?.cancel(); accountTask = nil; busyAccount = false
         resetUsage(); clearBinding()
@@ -919,7 +609,6 @@ final class DesktopStore: ObservableObject {
                 accountMessage = error.localizedDescription
                 if (error as? DesktopAccountError)?.requiresReconnect == true {
                     needsReconnect = true; resetUsage()
-                    if desktopLaunch?.usesBeeBridge == true { cancelDesktopLaunch() }
                 }
             }
         }
@@ -1015,10 +704,7 @@ final class DesktopStore: ObservableObject {
         if let failure = error as? DesktopUsageError, failure.invalidatesAccount {
             resetUsage()
             if failure == .forbidden { usageAccessDenied = true }
-            else {
-                needsReconnect = true
-                if desktopLaunch?.usesBeeBridge == true { cancelDesktopLaunch() }
-            }
+            else { needsReconnect = true }
         }
         usageMessage = error.localizedDescription
     }
@@ -1034,7 +720,6 @@ final class DesktopStore: ObservableObject {
 
     func dismissSheet() {
         guard !migratingCredentials else { return }
-        if desktopLaunch != nil { cancelDesktopLaunch(); return }
         guard sheet?.isClaudeDesktopGateway != true || claudeDesktopOperation == nil else { return }
         pendingBinding = nil
         clearBinding()
@@ -1042,21 +727,18 @@ final class DesktopStore: ObservableObject {
         sheet = nil
     }
 
-    func openClaudeDesktopGateway() { openClaudeDesktopGateway(launchID: nil) }
-
-    private func openClaudeDesktopGateway(launchID: UUID?) {
+    func openClaudeDesktopGateway() {
         guard claudeApp.installed == true, !claudeApp.busy, claudeDesktopOperation == nil,
-              desktopLaunch?.id == launchID,
-              sheet == nil || sheet == .account || sheet == .claudeDesktopRestore || sheet == .desktopLaunch(.claude)
+              sheet == nil || sheet == .account || sheet == .claudeDesktopRestore
                 || (sheet == .claudeDesktopGateway && !busyBinding) else { return }
         claudeDesktopResult = nil
-        if launchID == nil { recheckClaudeDesktopGateway() }
+        recheckClaudeDesktopGateway()
         let target = DesktopSheet.claudeDesktopGateway
         guard let user = session, !needsReconnect, user.expiresAt > Date() else { requestBindingLogin(target); return }
         clearBinding()
         pendingBinding = nil
         claudeDesktopLaunchError = nil
-        if launchID != nil { showLaunchSheet(target) } else { sheet = target }
+        sheet = target
         busyBinding = true
         let request = bindID, epoch = generation
         bindTask = Task {
@@ -1095,15 +777,12 @@ final class DesktopStore: ObservableObject {
         }
     }
 
-    func openClaudeDesktopRestore() { openClaudeDesktopRestore(launchID: nil) }
-
-    private func openClaudeDesktopRestore(launchID: UUID?) {
-        guard desktopLaunch?.id == launchID, claudeDesktopOperation == nil,
-              sheet == nil || sheet?.isClaudeDesktopGateway == true || sheet == .desktopLaunch(.claude) else { return }
+    func openClaudeDesktopRestore() {
+        guard claudeDesktopOperation == nil, sheet == nil || sheet?.isClaudeDesktopGateway == true else { return }
         clearBinding()
         claudeDesktopLaunchError = nil
-        if launchID != nil { showLaunchSheet(.claudeDesktopRestore) }
-        else { sheet = .claudeDesktopRestore; recheckClaudeDesktopGateway() }
+        sheet = .claudeDesktopRestore
+        recheckClaudeDesktopGateway()
     }
 
     func recheckClaudeDesktopGateway() {
@@ -1130,8 +809,16 @@ final class DesktopStore: ObservableObject {
                 || status.modelDiscoveryDisabled != claudeDesktopStatus?.modelDiscoveryDisabled {
                 claudeDesktopResult = nil
             }
+            if let previous = claudeDesktopStatus, status.matchesLocalConfiguration(previous) {
+                claudeDesktopProcessesNeedingRestart.formIntersection(status.runningProcessIDs)
+            } else {
+                claudeDesktopProcessesNeedingRestart.removeAll()
+            }
+            claudeDesktopNeedsRestart = !claudeDesktopProcessesNeedingRestart.isEmpty
             claudeDesktopStatus = status
         } catch {
+            claudeDesktopProcessesNeedingRestart.removeAll()
+            claudeDesktopNeedsRestart = false
             claudeDesktopStatus = nil
             claudeDesktopResult = nil
             if claudeDesktopOperationError == nil { claudeDesktopOperationError = "无法读取 Claude Desktop 的本机 Gateway 配置。" }
@@ -1143,11 +830,11 @@ final class DesktopStore: ObservableObject {
     }
 
     var canRestoreClaudeDesktopGateway: Bool {
-        desktopLaunch == nil && canModifyClaudeDesktopGateway && claudeDesktopStatus?.canRestore == true
+        canModifyClaudeDesktopGateway && claudeDesktopStatus?.canRestore == true
     }
 
     var canRecoverClaudeDesktopGateway: Bool {
-        desktopLaunch == nil && canModifyClaudeDesktopGateway && claudeDesktopStatus?.canRecover == true
+        canModifyClaudeDesktopGateway && claudeDesktopStatus?.canRecover == true
     }
 
     private var canModifyClaudeDesktopGateway: Bool {
@@ -1157,12 +844,11 @@ final class DesktopStore: ObservableObject {
 
     func applyClaudeDesktopGateway() {
         guard canApplyClaudeDesktopGateway, let library = claudeDesktopLibrary,
-              let expected = desktopLaunch?.claudeConfigurationBaseline ?? claudeDesktopStatus,
+              let expected = claudeDesktopStatus,
               let user = session, let id = selectedKeyID else { return }
         let target = DesktopSheet.claudeDesktopGateway
         guard user.expiresAt > Date() else { reportBindingError(DesktopAccountError.invalidPAT, target: target); return }
         let model = claudeDesktopExplicitModel, request = bindID, epoch = generation
-        let launchID = desktopLaunch?.tool == .claude && desktopLaunch?.usesBeeBridge == true ? desktopLaunch?.id : nil
         startClaudeDesktopOperation(.apply)
         bindTask = Task {
             defer {
@@ -1184,54 +870,41 @@ final class DesktopStore: ObservableObject {
                     bindingMessage = "所选 API Key 已变化。请重新验证此 Key 后再应用。"
                     return
                 }
-                if let launchID {
-                    setLaunchSelection(launchID, keyID: id, verifiedKey: key)
-                    try requireCurrentLaunch(launchID)
-                    beginDesktopConfiguration(launchID)
-                }
             } catch {
                 if isCurrentBinding(target, request: request, epoch: epoch) && !(error is CancellationError) {
                     reportBindingError(error, target: target)
                 }
                 return
             }
-            await finishClaudeDesktopOperation(.apply, library: library, expected: expected, model: model?.name, launchID: launchID) {
+            await finishClaudeDesktopOperation(.apply, library: library, expected: expected, model: model?.name) {
                 try await library.apply(model: model?.name, behavesAs: model?.behavesAs, key: key, expecting: expected)
             }
         }
     }
 
-    func restoreClaudeDesktopGateway() {
-        guard canRestoreClaudeDesktopGateway, let library = claudeDesktopLibrary, let expected = claudeDesktopStatus else { return }
-        restoreClaudeDesktopGateway(library, expecting: expected, launchID: nil)
+    var claudeDesktopRestorePreview: ClaudeDesktopGatewayStatus? {
+        guard sheet == .claudeDesktopRestore, !checkingClaudeDesktopGateway else { return nil }
+        return claudeDesktopStatus
     }
 
     var canConfirmClaudeDesktopRestore: Bool {
-        sheet == .claudeDesktopRestore && desktopLaunch?.tool == .claude && desktopLaunch?.usesBeeBridge == false
-            && claudeDesktopRestorePreview?.canRestore == true && canModifyClaudeDesktopGateway
+        canRestoreClaudeDesktopGateway && claudeDesktopRestorePreview?.canRestore == true
     }
 
-    func confirmClaudeDesktopRestore() {
-        guard canConfirmClaudeDesktopRestore, let request = desktopLaunch,
-              let library = claudeDesktopLibrary, let expected = claudeDesktopRestorePreview else { return }
-        restoreClaudeDesktopGateway(library, expecting: expected, launchID: request.id)
-    }
-
-    private func restoreClaudeDesktopGateway(_ library: ClaudeDesktopGatewayLibrary,
-                                            expecting expected: ClaudeDesktopGatewayStatus, launchID: UUID?) {
+    func confirmClaudeDesktopRestore(expecting preview: ClaudeDesktopGatewayStatus? = nil) {
+        guard canConfirmClaudeDesktopRestore, let library = claudeDesktopLibrary,
+              let expected = preview ?? claudeDesktopRestorePreview, expected.canRestore else { return }
         startClaudeDesktopOperation(.restore)
-        if let launchID { beginDesktopConfiguration(launchID) }
-        let task = Task {
+        Task {
             defer { claudeDesktopOperation = nil }
-            await finishClaudeDesktopOperation(.restore, library: library, expected: expected, launchID: launchID) {
+            await finishClaudeDesktopOperation(.restore, library: library, expected: expected) {
                 try await library.restore(expecting: expected)
             }
         }
-        if launchID != nil { desktopLaunchTask = task }
     }
 
     func recoverClaudeDesktopGateway() {
-        guard desktopLaunch == nil, canRecoverClaudeDesktopGateway,
+        guard canRecoverClaudeDesktopGateway,
               let library = claudeDesktopLibrary, let expected = claudeDesktopStatus else { return }
         startClaudeDesktopOperation(.recover)
         Task {
@@ -1251,10 +924,8 @@ final class DesktopStore: ObservableObject {
 
     private func finishClaudeDesktopOperation(_ operation: DesktopGatewayOperation, library: ClaudeDesktopGatewayLibrary,
                                               expected: ClaudeDesktopGatewayStatus, model: String? = nil,
-                                              launchID: UUID? = nil,
                                               action: () async throws -> ClaudeDesktopGatewayStatus) async {
         do {
-            if let launchID { try requireCurrentLaunch(launchID) }
             let status = try await action()
             claudeDesktopStatus = status
             let matches: Bool
@@ -1270,22 +941,17 @@ final class DesktopStore: ObservableObject {
             }
             if matches && status.canApply && !status.conflict && !status.canRecover {
                 claudeDesktopResult = operation
-                if let launchID, desktopLaunch?.id == launchID {
-                    try requireCurrentLaunch(launchID)
-                    desktopLaunchTask = nil
-                    openAfterConfiguration(.claude(status), id: launchID)
-                }
+                claudeDesktopProcessesNeedingRestart = status.runningProcessIDs
+                claudeDesktopNeedsRestart = status.isRunning
             } else {
                 claudeDesktopOperationError = "Claude Desktop 配置回读与预期不符。请核对当前 Profile。"
-                if let launchID, let message = claudeDesktopOperationError { endDesktopConfiguration(launchID, message: message) }
             }
         } catch is CancellationError {
-            if let launchID, desktopLaunch?.id == launchID { abandonDesktopLaunch() }
+            return
         } catch {
             claudeDesktopOperationError = (error as? LocalizedError)?.errorDescription
                 ?? "无法确认 Claude Desktop 本机配置操作的结果。请核对当前 Profile。"
             await readClaudeDesktopGateway(library)
-            if let launchID, let message = claudeDesktopOperationError { endDesktopConfiguration(launchID, message: message) }
         }
     }
 
@@ -1355,11 +1021,9 @@ final class DesktopStore: ObservableObject {
         return Self.keyFingerprint(key)
     }
 
-    func openConflict(_ tool: ClientTool) { openConflict(tool, launchID: nil) }
-
-    private func openConflict(_ tool: ClientTool, launchID: UUID?) {
-        guard desktopLaunch?.id == launchID, tool == .codex || hasManagedClaudeCLI else { return }
-        if launchID != nil { showLaunchSheet(.conflict(tool)) } else { sheet = .conflict(tool) }
+    func openConflict(_ tool: ClientTool) {
+        guard tool == .codex || hasManagedClaudeCLI else { return }
+        sheet = .conflict(tool)
         prepareRestore(tool)
     }
 
@@ -1367,7 +1031,6 @@ final class DesktopStore: ObservableObject {
         guard sheet == .conflict(tool) else { return }
         clearRestorePreview()
         let request = previewID
-        let launchID = desktopLaunch?.id
         busyRestorePreview = true
         Task {
             defer { if previewID == request, sheet == .conflict(tool) { busyRestorePreview = false } }
@@ -1392,13 +1055,9 @@ final class DesktopStore: ObservableObject {
                 restoreOptions = options
                 restorePreview = options.preview
                 restoreMessage = options.message
-                if launchID != nil, options.preview?.source != .official && options.preview?.source != .other {
-                    abandonDesktopLaunch(closeSheet: false)
-                }
             } catch {
                 if previewID == request, sheet == .conflict(tool) {
                     restoreMessage = error.localizedDescription
-                    if launchID != nil { abandonDesktopLaunch(closeSheet: false) }
                 }
             }
         }
@@ -1454,46 +1113,27 @@ final class DesktopStore: ObservableObject {
     }
 
     func selectSource(_ source: ToolSource, for tool: ClientTool) {
-        guard desktopLaunch == nil else { return }
         if tool == .claude {
             if source == .official { openLegacyClaudeRestore() }
             return
         }
-        if case .bind = sheet { return }
-        guard let row = availableRestoreRoute(tool), row.source != source else { return }
-        if row.source == .conflict { openConflict(tool); return }
-        if tool == .codex && source == .bee && row.restoreDestination == .bee { openConflict(tool); return }
-        if source == .official {
-            if row.source == .bee && (tool == .claude || !row.canRestore) { openConflict(tool); return }
-            guard row.canRestore else { notice = "这款工具没有已保存的官方基线，请先核对当前服务。"; return }
-            if row.restoreDestination != .official { openConflict(tool); return }
-            performSwitch(tool, to: source, key: nil, binding: nil); return
+        guard sheet == nil, let row = availableRestoreRoute(tool), row.source != source else { return }
+        if source == .official || row.source == .conflict || row.restoreDestination == .bee {
+            openConflict(tool)
+        } else if source == .bee {
+            retryBinding(tool)
         }
-        guard source == .bee else { return }
-        guard let session, !needsReconnect else { requestBindingLogin(.bind(tool)); return }
-        if row.canReactivate { performSwitch(tool, to: .bee, key: nil, binding: nil); return }
-        if let binding = records.binding(accountID: session.id, tool: tool),
-           let key = try? accounts.cachedModelKey(accountID: session.id, keyID: binding.keyID) {
-            performSwitch(tool, to: .bee, key: key, binding: binding); return
-        }
-        retryBinding(tool)
     }
 
     private func requestBindingLogin(_ target: DesktopSheet) {
         clearBinding()
         pendingBinding = target
-        if desktopLaunch?.owns(target) == true { showLaunchSheet(.account) } else { sheet = .account }
+        sheet = .account
     }
 
     func retryBinding(_ tool: ClientTool) {
-        let launchID = sheet == .bind(tool) && desktopLaunch?.tool == tool ? desktopLaunch?.id : nil
-        retryBinding(tool, launchID: launchID)
-    }
-
-    private func retryBinding(_ tool: ClientTool, launchID: UUID?) {
-        guard tool == .codex, desktopLaunch?.id == launchID, let row = availableBindingRoute(tool),
-              sheet == nil || sheet == .account || sheet == .desktopLaunch(tool)
-                || (sheet == .bind(tool) && !busyBinding) else { return }
+        guard tool == .codex, let row = availableBindingRoute(tool),
+              sheet == nil || sheet == .account || (sheet == .bind(tool) && !busyBinding) else { return }
         if row.source == .conflict {
             dismissSheet()
             openConflict(tool)
@@ -1503,7 +1143,7 @@ final class DesktopStore: ObservableObject {
         guard let user = session, !needsReconnect, user.expiresAt > Date() else { requestBindingLogin(target); return }
         clearBinding()
         pendingBinding = nil
-        if launchID != nil { showLaunchSheet(target) } else { sheet = target }
+        sheet = target
         busyBinding = true
         let request = bindID, epoch = generation
         bindTask = Task {
@@ -1590,7 +1230,6 @@ final class DesktopStore: ObservableObject {
             needsReconnect = true
             resetUsage()
             accountMessage = error.localizedDescription
-            if desktopLaunch?.keyID != nil { abandonDesktopLaunch() }
             requestBindingLogin(target)
         } else {
             bindingMessage = error.localizedDescription
@@ -1616,13 +1255,10 @@ final class DesktopStore: ObservableObject {
             guard Self.keyFingerprint(key) == verifiedBindingKeyFingerprint else {
                 throw RouteProblem("所选 API Key 已变化。请重新验证。")
             }
-            let launchID = desktopLaunch?.id
-            if let launchID {
-                setLaunchSelection(launchID, keyID: keyID, verifiedKey: key)
-                try requireCurrentLaunch(launchID)
-                clearBinding()
-            } else { dismissSheet() }
-            performSwitch(tool, to: .bee, key: key, binding: binding, launchID: launchID)
+            dismissSheet()
+            performSwitch(tool, to: .bee, binding: binding) { owner in
+                try await self.routes.apply(tool, model: binding.model, key: key, accountID: owner)
+            }
         } catch {
             models = []; selectedModel = ""; hasVerifiedCodexKey = false
             reportBindingError(error, target: .bind(tool))
@@ -1635,8 +1271,9 @@ final class DesktopStore: ObservableObject {
     func confirmRestore(_ tool: ClientTool) {
         guard canConfirmRestore(tool), let preview = restorePreview else { return }
         let request = previewID
-        let launchID = desktopLaunch?.tool == tool ? desktopLaunch?.id : nil
-        performSwitch(tool, to: preview.source, key: nil, binding: nil, confirmed: preview, restoreRequest: request, launchID: launchID)
+        performSwitch(tool, to: preview.source, confirmed: preview, restoreRequest: request) { owner in
+            try await self.routes.restore(tool, confirming: preview, accountID: owner)
+        }
     }
     private func openingWithConfiguration(_ tool: ClientTool) -> Bool {
         openingCLIs.contains(tool) || (tool == .codex && openingTools.contains(tool))
@@ -1648,46 +1285,30 @@ final class DesktopStore: ObservableObject {
         tools[tool, default: .init()].busy = true
     }
 
-    private func performSwitch(_ tool: ClientTool, to target: ToolSource, key: String?, binding: ToolBinding?,
-                               confirmed: RouteRestorePreview? = nil, restoreRequest: UUID? = nil, launchID: UUID? = nil) {
-        guard desktopLaunch?.id == launchID, !routeJobs.contains(tool), !openingWithConfiguration(tool) else { return }
+    private func performSwitch(_ tool: ClientTool, to target: ToolSource, binding: ToolBinding? = nil,
+                               confirmed: RouteRestorePreview? = nil, restoreRequest: UUID? = nil,
+                               change: @escaping (Int64?) async throws -> RouteSnapshot) {
+        guard !routeJobs.contains(tool), !openingWithConfiguration(tool) else { return }
         beginRouteJob(tool)
-        if let launchID { beginDesktopConfiguration(launchID) }
         let before = tools[tool]?.source ?? .unknown, owner = session?.id, epoch = generation
-        let task = Task {
+        Task {
             defer { routeJobs.remove(tool); tools[tool, default: .init()].busy = false }
             do {
-                if let launchID {
-                    try requireCurrentLaunch(launchID)
-                    if tool == .codex, target == .bee {
-                        let current = try await inspectRoute(routes, .codex, owner)
-                        try requireCurrentLaunch(launchID)
-                        guard current.configurationFingerprint != nil,
-                              current.configurationFingerprint == desktopLaunch?.codexBindingBaseline else {
-                            throw RouteProblem("Codex 配置已变化。请核对当前来源。")
-                        }
-                    }
-                }
                 if tool == .claude, try await !routes.hasManagedClaudeCLI() {
                     hasManagedClaudeCLI = false
                     throw RouteProblem("没有可恢复的受管 Claude Code CLI 配置。")
                 }
-                let next: RouteSnapshot
-                if let confirmed { next = try await routes.restore(tool, confirming: confirmed, accountID: owner) }
-                else if target == .bee, let key, let binding { next = try await routes.apply(tool, model: binding.model, key: key, accountID: owner) }
-                else if target == .bee { next = try await routes.reactivate(tool, accountID: owner) }
-                else { next = try await routes.restore(tool, expecting: .official, accountID: owner) }
+                let next = try await change(owner)
                 var row = tools[tool] ?? .init()
                 applySnapshot(next, to: &row, accountID: owner)
                 tools[tool] = row
                 if tool == .claude { hasManagedClaudeCLI = (try? await routes.hasManagedClaudeCLI()) == true }
                 guard next.source == target else {
                     notice = "配置回读与预期不一致，请核对当前来源。"
-                    if let launchID { endDesktopConfiguration(launchID, message: notice ?? next.detail) }
                     if next.source == .conflict, sheet == nil { openConflict(tool) }
                     return
                 }
-                if launchID == nil, previewID == restoreRequest, sheet == .conflict(tool) { dismissSheet() }
+                if previewID == restoreRequest, sheet == .conflict(tool) { dismissSheet() }
                 if tool == .claude, confirmed?.endsManagementOnly == true {
                     notice = "已结束本次 Claude Code CLI 配置管理，文件内容和权限已与快照一致。"
                     return
@@ -1701,14 +1322,8 @@ final class DesktopStore: ObservableObject {
                 }
                 records.record(.init(date: Date(), tool: tool, from: before, to: next.source, detail: message))
                 history = records.events; notice = message; saveRecords()
-                if let launchID, desktopLaunch?.id == launchID {
-                    try requireCurrentLaunch(launchID)
-                    desktopLaunchTask = nil
-                    clearRestorePreview()
-                    openAfterConfiguration(.codex(next), id: launchID)
-                }
             } catch is CancellationError {
-                if let launchID, desktopLaunch?.id == launchID { abandonDesktopLaunch() }
+                return
             } catch {
                 let message = error.localizedDescription
                 let accountID = session?.id
@@ -1717,7 +1332,7 @@ final class DesktopStore: ObservableObject {
                     var row = tools[tool] ?? .init()
                     applySnapshot(snapshot, to: &row, accountID: accountID)
                     tools[tool] = row
-                    if confirmed == nil && snapshot.source == .conflict && launchID == nil && sheet == nil { openConflict(tool) }
+                    if confirmed == nil && snapshot.source == .conflict && sheet == nil { openConflict(tool) }
                 } catch {
                     setUnknownRoute(&tools[tool, default: .init()], detail: error.localizedDescription)
                 }
@@ -1725,11 +1340,9 @@ final class DesktopStore: ObservableObject {
                     clearRestorePreview()
                     restoreMessage = message
                 }
-                if let launchID { endDesktopConfiguration(launchID, message: message) }
-                else { notice = message }
+                notice = message
             }
         }
-        if launchID != nil { desktopLaunchTask = task }
     }
     private func saveRecords() {
         guard recordsWritable else { return }
@@ -1737,35 +1350,3 @@ final class DesktopStore: ObservableObject {
         catch { notice = "本机记录未能保存。请检查应用支持目录权限。" }
     }
 }
-
-private struct DesktopLaunchRequest {
-    enum Target { case bee, original }
-
-    let id = UUID()
-    let tool: ClientTool
-    let target: Target
-    let context: DesktopToolContext
-    var accountID: Int64?
-    var accountGeneration: UUID
-    var keyID: Int64?
-    var keyFingerprint: String?
-    var codexBindingBaseline: String?
-    var claudeConfigurationBaseline: ClaudeDesktopGatewayStatus?
-    var readback: DesktopLaunchReadback?
-    var status = DesktopLaunchStatus.preparing
-
-    var usesBeeBridge: Bool { target == .bee }
-
-    func owns(_ sheet: DesktopSheet?) -> Bool {
-        if sheet == .desktopLaunch(tool) { return true }
-        if tool == .codex { return usesBeeBridge ? sheet == .account || sheet == .bind(tool) : sheet == .conflict(tool) }
-        return usesBeeBridge ? sheet == .account || sheet == .claudeDesktopGateway : sheet == .claudeDesktopRestore
-    }
-}
-
-private enum DesktopLaunchReadback: Sendable {
-    case codex(RouteSnapshot)
-    case claude(ClaudeDesktopGatewayStatus)
-}
-
-private enum DesktopLaunchGate: Error { case claudeRunning }

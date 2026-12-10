@@ -7,56 +7,50 @@ import CredentialVault
 
 @MainActor
 final class DesktopWorkflowTests: XCTestCase {
-    func testPrimaryDesktopActionCanAuthorizeConnectAndRestoreOfflineWithoutDuplicatingLaunch() async throws {
+    func testOrdinaryCodexOpenFromWindowAndMenuPreservesTheManagedRoute() async throws {
         let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture()
         defer { install.remove() }
-        var dependencies = install.dependencies
+        let config = route.config(.codex)
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try Data("model = 'original-model'\n# Keep this comment\n".utf8).write(to: config)
+        let routes = route.service()
+        let managed = try await routes.apply(.codex, model: "bee-model", key: "sk-SyntheticCodexOpen")
+        let savedConfig = try Data(contentsOf: config)
+        let journal = route.storage.appendingPathComponent("Routes")
+            .appendingPathComponent(RouteJournal.scope(path: managed.path, tool: .codex))
+        let journalState = journal.appendingPathComponent(RouteJournal.stateName)
+        let savedState = try Data(contentsOf: journalState)
+        let savedJournalEntries = try FileManager.default.contentsOfDirectory(atPath: journal.path).sorted()
+        let records = route.home.appendingPathComponent("store/state.json")
+        try LocalRecords().save(to: records)
+        let savedRecords = try Data(contentsOf: records)
+
         try install.makeApp("Codex.app", identifier: "com.openai.codex")
-        dependencies.validateCode = { _, _, _, _, _ in }
         let launches = InstallerTrace<String>()
+        var dependencies = install.dependencies
+        dependencies.validateCode = { _, _, _, _, _ in }
         dependencies.openApplication = { launches.append($0.lastPathComponent) }
-        let stats = DesktopUsageService(cacheDirectory: nil, now: { Date() }) { _, _ in throw URLError(.notConnectedToInternet) }
-        let file = route.home.appendingPathComponent("store/state.json")
-        let store = DesktopStore(accounts: account.service, routes: route.service(), installer: DesktopInstaller(dependencies: dependencies), stats: stats, recordsURL: file)
-        let secret = "sk-SyntheticDesktopWorkflow00042"
-        account.reply = { [unowned account] request in
-            switch request.url?.path {
-            case "/api/token", "/api/token/":
-                return (200, #"{"success":true,"data":{"page":1,"page_size":100,"total":1,"items":[{"id":42,"name":"本机测试","key":"ABCD**********WXYZ","status":1,"expired_time":-1,"remain_quota":100,"unlimited_quota":true,"group":"auto"}]}}"#)
-            case "/api/token/42/key": return (200, #"{"success":true,"data":{"key":"\#(secret)"}}"#)
-            case "/v1/models": return (200, #"{"data":[{"id":"compatible-model"}]}"#)
-            default: return try account.defaultReply(request)
-            }
-        }
+        let store = makeStore(account, routes: routes, installer: dependencies, recordsURL: records)
         store.start()
-        try await waitUntil { store.tools[.codex]?.source == .official }
-        XCTAssertEqual(store.primaryDesktopAction(for: .codex), .useBeeBridge)
-        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
-        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
-        try await waitUntil { store.sheet == .account }
-        XCTAssertTrue(launches.values.isEmpty)
-        XCTAssertFalse(account.requests.contains { $0.contains("/42/key") })
-        store.connect()
-        try await waitUntil { store.sheet == .bind(.codex) && !store.busyBinding }
-        XCTAssertEqual(store.selectedKeyID, 42)
-        XCTAssertTrue(store.selectedModel.isEmpty)
-        XCTAssertTrue(store.canConfirmBinding(.codex))
-        store.confirmBinding(.codex)
-        try await waitUntil { store.tools[.codex]?.source == .bee && store.history.count == 1 && launches.values.count == 1 && !store.isDesktopLaunchActive }
-        XCTAssertEqual(account.requests.filter { $0 == "POST /api/token/42/key" }.count, 1)
-        XCTAssertFalse(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains(secret))
-        store.openPage(.history); store.menuOpened()
-        account.reply = { _ in throw URLError(.notConnectedToInternet) }
-        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
-        try await waitUntil { store.tools[.codex]?.source == .official && store.history.count == 2 && launches.values.count == 2 && !store.isDesktopLaunchActive }
-        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
-        try await waitUntil { store.tools[.codex]?.source == .bee && store.history.count == 3 && launches.values.count == 3 && !store.isDesktopLaunchActive }
-        XCTAssertEqual(launches.values, ["Codex.app", "Codex.app", "Codex.app"])
-        XCTAssertEqual(account.requests.filter { $0 == "POST /api/token/42/key" }.count, 1)
-        store.disconnect(); XCTAssertNil(store.account); XCTAssertNil(store.usage); XCTAssertNil(store.overview)
-        store.performDesktopAction(.codex, presentInConnectionCenter: nil)
-        try await waitUntil { store.tools[.codex]?.source == .official && store.history.count == 4 && launches.values.count == 4 && !store.isDesktopLaunchActive }
-        XCTAssertEqual(try LocalRecords.load(from: file).events.map(\.to), [.official,.bee,.official,.bee])
+        try await waitUntil { store.tools[.codex]?.source == .bee && store.tools[.codex]?.installed == true }
+
+        var presentations = 0
+        let center = DesktopToolRow(store: store, tool: .codex)
+        let menu = DesktopToolRow(store: store, tool: .codex, compact: true, showConnectionCenter: { presentations += 1 })
+        for (index, row) in [center, menu].enumerated() {
+            row.performPrimaryAction()
+            XCTAssertNil(store.sheet)
+            try await waitUntil { launches.values.count >= index + 1 && store.openingTools.isEmpty }
+            XCTAssertEqual(store.tools[.codex]?.source, .bee)
+            XCTAssertEqual(try Data(contentsOf: config), savedConfig)
+            XCTAssertEqual(try Data(contentsOf: journalState), savedState)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: journal.path).sorted(), savedJournalEntries)
+            XCTAssertEqual(try Data(contentsOf: records), savedRecords)
+        }
+
+        XCTAssertEqual(launches.values, ["Codex.app", "Codex.app"])
+        XCTAssertEqual(presentations, 0)
+        XCTAssertTrue(account.requests.isEmpty)
     }
 
     func testOpenFromWindowOrMenuUsesOneHandoffWithoutAccountOrSourceChange() async throws {
@@ -78,8 +72,11 @@ final class DesktopWorkflowTests: XCTestCase {
         let source = store.tools[.codex]?.source
         store.openTool(.claude)
         XCTAssertTrue(store.openingTools.isEmpty)
-        store.openTool(.codex)
-        store.openTool(.codex)
+        var menuPresentations = 0
+        let center = DesktopToolRow(store: store, tool: .codex)
+        let menu = DesktopToolRow(store: store, tool: .codex, compact: true, showConnectionCenter: { menuPresentations += 1 })
+        center.performPrimaryAction()
+        menu.performPrimaryAction()
         store.selectSource(.bee, for: .codex)
         XCTAssertEqual(store.openingTools, [.codex])
         XCTAssertNil(store.sheet)
@@ -88,8 +85,10 @@ final class DesktopWorkflowTests: XCTestCase {
         await gate.release()
         try await waitUntil { store.openingTools.isEmpty }
         XCTAssertEqual(handoffs.values.map(\.lastPathComponent), ["Codex.app"])
+        XCTAssertEqual(menuPresentations, 0)
         XCTAssertEqual(store.tools[.codex]?.source, source)
         XCTAssertTrue(store.history.isEmpty)
+        XCTAssertTrue(account.requests.isEmpty)
         XCTAssertNil(store.account)
     }
 
@@ -146,10 +145,10 @@ final class DesktopWorkflowTests: XCTestCase {
         store.start()
         try await waitUntil { store.claudeApp.installationUnverified }
 
-        store.openTool(.claude)
-        XCTAssertTrue(store.openingTools.isEmpty)
-        store.showInstall(.claudeApp)
+        XCTAssertEqual(store.primaryDesktopAction(for: .claude), .verifyInstallation)
+        store.performDesktopAction(.claude)
         XCTAssertEqual(store.sheet, .install(.claudeApp))
+        XCTAssertTrue(store.openingTools.isEmpty)
         XCTAssertFalse(store.claudeApp.busy)
         XCTAssertFalse(store.claudeApp.canInstall)
         store.dismissSheet()
@@ -298,8 +297,10 @@ final class DesktopWorkflowTests: XCTestCase {
         let (claudeStream, claudeGate) = AsyncStream<Void>.makeStream()
         defer { codexGate.finish(); claudeGate.finish() }
         let handoffs = InstallerTrace<InstallerHandoff>()
+        let downloads = InstallerTrace<URL>()
         var deps = install.dependencies
         deps.download = { asset, url, progress in
+            downloads.append(asset.url)
             let isClaude = asset.url == InstallerSources.claudeAppImage.url
             progress(isClaude ? 0.25 : 0.5)
             var stream = (isClaude ? claudeStream : codexStream).makeAsyncIterator()
@@ -314,11 +315,15 @@ final class DesktopWorkflowTests: XCTestCase {
         let store = makeStore(account, routes: route.service(), installer: deps, recordsURL: route.home.appendingPathComponent("events.json"))
         store.start()
         try await waitUntil { store.claudeApp.canInstall && store.installState(.tool(.codex)).canInstall }
-        store.showInstall(.claudeApp)
+        store.performDesktopAction(.claude)
         try await waitUntil { store.claudeApp.detail.hasSuffix("25%") }
+        store.performDesktopAction(.claude)
+        XCTAssertEqual(store.sheet, .install(.claudeApp))
         store.dismissSheet()
-        store.showInstall(.tool(.codex))
+        store.performDesktopAction(.codex)
         try await waitUntil { store.installState(.tool(.codex)).detail.hasSuffix("50%") }
+        store.performDesktopAction(.codex)
+        XCTAssertEqual(store.sheet, .install(.tool(.codex)))
         store.cancelInstall(.claudeApp)
         claudeGate.finish()
         try await waitUntil { !store.claudeApp.busy }
@@ -328,6 +333,8 @@ final class DesktopWorkflowTests: XCTestCase {
         codexGate.finish()
         try await waitUntil { store.installState(.tool(.codex)).awaitingExternalInstall }
         XCTAssertEqual(handoffs.values, [.diskImage])
+        XCTAssertEqual(downloads.values.count, 2)
+        XCTAssertEqual(downloads.values.first, InstallerSources.claudeAppImage.url)
         try install.makeApp("Codex.app", identifier: "com.openai.codex")
         try await waitUntil { store.detectInstallation(.tool(.codex)); return store.tools[.codex]?.installed == true }
         XCTAssertFalse(store.installState(.tool(.codex)).installPending)

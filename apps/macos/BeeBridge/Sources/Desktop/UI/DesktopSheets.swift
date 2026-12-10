@@ -4,19 +4,10 @@ import UniformTypeIdentifiers
 @MainActor
 struct DesktopSheetContent: View {
     @ObservedObject var store: DesktopStore
-    @Binding var contextTool: ClientTool?
 
     var body: some View {
         if let sheet = store.sheet {
             DesktopSheetView(store: store, sheet: sheet).id(sheet.id)
-        } else if let tool = contextTool {
-            DesktopToolContextEditor(tool: tool, context: store.contexts[tool] ?? .init()) { draft in
-                await store.setContext(tool, configDirectory: draft.configDirectory,
-                                       projectDirectory: draft.projectDirectory, profile: draft.profile)
-            } close: {
-                contextTool = nil
-            }
-            .id(tool)
         }
     }
 }
@@ -42,8 +33,13 @@ struct DesktopSheetView: View {
             DesktopClaudeGatewaySheet(store: store)
         case .claudeDesktopRestore:
             DesktopClaudeGatewayRestoreSheet(store: store)
-        case .desktopLaunch(let tool):
-            DesktopLaunchSheet(store: store, tool: tool)
+        case .codexContext:
+            DesktopToolContextEditor(tool: .codex, context: store.contexts[.codex] ?? .init()) { draft in
+                await store.setContext(.codex, configDirectory: draft.configDirectory,
+                                       projectDirectory: draft.projectDirectory, profile: draft.profile)
+            } close: {
+                store.dismissSheet()
+            }
         }
     }
 }
@@ -521,22 +517,26 @@ private struct DesktopClaudeGatewayRestoreSheet: View {
     @ObservedObject var store: DesktopStore
 
     var body: some View {
-        DesktopModal(title: "恢复 Claude Desktop 配置", subtitle: "切回接入蜂桥前选用的 Profile。") {
+        let status = store.claudeDesktopRestorePreview
+        let repairing = store.claudeDesktopStatus?.canRecover == true || store.claudeDesktopOperation == .recover
+            || store.claudeDesktopResult == .recover
+        DesktopModal(title: repairing ? "修复 Claude Desktop 配置" : "恢复 Claude Desktop 配置",
+                     subtitle: "核对本机 Profile 与可用的恢复选项。") {
             DesktopMark(tool: .claude, size: 43)
         } content: {
-            DesktopClaudeGatewayRecovery(store: store, restorePreview: store.claudeDesktopRestorePreview)
+            DesktopClaudeGatewayRecovery(store: store, status: status)
         } actions: {
             Button("关闭", action: store.dismissSheet)
                 .buttonStyle(DesktopActionStyle())
                 .keyboardShortcut(.cancelAction)
                 .disabled(store.claudeDesktopOperation != nil)
-            if store.bindingWillLaunch(.claude) {
-                Button("恢复原配置", action: store.confirmClaudeDesktopRestore)
+            if let status, status.canRestore {
+                Button("恢复原配置") { store.confirmClaudeDesktopRestore(expecting: status) }
                     .buttonStyle(DesktopActionStyle(emphasis: .primary))
                     .disabled(!store.canConfirmClaudeDesktopRestore)
                     .accessibilityIdentifier("claude-desktop.gateway.restore.confirm")
-            } else {
-                DesktopClaudeGatewayRestoreAction(store: store)
+            } else if !store.checkingClaudeDesktopGateway && store.claudeApp.installed == true {
+                openClaudeDesktopButton(store)
             }
         }
     }
@@ -545,13 +545,24 @@ private struct DesktopClaudeGatewayRestoreSheet: View {
 @MainActor
 struct DesktopClaudeGatewaySettings: View {
     @ObservedObject var store: DesktopStore
+    let showConnectionCenter: () -> Void
 
     var body: some View {
         Section("Claude Desktop Gateway") {
-            DesktopClaudeGatewayRecovery(store: store)
+            DesktopClaudeGatewayRecovery(store: store, status: store.claudeDesktopStatus)
             HStack {
                 Spacer()
-                DesktopClaudeGatewayRestoreAction(store: store)
+                if store.claudeDesktopStatus?.canRestore == true {
+                    Button("恢复原配置…") {
+                        store.openClaudeDesktopRestore()
+                        if store.sheet != nil { showConnectionCenter() }
+                    }
+                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                    .disabled(!store.canRestoreClaudeDesktopGateway)
+                    .accessibilityIdentifier("claude-desktop.gateway.restore.preview")
+                } else if store.claudeApp.installed == true {
+                    openClaudeDesktopButton(store)
+                }
             }
         }
         .task(id: store.credentialsPending) {
@@ -565,16 +576,17 @@ struct DesktopClaudeGatewaySettings: View {
 @MainActor
 private struct DesktopClaudeGatewayRecovery: View {
     @ObservedObject var store: DesktopStore
-    var restorePreview: ClaudeDesktopGatewayStatus? = nil
+    let status: ClaudeDesktopGatewayStatus?
 
     var body: some View {
-        let status = restorePreview ?? store.claudeDesktopStatus
         VStack(alignment: .leading, spacing: 11) {
-            DesktopClaudeGatewayReadback(status: status)
-            if let status, status.canRestore && store.claudeDesktopOperation == nil {
-                DesktopDetails(rows: [("恢复目标", status.originalProfileName ?? "接入蜂桥前的配置")])
-                Text("恢复可以离线完成。下次完整启动 Claude Desktop 时读取。")
-                    .foregroundStyle(.secondary)
+            if !store.checkingClaudeDesktopGateway {
+                DesktopClaudeGatewayReadback(status: status)
+                if let status, status.canRestore && store.claudeDesktopOperation == nil {
+                    DesktopDetails(rows: [("恢复目标", status.originalProfileName ?? "接入蜂桥前的配置")])
+                    Text("恢复可以离线完成。下次完整启动 Claude Desktop 时读取。")
+                        .foregroundStyle(.secondary)
+                }
             }
             DesktopClaudeGatewayFeedback(store: store)
             if store.claudeDesktopStatus?.canRestore != true && store.claudeDesktopResult != .restore
@@ -594,22 +606,6 @@ private struct DesktopClaudeGatewayRecovery: View {
             }
         }
         .font(.callout)
-    }
-}
-
-@MainActor
-private struct DesktopClaudeGatewayRestoreAction: View {
-    @ObservedObject var store: DesktopStore
-
-    var body: some View {
-        if store.claudeDesktopStatus?.canRestore == true {
-            Button("恢复原配置", action: store.restoreClaudeDesktopGateway)
-                .buttonStyle(DesktopActionStyle(emphasis: .primary))
-                .disabled(!store.canRestoreClaudeDesktopGateway)
-                .accessibilityIdentifier("claude-desktop.gateway.restore.confirm")
-        } else if store.claudeApp.installed == true {
-            openClaudeDesktopButton(store)
-        }
     }
 }
 
@@ -650,7 +646,7 @@ private struct DesktopClaudeGatewayFeedback: View {
             case .recover: "上次操作已修复，当前 Profile 已回读。"
             }
             DesktopInlineNotice(text: message, symbol: "info.circle")
-            Text(store.claudeDesktopStatus?.isRunning == true
+            Text(store.claudeDesktopNeedsRestart
                  ? "请在当前会话结束后完全退出 Claude Desktop，再重新打开以加载配置。"
                  : "下次打开 Claude Desktop 时会读取本机配置。")
                 .font(.callout).foregroundStyle(.secondary)
@@ -839,45 +835,6 @@ private struct DesktopConflictSheet: View {
         .background(change.conflict ? DesktopPalette.goldSoft : DesktopPalette.mutedSurface,
                     in: RoundedRectangle(cornerRadius: 7))
         .accessibilityElement(children: .combine)
-    }
-}
-
-@MainActor
-private struct DesktopLaunchSheet: View {
-    @ObservedObject var store: DesktopStore
-    let tool: ClientTool
-
-    var body: some View {
-        let status = store.desktopLaunchStatus
-        let title = switch status {
-        case .waitingForClaude: "等待 Claude Desktop 退出"
-        case .failed: "未能打开 \(tool.desktopAppName)"
-        default: "打开 \(tool.desktopAppName)"
-        }
-        let detail = switch status {
-        case .preparing: "正在核验桌面应用和当前配置。"
-        case .updatingConfiguration: "正在保存并回读本机配置。"
-        case .waitingForClaude: "本机配置已保存。请在当前会话结束后完全退出 Claude Desktop，蜂桥会重新打开它。"
-        case .opening: "本机配置已保存，正在打开 \(tool.desktopAppName)。"
-        case .failed: "本机配置已保存。可以重新尝试打开应用。"
-        case nil: ""
-        }
-        DesktopModal(title: title, subtitle: detail) {
-            DesktopMark(tool: tool, size: 43)
-        } content: {
-            if case .failed(let message) = status { DesktopInlineNotice(text: message) }
-            else { ProgressView().controlSize(.small).accessibilityLabel(detail) }
-        } actions: {
-            Button(status == .waitingForClaude ? "取消重新打开" : "取消", action: store.cancelDesktopLaunch)
-                .buttonStyle(DesktopActionStyle())
-                .keyboardShortcut(.cancelAction)
-            if case .failed = status {
-                Button("重试打开", action: store.retryDesktopLaunch)
-                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("desktop.launch.retry")
-            }
-        }
     }
 }
 

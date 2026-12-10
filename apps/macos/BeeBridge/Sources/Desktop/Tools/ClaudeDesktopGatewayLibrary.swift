@@ -11,7 +11,8 @@ struct ClaudeDesktopGatewayStatus: Equatable, Sendable {
     let canApply: Bool
     let canRestore: Bool
     let canRecover: Bool
-    let isRunning: Bool
+    let runningProcessIDs: Set<pid_t>
+    var isRunning: Bool { !runningProcessIDs.isEmpty }
     let model: String?
     let modelDiscoveryDisabled: Bool
     let activeProfileName: String?
@@ -22,7 +23,7 @@ struct ClaudeDesktopGatewayStatus: Equatable, Sendable {
     fileprivate let issue: ClaudeDesktopGatewayIssue?
     fileprivate let fingerprint: String?
 
-    /// The running flag may change while waiting for Claude to exit. The selected Profile must not.
+    /// Compares the local Profile without considering running processes.
     func matchesLocalConfiguration(_ expected: Self) -> Bool {
         guard canApply, expected.canApply, !canRecover, !expected.canRecover, let fingerprint else { return false }
         return fingerprint == expected.fingerprint && usingBeeBridge == expected.usingBeeBridge
@@ -68,7 +69,7 @@ actor ClaudeDesktopGatewayLibrary {
     private let stateDirectory: URL
     private let managedPreferences: [URL]
     private let checkForcedPreferences: Bool
-    private let isClaudeRunning: @Sendable () -> Bool
+    private let runningClaudeProcessIDs: @Sendable () -> Set<pid_t>
     private let checkpoint: @Sendable (ClaudeDesktopGatewayCheckpoint) throws -> Void
 
     init() {
@@ -80,25 +81,26 @@ actor ClaudeDesktopGatewayLibrary {
         managedPreferences = [managed.appendingPathComponent(plist),
                               managed.appendingPathComponent(NSUserName()).appendingPathComponent(plist)]
         checkForcedPreferences = true
-        isClaudeRunning = {
-            NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).contains { !$0.isTerminated }
+        runningClaudeProcessIDs = {
+            Set(NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+                .filter { !$0.isTerminated && $0.processIdentifier > 0 }.map(\.processIdentifier))
         }
         checkpoint = { _ in }
     }
 
     init(libraryDirectory: URL, stateDirectory: URL, managedPreferences: [URL] = [],
-         isRunning: @escaping @Sendable () -> Bool = { false },
+         runningProcessIDs: @escaping @Sendable () -> Set<pid_t> = { [] },
          checkpoint: @escaping @Sendable (ClaudeDesktopGatewayCheckpoint) throws -> Void = { _ in }) {
         self.libraryDirectory = libraryDirectory
         self.stateDirectory = stateDirectory
         self.managedPreferences = managedPreferences
         self.checkForcedPreferences = false
-        self.isClaudeRunning = isRunning
+        self.runningClaudeProcessIDs = runningProcessIDs
         self.checkpoint = checkpoint
     }
 
     func inspect() throws -> ClaudeDesktopGatewayStatus {
-        let running = isClaudeRunning()
+        let running = runningClaudeProcessIDs()
         do {
             let path = try checkedLibraryPath()
             let library = try RouteDirectory.open(path)
@@ -109,10 +111,10 @@ actor ClaudeDesktopGatewayLibrary {
             }
             return try context(library, path: path, state: state?.value ?? State(), running: running).status
         } catch let issue as ClaudeDesktopGatewayIssue {
-            return unavailable(issue, running: isClaudeRunning())
+            return unavailable(issue, running: runningClaudeProcessIDs())
         } catch let error as RouteProblem {
-            if error.message == RouteProblem.drift.message { return unavailable(.conflict, running: isClaudeRunning()) }
-            return unavailable(.unsafe, running: isClaudeRunning())
+            if error.message == RouteProblem.drift.message { return unavailable(.conflict, running: runningClaudeProcessIDs()) }
+            return unavailable(.unsafe, running: runningClaudeProcessIDs())
         }
     }
 
@@ -203,7 +205,7 @@ actor ClaudeDesktopGatewayLibrary {
         if existing == nil || existingJournal == nil {
             let state = try existingJournal.map(loadState)?.value ?? State()
             guard state.pending == nil else { throw ClaudeDesktopGatewayIssue.pending }
-            let current = try context(existing, path: path, state: state, running: isClaudeRunning())
+            let current = try context(existing, path: path, state: state, running: runningClaudeProcessIDs())
             try verifyPreview(expecting, current: current.status)
             guard creatingLibrary else { throw ClaudeDesktopGatewayIssue.noRestore }
             baseline = current.status
@@ -217,7 +219,7 @@ actor ClaudeDesktopGatewayLibrary {
             try checkManaged()
             let state = try loadState(journal)
             guard state.value.pending == nil else { throw ClaudeDesktopGatewayIssue.pending }
-            let current = try context(library, path: path, state: state.value, running: isClaudeRunning())
+            let current = try context(library, path: path, state: state.value, running: runningClaudeProcessIDs())
             try verifyPreview(baseline, current: current.status)
             return try action(library, journal, state, current)
         }
@@ -239,8 +241,8 @@ actor ClaudeDesktopGatewayLibrary {
         return try journal.withLock("lock", action)
     }
 
-    private func unavailable(_ issue: ClaudeDesktopGatewayIssue, running: Bool) -> ClaudeDesktopGatewayStatus {
-        .init(usingBeeBridge: false, canApply: false, canRestore: false, canRecover: false, isRunning: running,
+    private func unavailable(_ issue: ClaudeDesktopGatewayIssue, running: Set<pid_t>) -> ClaudeDesktopGatewayStatus {
+        .init(usingBeeBridge: false, canApply: false, canRestore: false, canRecover: false, runningProcessIDs: running,
               model: nil, modelDiscoveryDisabled: false, activeProfileName: nil, originalProfileName: nil, issue: issue, fingerprint: nil)
     }
 
@@ -251,7 +253,7 @@ actor ClaudeDesktopGatewayLibrary {
         let originals: [String: OpaqueClaudeProfile]
     }
 
-    private func context(_ library: RouteDirectory?, path: String, state: State, running: Bool) throws -> Context {
+    private func context(_ library: RouteDirectory?, path: String, state: State, running: Set<pid_t>) throws -> Context {
         let record = state.record
         guard library != nil || record == nil else { throw ClaudeDesktopGatewayIssue.conflict }
         let meta = try Meta.read(library, allowedWithoutIndex: record == nil ? [] : nil)
@@ -277,7 +279,7 @@ actor ClaudeDesktopGatewayLibrary {
                            originals.keys.sorted().compactMap { originals[$0]?.stamp }).joined(separator: "\0")
         let status = ClaudeDesktopGatewayStatus(usingBeeBridge: usingBeeBridge, canApply: true,
                                                canRestore: usingBeeBridge && record?.canReturnToOriginal == true,
-                                               canRecover: false, isRunning: running,
+                                               canRecover: false, runningProcessIDs: running,
                                                model: usingBeeBridge ? models?.explicit : nil,
                                                modelDiscoveryDisabled: usingBeeBridge && models?.discoveryDisabled == true,
                                                activeProfileName: meta.name(for: meta.activeID),
@@ -400,7 +402,7 @@ actor ClaudeDesktopGatewayLibrary {
         }
         try checkpoint(.metadataWritten)
         try checkManaged()
-        let verified = try context(library, path: library.path, state: State(record: record), running: isClaudeRunning())
+        let verified = try context(library, path: library.path, state: State(record: record), running: runningClaudeProcessIDs())
         guard verified.meta.file.version == metaVersion, verified.meta.activeID == pending.activeAfter,
               let finalProfile = verified.profile,
               try matchesWrittenProfile(finalProfile, pending: pending),
@@ -435,12 +437,12 @@ actor ClaudeDesktopGatewayLibrary {
     }
 
     private func recoveryStatus(_ library: RouteDirectory, state: StateRead, pending: Pending,
-                                running: Bool) throws -> ClaudeDesktopGatewayStatus {
+                                running: Set<pid_t>) throws -> ClaudeDesktopGatewayStatus {
         let plan = try recoveryPlan(library, pending: pending, state: state)
         let usingBeeBridge = plan.meta.activeID == pending.next.id
         let models = usingBeeBridge ? try Profile.models(from: plan.profile) : nil
         return .init(usingBeeBridge: usingBeeBridge, canApply: false, canRestore: false, canRecover: true,
-                     isRunning: running, model: models?.explicit, modelDiscoveryDisabled: models?.discoveryDisabled == true,
+                     runningProcessIDs: running, model: models?.explicit, modelDiscoveryDisabled: models?.discoveryDisabled == true,
                      activeProfileName: plan.meta.name(for: plan.meta.activeID),
                      originalProfileName: plan.meta.name(for: pending.next.previousID),
                      issue: .pending, fingerprint: plan.fingerprint)
@@ -523,7 +525,7 @@ actor ClaudeDesktopGatewayLibrary {
             }
         }
         let record = discard ? state.value.record : pending.next
-        let verified = try context(library, path: library.path, state: State(record: record), running: isClaudeRunning())
+        let verified = try context(library, path: library.path, state: State(record: record), running: runningClaudeProcessIDs())
         let expectedMetadata = discard ? Self.contentStamp(plan.meta.file.version) : pending.metadataAfter
         guard Self.contentStamp(verified.meta.file.version) == expectedMetadata else { throw ClaudeDesktopGatewayIssue.conflict }
         if !discard {
@@ -537,7 +539,7 @@ actor ClaudeDesktopGatewayLibrary {
 
     private func readBack(_ library: RouteDirectory, record: Record?, expecting verified: Context) throws -> ClaudeDesktopGatewayStatus {
         try checkManaged()
-        let final = try context(library, path: library.path, state: State(record: record), running: isClaudeRunning())
+        let final = try context(library, path: library.path, state: State(record: record), running: runningClaudeProcessIDs())
         guard final.status.fingerprint == verified.status.fingerprint else { throw ClaudeDesktopGatewayIssue.conflict }
         return final.status
     }

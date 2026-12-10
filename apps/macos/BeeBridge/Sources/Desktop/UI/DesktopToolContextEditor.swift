@@ -9,7 +9,8 @@ struct DesktopToolContextEditor: View {
     let tool: ClientTool
     private let save: (DesktopToolContext) async -> String?
     private let close: () -> Void
-    private let automaticConfigDirectory: String?
+    private let automaticConfigDirectory: String
+    let automaticConfigLabel: String
     @State private var draft: DesktopToolContext
     @State private var saving = false
     @State private var error: String?
@@ -20,17 +21,12 @@ struct DesktopToolContextEditor: View {
         self.tool = tool
         self.save = save
         self.close = close
-        if tool == .claude {
-            let directory = RoutePolicy(tool: tool).automaticConfigDirectory(home: home, environment: environment)
-            automaticConfigDirectory = (try? RouteDirectory.scopedPath(directory)) ?? directory
-        } else {
-            automaticConfigDirectory = nil
-        }
+        let policy = RoutePolicy(tool: tool)
+        let directory = policy.automaticConfigDirectory(home: home, environment: environment)
+        automaticConfigDirectory = (try? RouteDirectory.scopedPath(directory)) ?? directory
+        automaticConfigLabel = tool == .codex && environment[policy.rootVariable, default: ""].isEmpty
+            ? "自动 · ~/.codex" : "自动 · \(automaticConfigDirectory)"
         _draft = State(initialValue: context.forEditing(tool))
-    }
-
-    var automaticConfigLabel: String {
-        automaticConfigDirectory.map { "自动 · \($0)" } ?? "自动 · 用户级配置"
     }
 
     var contextToSave: DesktopToolContext { draft.forEditing(tool) }
@@ -88,7 +84,7 @@ struct DesktopToolContextEditor: View {
     private var instructions: String {
         switch tool {
         case .codex:
-            return "默认使用用户级配置。若 CLI 指定了 CODEX_HOME、项目目录或 --profile，请选择相同目录并填入同名 Profile。"
+            return "自动沿用蜂桥启动环境中的 CODEX_HOME，未设置时使用 ~/.codex。也可指定配置目录、项目目录或 Profile。"
         case .claude:
             return "自动继承蜂桥启动环境中的 CLAUDE_CONFIG_DIR，未设置时使用 ~/.claude。也可手动选择配置目录或项目目录。"
         }

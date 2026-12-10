@@ -23,7 +23,6 @@ final class DesktopBindingWorkflowTests: XCTestCase {
         XCTAssertEqual(store.selectedKeyID, 90)
         XCTAssertEqual(store.models, ["first-model", "second-model"])
         XCTAssertTrue(store.selectedModel.isEmpty)
-        XCTAssertFalse(store.bindingWillLaunch(.codex))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.route.config(.codex).path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.recordsURL.path))
 
@@ -222,10 +221,12 @@ final class DesktopBindingWorkflowTests: XCTestCase {
         fixture.reply(keys: [(42, true)], catalogs: [42: ["chosen-model"]])
         try await fixture.start(); try await fixture.connect()
         let store = fixture.store
-        store.performDesktopAction(.codex)
+        store.retryBinding(.codex)
         try await waitUntil { store.canConfirmBinding(.codex) }
         store.selectedModel = "chosen-model"
         store.confirmBinding(.codex)
+        XCTAssertFalse(store.primaryDesktopAction(for: .codex).isEnabled)
+        store.performDesktopAction(.codex)
         try await waitUntil { store.tools[.codex]?.source == .conflict && store.tools[.codex]?.busy == false }
         XCTAssertEqual(store.sheet, .conflict(.codex))
         XCTAssertTrue(store.history.isEmpty)
@@ -281,7 +282,7 @@ final class DesktopBindingWorkflowTests: XCTestCase {
         XCTAssertEqual(store.configuredDesktopCount, 0)
         store.performDesktopAction(.codex)
         XCTAssertEqual(store.sheet, .install(.tool(.codex)))
-        XCTAssertFalse(store.isDesktopLaunchActive)
+        XCTAssertTrue(store.openingTools.isEmpty)
         try await waitUntil { store.tools[.codex]?.busy == false }
         XCTAssertEqual(try Data(contentsOf: config), original)
         XCTAssertTrue(fixture.bindingRequests.isEmpty)
@@ -393,10 +394,13 @@ final class DesktopBindingWorkflowTests: XCTestCase {
         try await fixture.connect()
 
         store.selectSource(.official, for: .codex)
+        try await waitUntil { store.canConfirmRestore(.codex) }
+        store.confirmRestore(.codex)
         XCTAssertEqual(store.tools[.codex]?.busy, true)
         store.retryBinding(.codex)
-        XCTAssertNil(store.sheet)
+        XCTAssertEqual(store.sheet, .conflict(.codex))
         try await waitUntil { store.tools[.codex]?.source == .official && store.tools[.codex]?.busy == false }
+        XCTAssertNil(store.sheet)
         XCTAssertTrue(fixture.bindingRequests.isEmpty)
 
         _ = try await fixture.routes.apply(.codex, model: "original-model", key: "sk-SyntheticOriginal", accountID: 41)

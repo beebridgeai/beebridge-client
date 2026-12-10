@@ -42,6 +42,28 @@ final class ViewsToolContextTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fallback.path))
     }
 
+    @MainActor
+    func testCodexAutomaticConfigLabelUsesHomeAndShowsTheInheritedOverride() async throws {
+        let fixture = try ToolRouteFixture()
+        let fallback = fixture.home.appendingPathComponent(".codex", isDirectory: true)
+        let inherited = fixture.home.appendingPathComponent("Codex override", isDirectory: true)
+        try FileManager.default.createDirectory(at: inherited, withIntermediateDirectories: false)
+        let alias = inherited.path.replacingOccurrences(of: "/private/tmp/", with: "/tmp/", options: .anchored)
+        let locations: [([String: String], URL, String)] = [
+            ([:], fallback, "自动 · ~/.codex"),
+            (["CODEX_HOME": ""], fallback, "自动 · ~/.codex"),
+            (["CODEX_HOME": alias], inherited, "自动 · \(inherited.path)")
+        ]
+        for (environment, expected, label) in locations {
+            let editor = DesktopToolContextEditor(tool: .codex, context: .init(), home: fixture.home.path,
+                                                  environment: environment, save: { _ in nil }, close: {})
+            let route = try await fixture.service(environment: environment).inspect(.codex)
+            XCTAssertEqual(editor.automaticConfigLabel, label)
+            XCTAssertEqual(editor.contextToSave, DesktopToolContext())
+            XCTAssertEqual(route.path, expected.appendingPathComponent("config.toml").path)
+        }
+    }
+
     func testUnverifiedInstallationIsDistinctFromScanningAndConfirmedAbsence() {
         XCTAssertFalse(DesktopToolState().installationUnverified)
         XCTAssertFalse(DesktopToolState(installed: true).installationUnverified)
@@ -86,6 +108,7 @@ final class ViewsToolContextTests: XCTestCase {
             var presentations = 0
             let forward: (() -> Void)? = compact ? { presentations += 1 } : nil
             let row = DesktopToolRow(store: store, tool: .claude, compact: compact, showConnectionCenter: forward)
+            XCTAssertEqual(row.primaryTitle, "下载安装")
             let host = NSHostingView(rootView: row.frame(width: compact ? 288 : 540))
             XCTAssertGreaterThan(host.fittingSize.height, 0)
             XCTAssertLessThanOrEqual(host.fittingSize.width, compact ? 288 : 540)
@@ -93,7 +116,7 @@ final class ViewsToolContextTests: XCTestCase {
             row.performPrimaryAction()
             XCTAssertEqual(store.sheet, .install(.claudeApp))
             XCTAssertEqual(presentations, compact ? 1 : 0)
-            XCTAssertFalse(store.isDesktopLaunchActive)
+            XCTAssertTrue(store.openingTools.isEmpty)
             row.performPrimaryAction()
             XCTAssertEqual(store.sheet, .install(.claudeApp))
             XCTAssertEqual(presentations, compact ? 2 : 0)
@@ -105,11 +128,41 @@ final class ViewsToolContextTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testBothCodexRowsCanOpenTheSameConfigurationLocationSheet() async throws {
+        let account = try AccountFixture(), route = try ToolRouteFixture(), installer = try InstallerFixture()
+        defer { installer.remove() }
+        try installer.makeApp("Codex.app", identifier: "com.openai.codex")
+        var dependencies = installer.dependencies
+        dependencies.validateCode = { _, _, _, _, _ in }
+        let stats = DesktopUsageService(cacheDirectory: nil, now: { Date() }, transport: { _, _ in throw URLError(.notConnectedToInternet) })
+        let store = DesktopStore(accounts: account.service, routes: route.service(),
+                                 installer: DesktopInstaller(dependencies: dependencies),
+                                 stats: stats, recordsURL: route.home.appendingPathComponent("records.json"))
+        store.start()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.primaryDesktopAction(for: .codex) == .detecting && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.primaryDesktopAction(for: .codex), .openApp)
+        var presentations = 0
+        for compact in [false, true] {
+            let forward: (() -> Void)? = compact ? { presentations += 1 } : nil
+            let row = DesktopToolRow(store: store, tool: .codex, compact: compact, showConnectionCenter: forward)
+            XCTAssertEqual(row.primaryTitle, "打开 Codex")
+            XCTAssertLessThanOrEqual(NSHostingView(rootView: row).fittingSize.width, compact ? 288 : 498)
+            row.editCodexContext()
+            XCTAssertEqual(store.sheet, .codexContext)
+            XCTAssertEqual(presentations, compact ? 1 : 0)
+            store.dismissSheet()
+        }
+        XCTAssertTrue(store.contexts.isEmpty)
+        XCTAssertTrue(store.openingTools.isEmpty)
+    }
+
     func testDesktopPrimaryActionCopyAndEnabledState() {
         XCTAssertEqual(DesktopPrimaryAction.install.title, "下载安装")
-        XCTAssertEqual(DesktopPrimaryAction.useBeeBridge.title, "使用蜂桥打开")
-        XCTAssertEqual(DesktopPrimaryAction.useDefaultConfiguration.title, "默认配置打开")
-        XCTAssertTrue(DesktopPrimaryAction.reviewConfiguration.isEnabled)
+        XCTAssertTrue(DesktopPrimaryAction.openApp.isEnabled)
         XCTAssertTrue(DesktopPrimaryAction.verifyInstallation.isEnabled)
         XCTAssertFalse(DesktopPrimaryAction.detecting.isEnabled)
         XCTAssertFalse(DesktopPrimaryAction.busy.isEnabled)

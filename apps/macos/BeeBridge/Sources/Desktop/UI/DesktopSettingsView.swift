@@ -59,15 +59,14 @@ struct DesktopSettingsView: View {
                 }
             }
 
-            DesktopClaudeGatewaySettings(store: store)
+            DesktopClaudeGatewaySettings(store: store, showConnectionCenter: openConnectionCenter)
                 .disabled(store.credentialsPending)
 
             if store.hasManagedClaudeCLI && !store.credentialsPending {
                 Section("旧版配置") {
                     Button("恢复 Claude Code CLI 原配置…") {
                         store.openLegacyClaudeRestore()
-                        NSApp.activate()
-                        openWindow(id: "main")
+                        openConnectionCenter()
                     }
                     .buttonStyle(DesktopActionStyle())
                     .accessibilityIdentifier("settings.claude-cli.restore")
@@ -86,5 +85,11 @@ struct DesktopSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             foregroundRefresh += 1
         }
+    }
+
+    private func openConnectionCenter() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        openWindow(id: "main")
     }
 }

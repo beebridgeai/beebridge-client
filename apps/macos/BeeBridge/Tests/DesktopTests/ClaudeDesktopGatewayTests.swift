@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import BeeBridgeDesktop
+#if SWIFT_PACKAGE
+import CredentialVault
+#endif
 
 @MainActor
 final class ClaudeDesktopGatewayTests: XCTestCase {
@@ -93,7 +96,37 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         try fixture.assertOriginalFiles(metadataUnchanged: false)
     }
 
-    func testDesktopOnlyRestoreOpensTheVerifiedAppWithoutAnAccount() async throws {
+    func testOrdinaryClaudeOpenFromWindowAndMenuPreservesTheSelectedProfile() async throws {
+        let fixture = try GatewayFixture(cliInstalled: true)
+        let store = fixture.store
+        _ = try await fixture.library.apply(key: "sk-SyntheticClaudeOpen")
+        let metadata = try Data(contentsOf: fixture.metadata)
+        let profile = try fixture.savedProfileData()
+        let state = try Data(contentsOf: fixture.gatewayState)
+        try await fixture.start()
+        XCTAssertTrue(store.claudeDesktopStatus?.usingBeeBridge == true)
+
+        var presentations = 0
+        let center = DesktopToolRow(store: store, tool: .claude)
+        let menu = DesktopToolRow(store: store, tool: .claude, compact: true, showConnectionCenter: { presentations += 1 })
+        for (index, row) in [center, menu].enumerated() {
+            row.performPrimaryAction()
+            XCTAssertNil(store.sheet)
+            try await eventually { fixture.transfers.opened.count >= index + 1 && store.openingTools.isEmpty }
+            XCTAssertTrue(store.claudeDesktopStatus?.usingBeeBridge == true)
+            XCTAssertEqual(try Data(contentsOf: fixture.metadata), metadata)
+            XCTAssertEqual(try fixture.savedProfileData(), profile)
+            XCTAssertEqual(try Data(contentsOf: fixture.gatewayState), state)
+        }
+        let app = try XCTUnwrap(InstallerCodexNPM.realURL(fixture.appURL))
+        XCTAssertEqual(fixture.transfers.opened, [app, app])
+        XCTAssertEqual(presentations, 0)
+        XCTAssertTrue(fixture.account.requests.isEmpty)
+        XCTAssertTrue(store.history.isEmpty)
+        try fixture.assertOriginalFiles(metadataUnchanged: false)
+    }
+
+    func testDesktopOpenRemainsAvailableWhileViewingRestoreWithoutAnAccount() async throws {
         let fixture = try GatewayFixture()
         let store = fixture.store
         try await fixture.start()
@@ -103,11 +136,11 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         XCTAssertEqual(store.sheet, .claudeDesktopRestore)
         XCTAssertNotEqual(store.sheet?.id, DesktopSheet.conflict(.claude).id)
         XCTAssertNil(store.restorePreview)
-        XCTAssertFalse(store.canRestoreClaudeDesktopGateway)
-        store.restoreClaudeDesktopGateway()
+        XCTAssertFalse(store.canConfirmClaudeDesktopRestore)
+        store.confirmClaudeDesktopRestore()
         XCTAssertNil(store.claudeDesktopImportProfile())
         store.copyClaudeDesktopGatewayKey()
-        store.openTool(.claude)
+        store.performDesktopAction(.claude)
         try await eventually { !store.openingTools.contains(.claude) }
         let expected = try XCTUnwrap(InstallerCodexNPM.realURL(fixture.appURL))
         XCTAssertEqual(fixture.transfers.opened, [expected])
@@ -294,7 +327,7 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         try fixture.assertOriginalFiles(recordsUnchanged: false)
     }
 
-    func testSettingsCanRestoreOriginalProfileOfflineWithoutOpeningASetupSheet() async throws {
+    func testSettingsCanRestoreOriginalProfileOfflineAfterConfirmation() async throws {
         let fixture = try GatewayFixture(running: true)
         let store = fixture.store
         try await fixture.openWithConnectedAccount()
@@ -310,10 +343,24 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         store.recheckClaudeDesktopGateway()
         try await eventually { !store.checkingClaudeDesktopGateway }
         XCTAssertTrue(store.canRestoreClaudeDesktopGateway)
-        XCTAssertEqual(try fixture.activeProfileName(), "BeeBridge")
-        store.restoreClaudeDesktopGateway()
+        let savedMetadata = try Data(contentsOf: fixture.metadata)
+        store.openClaudeDesktopRestore()
+        try await eventually { store.canConfirmClaudeDesktopRestore }
+        XCTAssertEqual(store.claudeDesktopRestorePreview?.originalProfileName, "Prior Profile")
+        XCTAssertEqual(try Data(contentsOf: fixture.metadata), savedMetadata)
+        store.dismissSheet()
+        store.confirmClaudeDesktopRestore()
+        XCTAssertNil(store.claudeDesktopOperation)
+        XCTAssertEqual(try Data(contentsOf: fixture.metadata), savedMetadata)
+
+        store.openClaudeDesktopRestore()
+        try await eventually { store.canConfirmClaudeDesktopRestore }
+        store.confirmClaudeDesktopRestore()
+        XCTAssertFalse(store.primaryDesktopAction(for: .claude).isEnabled)
+        store.performDesktopAction(.claude)
         try await eventually { store.claudeDesktopOperation == nil }
         XCTAssertEqual(store.claudeDesktopResult, .restore)
+        XCTAssertTrue(store.claudeDesktopNeedsRestart)
         XCTAssertNil(store.claudeDesktopOperationError)
         XCTAssertEqual(store.claudeDesktopStatus?.activeProfileName, "Prior Profile")
         XCTAssertEqual(store.claudeDesktopStatus?.usingBeeBridge, false)
@@ -395,9 +442,9 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         store.applyClaudeDesktopGateway()
         try await eventually { store.claudeDesktopResult == .apply && store.claudeDesktopOperation == nil }
         store.openClaudeDesktopRestore()
-        try await eventually { store.canRestoreClaudeDesktopGateway }
+        try await eventually { store.canConfirmClaudeDesktopRestore }
         let changedBeforeRestore = try fixture.renameActiveProfile("Changed BeeBridge Profile")
-        store.restoreClaudeDesktopGateway()
+        store.confirmClaudeDesktopRestore()
         try await eventually { store.claudeDesktopOperation == nil }
         XCTAssertNotNil(store.claudeDesktopOperationError)
         XCTAssertNil(store.claudeDesktopResult)
@@ -462,7 +509,7 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
         store.dismissSheet()
         try await eventually { window.attachedSheet == nil }
         store.openClaudeDesktopRestore()
-        try await eventually { store.canRestoreClaudeDesktopGateway && window.attachedSheet != nil }
+        try await eventually { store.canConfirmClaudeDesktopRestore && window.attachedSheet != nil }
         try await clickPrimaryButton(in: XCTUnwrap(window.attachedSheet))
         try await eventually { store.claudeDesktopResult == .restore && store.claudeDesktopOperation == nil }
         XCTAssertEqual(try fixture.activeProfileName(), "Prior Profile")
@@ -488,8 +535,8 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
     func testDesktopGatewayControlsFitTheMainAndMenuRows() async throws {
         let fixture = try GatewayFixture(running: true)
         try await fixture.start()
-        for label in ["Gateway · Prior Profile", "Gateway · 本机已选蜂桥"] {
-            if label == "Gateway · 本机已选蜂桥" {
+        for label in ["当前配置 · Prior Profile", "当前配置 · 蜂桥"] {
+            if label == "当前配置 · 蜂桥" {
                 _ = try await fixture.library.apply(key: "sk-" + "SyntheticLayoutFixture")
                 fixture.store.recheckClaudeDesktopGateway()
                 try await eventually { fixture.store.claudeDesktopStatus?.usingBeeBridge == true }
@@ -497,6 +544,7 @@ final class ClaudeDesktopGatewayTests: XCTestCase {
             for compact in [false, true] {
                 let row = DesktopToolRow(store: fixture.store, tool: .claude, compact: compact)
                 XCTAssertEqual(row.gatewayStatus, label)
+                XCTAssertEqual(row.primaryTitle, "打开 Claude")
                 let contentWidth: CGFloat = compact ? 288 : 498
                 XCTAssertLessThanOrEqual(NSHostingView(rootView: row).fittingSize.width, contentWidth)
             }
@@ -526,6 +574,10 @@ private final class GatewayFixture {
     private let priorProfiles: URL
     private var originalProfileURL: URL { priorProfiles.appendingPathComponent("a8b00fbf-9842-4612-9ea6-218a5bb751ba.json") }
     var metadata: URL { priorProfiles.appendingPathComponent("_meta.json") }
+    var gatewayState: URL {
+        let scope = routeDigest(Data(priorProfiles.path.utf8))
+        return route.home.appendingPathComponent("gateway-state/\(scope)/state-v1.json")
+    }
 
     init(cliInstalled: Bool = false, running: Bool = false, automaticConfiguration: Bool = true, firstSetup: Bool = false,
          checkpoint: @escaping @Sendable (ClaudeDesktopGatewayCheckpoint) throws -> Void = { _ in }) throws {
@@ -540,7 +592,7 @@ private final class GatewayFixture {
         let libraryPath = automaticConfiguration ? priorProfiles : route.home.appendingPathComponent("unsupported-profiles")
         library = ClaudeDesktopGatewayLibrary(
             libraryDirectory: libraryPath,
-            stateDirectory: route.home.appendingPathComponent("gateway-state"), isRunning: { running }, checkpoint: checkpoint)
+            stateDirectory: route.home.appendingPathComponent("gateway-state"), runningProcessIDs: { running ? [100] : [] }, checkpoint: checkpoint)
         let transfers = Transfers()
         self.transfers = transfers
         var dependencies = installer.dependencies
@@ -636,9 +688,12 @@ private final class GatewayFixture {
     }
 
     func savedProfile() throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: savedProfileData()) as? [String: Any])
+    }
+
+    func savedProfileData() throws -> Data {
         let id = try XCTUnwrap(metadataObject()["appliedId"] as? String)
-        let data = try Data(contentsOf: priorProfiles.appendingPathComponent(id + ".json"))
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try Data(contentsOf: priorProfiles.appendingPathComponent(id + ".json"))
     }
 
     private func metadataObject() throws -> [String: Any] {

@@ -3,9 +3,8 @@ import SwiftUI
 @MainActor
 struct DesktopWindowView: View {
     @ObservedObject var store: DesktopStore
-    @State private var contextTool: ClientTool?
 
-    private var isPresentingSheet: Bool { store.sheet != nil || contextTool != nil }
+    private var isPresentingSheet: Bool { store.sheet != nil }
 
     private var canRefreshAccount: Bool {
         store.account != nil && !store.needsReconnect && !store.busyAccount
@@ -107,21 +106,15 @@ struct DesktopWindowView: View {
             }
         }
         .toolbarBackground(.hidden, for: .windowToolbar)
-        .onChange(of: store.sheet) { _, sheet in
-            if sheet != nil { contextTool = nil }
-        }
-        .onDisappear { store.cancelDesktopLaunch() }
         .sheet(isPresented: Binding(get: { isPresentingSheet }, set: { isPresented in
-            if !isPresented {
-                contextTool = nil
-                guard store.sheet != nil else { return }
+            if !isPresented && store.sheet != nil {
                 if store.sheet == .account && store.busyAccount && (store.account == nil || store.needsReconnect) {
                     store.cancelLogin()
                 }
                 store.dismissSheet()
             }
         })) {
-            DesktopSheetContent(store: store, contextTool: $contextTool)
+            DesktopSheetContent(store: store)
                 .preferredColorScheme(.light)
         }
     }
@@ -236,7 +229,7 @@ struct DesktopWindowView: View {
             ScrollView {
                 Group {
                     switch store.page {
-                    case .home: DesktopHomeView(store: store, editContext: { contextTool = $0 })
+                    case .home: DesktopHomeView(store: store)
                     case .usage:
                         DesktopUsageView(store: store)
                             .background {
@@ -281,7 +274,6 @@ struct DesktopConnectCard: View {
 @MainActor
 private struct DesktopHomeView: View {
     @ObservedObject var store: DesktopStore
-    let editContext: (ClientTool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -300,7 +292,7 @@ private struct DesktopHomeView: View {
                 VStack(spacing: 0) {
                     ForEach(ClientTool.allCases) { tool in
                         if tool != ClientTool.allCases.first { Divider() }
-                        DesktopToolRow(store: store, tool: tool, editContext: tool == .codex ? { editContext(tool) } : nil)
+                        DesktopToolRow(store: store, tool: tool)
                     }
                 }
                 .padding(.horizontal, 15)

@@ -26,8 +26,7 @@ enum DesktopInstallTarget: Hashable, Sendable {
 enum ToolSource: String, Codable, Sendable { case official, bee, other, unknown, conflict }
 
 enum DesktopPrimaryAction: Equatable {
-    case detecting, install, installProgress, verifyInstallation, reviewConfiguration
-    case busy, useBeeBridge, useDefaultConfiguration, launchProgress
+    case detecting, install, installProgress, verifyInstallation, busy, openApp
 
     var isEnabled: Bool { self != .detecting && self != .busy }
 
@@ -37,33 +36,26 @@ enum DesktopPrimaryAction: Equatable {
         case .install: "下载安装"
         case .installProgress: "安装进度…"
         case .verifyInstallation: "核验安装…"
-        case .reviewConfiguration: "核对配置…"
-        case .busy: "正在核对…"
-        case .useBeeBridge: "使用蜂桥打开"
-        case .useDefaultConfiguration: "默认配置打开"
-        case .launchProgress: "打开进度…"
+        case .busy: "正在处理…"
+        case .openApp: "打开"
         }
     }
 
     var symbol: String {
         switch self {
         case .install: "arrow.down.to.line"
-        case .verifyInstallation, .reviewConfiguration: "exclamationmark.circle"
-        case .detecting, .installProgress, .busy, .launchProgress: "clock"
-        case .useBeeBridge, .useDefaultConfiguration: "arrow.up.right"
+        case .verifyInstallation: "exclamationmark.circle"
+        case .detecting, .installProgress, .busy: "clock"
+        case .openApp: "arrow.up.right"
         }
     }
-}
-
-enum DesktopLaunchStatus: Equatable {
-    case preparing, updatingConfiguration, waitingForClaude, opening, failed(String)
 }
 
 enum DesktopPage: String, CaseIterable { case home, usage, history }
 enum DesktopSheet: Identifiable, Equatable {
     case account, bind(ClientTool), conflict(ClientTool), install(DesktopInstallTarget)
     case claudeDesktopGateway, claudeDesktopRestore, credentialMigration
-    case desktopLaunch(ClientTool)
+    case codexContext
 
     var id: String {
         switch self {
@@ -72,7 +64,7 @@ enum DesktopSheet: Identifiable, Equatable {
         case .bind(let tool): return "bind/" + tool.id
         case .conflict(let tool): return "conflict/" + tool.id
         case .install(let target): return "install/" + target.id
-        case .desktopLaunch(let tool): return "desktop-launch/" + tool.id
+        case .codexContext: return "codex/context"
         case .claudeDesktopGateway: return "claude-desktop/gateway"
         case .claudeDesktopRestore: return "claude-desktop/restore"
         }
