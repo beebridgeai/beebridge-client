@@ -19,7 +19,9 @@ public sealed class RouteConflictException : IOException
 [SupportedOSPlatform("windows")]
 public sealed class RouteTransaction
 {
-    private const int Schema = 1;
+    // Schema 1 publications could acquire an extra SE_DACL_AUTO_INHERITED bit on Windows.
+    private const int LegacySchema = 1;
+    private const int Schema = 2;
     private const int MaximumEdits = 32;
     private const int MaximumRecoveryEdits = 2 * MaximumEdits;
     private const int MaximumFile = 8 * 1024 * 1024;
@@ -53,7 +55,7 @@ public sealed class RouteTransaction
         var next = new List<Change>(state.Journal.Active);
         var observed = Observe(files, state.Journal.Active).ToDictionary(pair => pair.Change.Path, pair => pair.File, Paths);
         foreach (var change in state.Journal.Active)
-            EnsureMatches(observed[change.Path], change, change.After);
+            EnsureMatches(observed[change.Path], change, state.Journal.Schema == LegacySchema);
         var plan = new List<Change>(requested.Count);
         foreach (var edit in requested)
         {
@@ -125,10 +127,12 @@ public sealed class RouteTransaction
             active.TryGetValue(path, out var original);
             Change? incomplete = pending?.GetValueOrDefault(path);
             var recorded = incomplete ?? original!;
-            if (current.Parent != recorded.Parent || (!SameVersion(current.Version, recorded.After) &&
-                (incomplete is null || !SameVersion(current.Version, incomplete.Before))))
+            bool legacy = journal.Schema == LegacySchema;
+            if (current.Parent != recorded.Parent || (!SameVersion(current.Version, recorded.After, legacy) &&
+                (incomplete is null || !SameVersion(current.Version, incomplete.Before, legacy))))
                 throw new RouteConflictException("配置与恢复记录冲突，恢复记录仍保留。");
-            var baseline = original is null ? recorded.Before : original.Before;
+            // A pending restore already records its destination, including the baseline of a partial first apply.
+            var baseline = journal.Pending?.Restoring == true ? recorded.After : original?.Before ?? recorded.Before;
             edits.Add(new(path, recorded.Parent, current.Version, baseline));
         }
         return ([.. edits], observed);
@@ -160,7 +164,7 @@ public sealed class RouteTransaction
         // Recheck the complete set before making the new journal state authoritative.
         foreach (var (path, snapshot) in observed)
             files.Compare(path, published.GetValueOrDefault(path, snapshot), MaximumFile);
-        Save(files, name, prepared, new(Schema, state.Journal.Scope, next, null));
+        Save(files, name, prepared, state.Journal with { Active = next, Pending = null });
     }
 
     private JournalState Load(WindowsRouteFiles files, string name, string? scope = null)
@@ -180,8 +184,10 @@ public sealed class RouteTransaction
         {
             foreach (var (change, current) in Observe(files, pending.Edits))
             {
-                before &= current.Parent == change.Parent && SameVersion(current.Version, change.Before);
-                after &= current.Parent == change.Parent && SameVersion(current.Version, change.After);
+                bool legacy = journal.Schema == LegacySchema;
+                before &= current.Parent == change.Parent && SameVersion(current.Version, change.Before, legacy);
+                // Finalizing a restore requires the exact destination, even for an earlier journal.
+                after &= current.Parent == change.Parent && SameVersion(current.Version, change.After, legacy && !pending.Restoring);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -193,7 +199,7 @@ public sealed class RouteTransaction
         if (!after && (!before || pending.Restoring)) return new(journal, snapshot);
         CleanStages(files, pending);
         // An empty write set is a metadata-only recovery/restore and may be finalized directly.
-        return Save(files, name, new(journal, snapshot), new(Schema, journal.Scope, after ? pending.Next : journal.Active, null));
+        return Save(files, name, new(journal, snapshot), journal with { Active = after ? pending.Next : journal.Active, Pending = null });
     }
 
     private void RejectOverlappingScopes(WindowsRouteFiles files, string name, IReadOnlyList<RouteFileEdit> edits)
@@ -255,7 +261,7 @@ public sealed class RouteTransaction
         try
         {
             var journal = JsonSerializer.Deserialize<Journal>(serialized);
-            if (journal is null || journal.Schema != Schema || !Paths.Equals(name, JournalName(journal.Scope)) ||
+            if (journal is null || journal.Schema is not (Schema or LegacySchema) || !Paths.Equals(name, JournalName(journal.Scope)) ||
                 !ValidChanges(journal.Active, MaximumEdits) || (journal.Pending is not null &&
                     (journal.Pending.Id == Guid.Empty || !ValidChanges(journal.Pending.Edits, MaximumRecoveryEdits) ||
                         !ValidChanges(journal.Pending.Next, MaximumEdits))))
@@ -322,13 +328,14 @@ public sealed class RouteTransaction
 
     private static string StageName(Guid id, int index) => FormattableString.Invariant($".beebridge-{id:N}-{index}.stage");
 
-    private static void EnsureMatches(Snapshot current, Change change, FileVersion expected)
+    private static void EnsureMatches(Snapshot current, Change change, bool legacy)
     {
-        if (current.Parent != change.Parent || !SameVersion(current.Version, expected)) throw new RouteConflictException();
+        if (current.Parent != change.Parent || !SameVersion(current.Version, change.After, legacy)) throw new RouteConflictException();
     }
 
     internal static bool Equal(byte[]? left, byte[]? right) => left is null ? right is null : right is not null && left.AsSpan().SequenceEqual(right);
-    internal static bool SameVersion(FileVersion left, FileVersion right) => Equal(left.Bytes, right.Bytes) && WindowsRouteFiles.SameSecurity(left.Security, right.Security);
+    internal static bool SameVersion(FileVersion current, FileVersion expected, bool allowExtraAutoInherited = false) =>
+        Equal(current.Bytes, expected.Bytes) && WindowsRouteFiles.SameSecurity(current.Security, expected.Security, allowExtraAutoInherited);
 
     internal sealed record FileVersion(byte[]? Bytes, byte[]? Security);
     internal readonly record struct FileId(uint Volume, ulong Index);
