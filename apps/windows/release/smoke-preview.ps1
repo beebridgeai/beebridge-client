@@ -41,6 +41,8 @@ if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -ne $metadata.appSha
 $uninstaller = @(Get-ChildItem -LiteralPath $installed -Filter 'unins*.exe' -File)
 if ($uninstaller.Count -ne 1) { throw 'Expected one uninstaller.' }
 
+& (Join-Path $PSScriptRoot '../tests/acceptance/probe-desktop.ps1') -AllowNoDesktop
+
 # Simulate an App already running without opening the desktop UI.
 $created = $false
 $activeApp = [Threading.Mutex]::new($false, 'Local\BeeBridge.App.preview', [ref] $created)

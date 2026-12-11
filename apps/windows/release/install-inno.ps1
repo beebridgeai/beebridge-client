@@ -14,7 +14,7 @@ try {
     if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $sha256) {
         throw 'The Inno Setup download did not match the pinned SHA-256.'
     }
-    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/PORTABLE=1', ('/DIR="{0}"' -f $Destination))
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', '/PORTABLE=1', ('/DIR="{0}"' -f $Destination))
     $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru
     $compiler = Join-Path $Destination 'ISCC.exe'
     if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $compiler -PathType Leaf)) {

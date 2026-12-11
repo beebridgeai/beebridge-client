@@ -11,27 +11,31 @@ internal sealed partial class WindowsDesktop
         var scopes = desktop.routes.ActiveScopes();
         if (silent && scopes.Count != 0) return false;
         var codexScopes = desktop.codex.ActiveScopes().ToHashSet(StringComparer.Ordinal);
-        var changes = scopes.Select(scope => (Scope: scope, Edits: desktop.routes.PreviewRestore(scope))).ToArray();
+        var changes = new List<(string Description, Action Restore)>();
+        foreach (string scope in scopes)
+        {
+            if (codexScopes.Contains(scope))
+            {
+                var plan = desktop.codex.PreviewRestore(scope);
+                changes.Add((Describe(plan), () => desktop.codex.ConfirmRestore(plan)));
+            }
+            else if (scope == ClaudeGatewayService.TransactionScope)
+            {
+                var plan = desktop.claude.PreviewRestore();
+                changes.Add((plan.Summary, () => desktop.claude.Restore(plan)));
+            }
+            else return false;
+        }
         var state = desktop.claude.Inspect();
         bool manual = state.OperationId.HasValue && !state.IsAutomatic;
-        if (changes.Length > 0 || (manual && !silent))
+        if (changes.Count > 0 || (manual && !silent))
         {
-            string paths = string.Join("\n", changes.SelectMany(change => change.Edits).Select(edit => edit.Path).Distinct(StringComparer.OrdinalIgnoreCase));
-            var message = changes.Length == 0 ? "" : $"卸载前需要恢复以下工具配置：\n{paths}\n\n";
+            string paths = string.Join("\n\n", changes.Select(change => change.Description));
+            var message = changes.Count == 0 ? "" : $"卸载前需要恢复以下工具配置：\n{paths}\n\n";
             if (manual) message += "Claude 中手动导入的配置仍由 Claude 管理。如需切回原配置，请先在 Claude 中切换并重启。\n\n";
             if (!confirm(message + "继续卸载蜂桥？")) return false;
         }
-        foreach (var change in changes)
-        {
-            if (change.Scope == ClaudeGatewayService.TransactionScope)
-            {
-                var plan = desktop.claude.PreviewRestore();
-                desktop.claude.Restore(plan);
-            }
-            else if (codexScopes.Contains(change.Scope))
-                desktop.codex.ConfirmRestore(desktop.codex.PreviewRestore(change.Scope));
-            else return false;
-        }
+        foreach (var change in changes) change.Restore();
         if (desktop.routes.ActiveScopes().Count != 0) return false;
         var configured = PlatformContext(desktop.preferences.Read());
         if (desktop.codex.ReferencesInstalledHelper(configured) || desktop.codex.ReferencesInstalledHelper(new BeeBridge.Platform.CodexContext())) return false;

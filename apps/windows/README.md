@@ -21,4 +21,4 @@ dotnet test tests/BeeBridge.Core.Tests/BeeBridge.Core.Tests.csproj --no-restore
 dotnet test tests/BeeBridge.Tests/BeeBridge.Tests.csproj --no-restore
 ```
 
-安装包按当前用户安装，GitHub 公开预览允许未签名，正式版要求可信签名。两个架构各自验证首次安装、升级、工具使用凭据和离线恢复。编译通过只代表源码通过构建。当前发布和指定设备验证状态请以对应的发行说明为准。[构建与发行](release/README.md)
+安装包按当前用户安装，GitHub 公开预览允许未签名，正式版要求可信签名。两个架构各自验证首次安装、升级、工具使用凭据和离线恢复。编译通过只代表源码通过构建。当前发布和指定设备验证状态请以对应的发行说明为准。[构建与发行](release/README.md) · [双架构桌面验收](tests/acceptance/README.md)

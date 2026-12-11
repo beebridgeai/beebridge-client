@@ -43,6 +43,7 @@ jobs:
           global-json-file: apps/windows/global.json
           architecture: ${{ matrix.arch }}
       - name: Check native tooling and restore dependencies
+        id: dependencies
         run: |
           if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ine $env:BEEBRIDGE_ARCH -or
               [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ine $env:BEEBRIDGE_ARCH) {
@@ -63,6 +64,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Build the preview installer
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: |
           $compiler = ./release/install-inno.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'BeeBridge Inno Setup 7.1.1')
           ./release/build.ps1 -Architecture $env:BEEBRIDGE_ARCH -Channel preview -InnoCompiler $compiler
