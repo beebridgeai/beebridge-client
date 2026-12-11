@@ -50,6 +50,64 @@ public sealed class StorageTests
         Assert.Empty(Directory.GetFiles(fixture.JournalRoot, "*.journal"));
     });
 
+    [WindowsTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PreservesDaclWithExplicitAccessAndInheritedOrProtectedRules(bool protect) => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        using var fixture = new Fixture();
+        var file = new FileInfo(fixture.Main);
+        var acl = file.GetAccessControl();
+        acl.SetAccessRuleProtection(protect, preserveInheritance: true);
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            FileSystemRights.Read, AccessControlType.Allow));
+        file.SetAccessControl(acl);
+        var original = file.GetAccessControl(AccessControlSections.Access);
+        Assert.Equal(protect, original.AreAccessRulesProtected);
+        if (!protect)
+        {
+            var descriptor = new RawSecurityDescriptor(original.GetSecurityDescriptorBinaryForm(), 0);
+            Assert.True(descriptor.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited));
+            Assert.Contains(descriptor.DiscretionaryAcl!.Cast<GenericAce>(), ace => ace.AceFlags.HasFlag(AceFlags.Inherited));
+        }
+        string sddl = original.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        fixture.Transaction.Apply(Scope, fixture.Edits());
+        Assert.Equal(sddl, Dacl(fixture.Main));
+        fixture.Transaction.Restore(Scope, fixture.Transaction.PreviewRestore(Scope));
+        Assert.Equal(sddl, Dacl(fixture.Main));
+    });
+
+    [WindowsFact]
+    public void LegacyJournalRestoresTheOriginalDaclAfterTheOldWriterAddedAutoInheritance() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        using var fixture = new Fixture();
+        string originalDacl = Dacl(fixture.Main);
+        fixture.Transaction.Apply(Scope, fixture.Edits());
+        var file = new FileInfo(fixture.Main);
+        var security = file.GetAccessControl();
+        var explicitRule = new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            FileSystemRights.Read, AccessControlType.Allow);
+        security.AddAccessRule(explicitRule);
+        file.SetAccessControl(security);
+        security = file.GetAccessControl();
+        security.RemoveAccessRuleSpecific(explicitRule);
+        file.SetAccessControl(security);
+        Assert.NotEqual(originalDacl, Dacl(fixture.Main));
+        Assert.Throws<RouteConflictException>(() => fixture.Transaction.PreviewRestore(Scope));
+
+        // The schema 1 fixture has the same authenticated snapshots and the extra AI on disk.
+        string path = Assert.Single(Directory.GetFiles(fixture.JournalRoot, "*.journal"));
+        string context = path.ToUpperInvariant();
+        byte[] plaintext = RouteDpapi.Unprotect(File.ReadAllBytes(path), context);
+        var journal = System.Text.Json.Nodes.JsonNode.Parse(plaintext)!.AsObject();
+        journal["Schema"] = 1;
+        File.WriteAllBytes(path, RouteDpapi.Protect(Encoding.UTF8.GetBytes(journal.ToJsonString()), context));
+        fixture.Transaction.Restore(Scope, fixture.Transaction.PreviewRestore(Scope));
+        Assert.Equal(originalDacl, Dacl(fixture.Main));
+        Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
+        Assert.Empty(fixture.Transaction.ActiveScopes());
+    });
+
     [WindowsFact]
     public void RecreatesDeletedFilesWithTheirOriginalDacl() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
@@ -120,6 +178,9 @@ public sealed class StorageTests
         var retry = fixture.Transaction.PreviewRestore(Scope);
         Assert.Equal(2, retry.Count);
         Assert.Equal(preview.Select(edit => edit.Path), retry.Select(edit => edit.Path));
+        var retriedMain = Assert.Single(retry, edit => edit.Path == fixture.Main);
+        Assert.Equal(Applied, retriedMain.Expected);
+        Assert.Equal(Original, retriedMain.Desired);
         fixture.Transaction.Restore(Scope, retry);
         Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
         Assert.False(File.Exists(fixture.Second));

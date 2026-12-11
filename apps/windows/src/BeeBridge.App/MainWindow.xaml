@@ -30,9 +30,16 @@
         <NavigationView.FooterMenuItems>
             <NavigationViewItem x:Name="SettingsNav" Content="设置" Icon="Setting" />
         </NavigationView.FooterMenuItems>
-        <Grid x:Name="Root" RowDefinitions="Auto,Auto,*">
-            <InfoBar x:Name="Feedback" Grid.Row="0" Margin="24,12,24,0" IsClosable="True" />
-            <Grid x:Name="WorkStatus" Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
+        <Grid x:Name="Root" RowDefinitions="Auto,Auto,Auto,*">
+            <InfoBar x:Name="TrayUnavailableNotice" Grid.Row="0" Margin="24,12,24,0" Severity="Warning"
+                     IsClosable="False" Title="通知区域暂不可用" AutomationProperties.AutomationId="TrayUnavailableNotice"
+                     Message="蜂桥已保留窗口。稍后可再次关闭窗口以收起到托盘。">
+                <InfoBar.ActionButton>
+                    <Button Content="退出蜂桥" AutomationProperties.AutomationId="TrayUnavailableExit" Click="ExitClicked" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+            <InfoBar x:Name="Feedback" Grid.Row="1" Margin="24,12,24,0" IsClosable="True" />
+            <Grid x:Name="WorkStatus" Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
                   Margin="24,12,24,0" Visibility="Collapsed">
                 <ProgressRing x:Name="WorkSpinner" Width="18" Height="18" VerticalAlignment="Center"
                               AutomationProperties.AccessibilityView="Raw" />
@@ -40,7 +47,7 @@
                            AutomationProperties.LiveSetting="Polite" />
                 <Button x:Name="CancelWork" Grid.Column="2" Content="取消" Click="CancelWorkClicked" />
             </Grid>
-            <ScrollViewer x:Name="PageScroll" Grid.Row="2" HorizontalScrollBarVisibility="Disabled"
+            <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalScrollBarVisibility="Disabled"
                           HorizontalScrollMode="Disabled">
                 <Grid Padding="24,22,24,30" MaxWidth="1000">
                     <StackPanel x:Name="HomePage" Spacing="16">

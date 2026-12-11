@@ -26,6 +26,14 @@ public partial class App : Application
         desktop = services;
         var mainWindow = new MainWindow(services, ExitFromWindow);
         window = mainWindow;
+        // Install the close guard before anything can activate the first HWND.
+        mainWindow.AppWindow.Closing += (_, closing) =>
+        {
+            if (exiting) return;
+            closing.Cancel = true;
+            if (tray?.EnsureRegistered(verifyExisting: true) == true) mainWindow.HideToTray();
+            else ShowTrayFallback();
+        };
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "BeeBridge.ico");
         var hasIcon = File.Exists(iconPath);
         if (hasIcon)
@@ -34,28 +42,35 @@ public partial class App : Application
             catch (Exception error) when (error is ArgumentException or COMException or IOException) { }
         }
         var dispatcher = mainWindow.DispatcherQueue;
-        var trayIcon = new TrayIcon(mainWindow.Handle, mainWindow.ToolActionLabel,
+        tray = new TrayIcon(mainWindow.Handle, dispatcher, mainWindow.ToolActionLabel,
             command => dispatcher.TryEnqueue(() =>
             {
                 if (!exiting) mainWindow.HandleTrayCommand(command);
             }),
-            () => dispatcher.TryEnqueue(() => ShowWindow()), hasIcon ? iconPath : null);
-        tray = trayIcon;
-        mainWindow.AppWindow.Closing += (_, closing) =>
-        {
-            if (exiting) return;
-            closing.Cancel = true;
-            if (trayIcon.IsAvailable) mainWindow.HideToTray();
-            else ExitFromWindow();
-        };
+            available =>
+            {
+                if (exiting) return;
+                if (available) mainWindow.SetTrayUnavailable(false);
+                else ShowTrayFallback();
+            }, hasIcon ? iconPath : null);
         lifetime?.Listen(dispatcher, ShowWindow);
-        if (!background || !trayIcon.IsAvailable) ShowWindow();
-        else mainWindow.Initialize();
+        if (background && tray.EnsureRegistered()) mainWindow.Initialize();
+        else ShowWindow();
     }
 
     private void ShowWindow()
     {
-        if (!exiting) window?.ShowWindow();
+        if (exiting || window is null) return;
+        window.ShowWindow();
+        // Some Shell sessions only accept the icon once the window has been activated.
+        window.SetTrayUnavailable(tray?.EnsureRegistered() != true);
+    }
+
+    private void ShowTrayFallback()
+    {
+        if (exiting || window is null) return;
+        window.ShowWindow();
+        window.SetTrayUnavailable(true);
     }
 
     private async void ExitFromWindow()

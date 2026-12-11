@@ -14,4 +14,4 @@
 
 3. 按 probe 提示，从托盘打开原窗口，再从托盘选择「退出蜂桥」。保留 `PASS first launch`、`PASS close`、`PASS single instance`、`PASS tray` 四行。确认进程结束后，在测试用户下运行已安装的 `unins*.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，检查退出码为 `0` 且 App 和助手文件均已移除。
 
-CI 在安装和哈希核验后、模拟运行互斥体之前调用 `./tests/acceptance/probe-desktop.ps1 -AllowNoDesktop`。有 Explorer 托盘的会话验证窗口显示、关闭后隐藏、同一实例唤回。自动模式在窗口和实例检查后清理测试进程。`-ExerciseTray` 验证托盘命令和进程正常退出。无交互桌面时输出 `SKIP desktop`。
+CI 在安装和哈希核验后、模拟运行互斥体之前调用 `./tests/acceptance/probe-desktop.ps1 -AllowNoDesktop`。系统登记了通知图标时验证关闭隐藏、同一实例唤回。若 Explorer 有任务栏但未登记该图标，自动模式要求关闭后原窗口与进程仍可用，记录 `PASS window fallback`。自动模式在窗口和实例检查后清理测试进程。`-ExerciseTray` 验证托盘命令和进程正常退出。无交互桌面时输出 `SKIP desktop`。

@@ -120,6 +120,7 @@ public sealed class RouteTransaction
                 .Concat(journal.Pending?.Edits.Select(change => change.Path) ?? []).Distinct(Paths).Reverse();
         var edits = new List<Change>();
         var observed = new Dictionary<string, Snapshot>(Paths);
+        bool legacy = journal.Schema == LegacySchema;
         foreach (string path in paths)
         {
             var current = ReadTarget(files, path);
@@ -127,7 +128,6 @@ public sealed class RouteTransaction
             active.TryGetValue(path, out var original);
             Change? incomplete = pending?.GetValueOrDefault(path);
             var recorded = incomplete ?? original!;
-            bool legacy = journal.Schema == LegacySchema;
             if (current.Parent != recorded.Parent || (!SameVersion(current.Version, recorded.After, legacy) &&
                 (incomplete is null || !SameVersion(current.Version, incomplete.Before, legacy))))
                 throw new RouteConflictException("配置与恢复记录冲突，恢复记录仍保留。");
@@ -180,11 +180,11 @@ public sealed class RouteTransaction
         if (journal.Pending is null) return new(journal, snapshot);
         Pending pending = journal.Pending;
         bool before = true, after = true;
+        bool legacy = journal.Schema == LegacySchema;
         try
         {
             foreach (var (change, current) in Observe(files, pending.Edits))
             {
-                bool legacy = journal.Schema == LegacySchema;
                 before &= current.Parent == change.Parent && SameVersion(current.Version, change.Before, legacy);
                 // Finalizing a restore requires the exact destination, even for an earlier journal.
                 after &= current.Parent == change.Parent && SameVersion(current.Version, change.After, legacy && !pending.Restoring);

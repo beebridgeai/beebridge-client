@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using BeeBridge.Platform;
+using Microsoft.UI.Dispatching;
 
 namespace BeeBridge.App;
 
@@ -14,7 +15,8 @@ internal sealed class TrayIcon : IDisposable
     private const uint Callback = 0x8000 + 42;
     private const uint IconId = 1;
     private const nuint SubclassId = 1;
-    private const uint AddIcon = 0, DeleteIcon = 2, SetIconFocus = 3, SetVersion = 4;
+    private const uint AddIcon = 0, ModifyIcon = 1, DeleteIcon = 2, SetIconFocus = 3, SetVersion = 4;
+    private const int MaxRetries = 4;
     private const uint NotifyMessage = 1, NotifyIcon = 2, NotifyTip = 4, ShowTip = 0x80;
     private const uint ContextMenu = 0x007b, RightButtonUp = 0x0205, LeftDoubleClick = 0x0203;
     private const uint SelectIcon = 0x0400, KeyboardSelectIcon = 0x0401;
@@ -22,23 +24,29 @@ internal sealed class TrayIcon : IDisposable
     private readonly nint window;
     private readonly Func<DesktopTool, string> actionLabel;
     private readonly Action<TrayCommand> dispatch;
-    private readonly Action unavailable;
+    private readonly Action<bool> availabilityChanged;
+    private readonly DispatcherQueueTimer retryTimer;
     private readonly SubclassProcedure procedure;
     private readonly uint taskbarCreated;
     private readonly nint icon;
     private readonly nint loadedIcon;
     private readonly bool subscribed;
+    private int retryCount;
+    private bool registered;
     private bool version4;
     private bool showingMenu;
     private bool disposed;
 
-    internal TrayIcon(nint window, Func<DesktopTool, string> actionLabel, Action<TrayCommand> dispatch, Action unavailable,
-        string? iconPath)
+    internal TrayIcon(nint window, DispatcherQueue dispatcher, Func<DesktopTool, string> actionLabel,
+        Action<TrayCommand> dispatch, Action<bool> availabilityChanged, string? iconPath)
     {
         this.window = window;
         this.actionLabel = actionLabel;
         this.dispatch = dispatch;
-        this.unavailable = unavailable;
+        this.availabilityChanged = availabilityChanged;
+        retryTimer = dispatcher.CreateTimer();
+        retryTimer.IsRepeating = false;
+        retryTimer.Tick += (_, _) => RetryRegistration();
         procedure = OnMessage;
         taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         if (iconPath is not null)
@@ -53,18 +61,53 @@ internal sealed class TrayIcon : IDisposable
         if (icon == 0) icon = GetClassLongPtr(window, -34 /* GCLP_HICONSM */);
         if (icon == 0) icon = LoadIcon(0, 32512 /* IDI_APPLICATION */);
         subscribed = taskbarCreated != 0 && icon != 0 && SetWindowSubclass(window, procedure, SubclassId, 0);
-        if (subscribed) RegisterIcon();
     }
 
-    internal bool IsAvailable { get; private set; }
     internal static double WindowScale(nint window) => Math.Max(1.0, GetDpiForWindow(window) / 96.0);
 
-    private void RegisterIcon()
+    internal bool EnsureRegistered(bool verifyExisting = false)
+    {
+        if (disposed || !subscribed) return false;
+        if (registered && !verifyExisting) return true;
+        if (TryRegister()) return true;
+        if (!retryTimer.IsRunning)
+        {
+            retryCount = 0;
+            ScheduleRetry();
+        }
+        return false;
+    }
+
+    private bool TryRegister()
     {
         var data = IconData();
-        IsAvailable = ShellNotifyIcon(AddIcon, ref data);
-        data.Version = 4; // NOTIFYICON_VERSION_4
-        version4 = IsAvailable && ShellNotifyIcon(SetVersion, ref data);
+        // Explorer can lose a previous registration before TaskbarCreated reaches the window.
+        // MODIFY also recognizes an existing icon if ADD's acknowledgement was lost.
+        bool ok = registered
+            ? ShellNotifyIcon(ModifyIcon, ref data) || ShellNotifyIcon(AddIcon, ref data)
+            : ShellNotifyIcon(AddIcon, ref data) || ShellNotifyIcon(ModifyIcon, ref data);
+        registered = ok;
+        if (ok)
+        {
+            data.Version = 4; // NOTIFYICON_VERSION_4
+            version4 = ShellNotifyIcon(SetVersion, ref data);
+            retryTimer.Stop();
+        }
+        return ok;
+    }
+
+    private void ScheduleRetry()
+    {
+        retryTimer.Interval = TimeSpan.FromMilliseconds(500 * (1 << retryCount));
+        retryTimer.Start();
+    }
+
+    private void RetryRegistration()
+    {
+        if (disposed || registered) return;
+        if (TryRegister()) availabilityChanged(true);
+        else if (++retryCount < MaxRetries) ScheduleRetry();
+        else availabilityChanged(false);
     }
 
     private NotificationIconData IconData() => new()
@@ -78,8 +121,11 @@ internal sealed class TrayIcon : IDisposable
     {
         if (!disposed && message == taskbarCreated)
         {
-            RegisterIcon();
-            if (!IsAvailable) unavailable();
+            // The broadcast can precede notification-area readiness. Retry on later dispatcher turns.
+            registered = false;
+            retryCount = 0;
+            retryTimer.Stop();
+            ScheduleRetry();
             return 0;
         }
         if (!disposed && message == Callback)
@@ -128,7 +174,7 @@ internal sealed class TrayIcon : IDisposable
             DestroyMenu(menu);
             showingMenu = false;
             PostMessage(window, NullMessage, 0, 0);
-            if (!disposed && IsAvailable)
+            if (!disposed && registered)
             {
                 var data = IconData();
                 ShellNotifyIcon(SetIconFocus, ref data);
@@ -143,6 +189,7 @@ internal sealed class TrayIcon : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        retryTimer.Stop();
         if (subscribed)
         {
             var data = IconData();
@@ -150,7 +197,7 @@ internal sealed class TrayIcon : IDisposable
             RemoveWindowSubclass(window, procedure, SubclassId);
         }
         if (loadedIcon != 0) DestroyIcon(loadedIcon);
-        IsAvailable = false;
+        registered = false;
     }
 
     [StructLayout(LayoutKind.Sequential)]

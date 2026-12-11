@@ -39,6 +39,7 @@ internal sealed class WindowsRouteFiles : IDisposable
     private const int ErrorAlreadyExists = 183;
     private const uint OwnerInformation = 1;
     private const uint DaclInformation = 4;
+    private const uint UnprotectDacl = 0x20000000;
     private const ControlFlags DaclInheritance = ControlFlags.DiscretionaryAclProtected |
         ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired;
     private const uint ReadOnlyAttribute = 1;
@@ -370,7 +371,7 @@ internal sealed class WindowsRouteFiles : IDisposable
         var first = new RawSecurityDescriptor(current, 0);
         var second = new RawSecurityDescriptor(expected, 0);
         var differences = (first.ControlFlags ^ second.ControlFlags) & DaclInheritance;
-        // Only a schema 1 journal can attest the extra AI added by the previous writer.
+        // SetSecurityInfo can add AI. Its presence never excuses an owner, ACE or protection change.
         if (allowExtraAutoInherited && differences == ControlFlags.DiscretionaryAclAutoInherited &&
             first.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited)) differences = ControlFlags.None;
         if (first.Owner != second.Owner || differences != ControlFlags.None) return false;
@@ -383,17 +384,32 @@ internal sealed class WindowsRouteFiles : IDisposable
         return true;
     }
 
-    private static void SetDacl(SafeFileHandle file, byte[] securityBytes)
+    private void SetDacl(SafeFileHandle file, byte[] securityBytes)
     {
-        var security = new RawSecurityDescriptor(securityBytes, 0);
-        if (security.DiscretionaryAcl is null || !security.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclPresent))
-            throw UnsafePath();
-        // Restore the captured descriptor on the pinned file. SetSecurityInfo would reconstruct the
-        // inherited ACEs and mark even a legacy DACL as auto-inherited. NTFS requires the request
-        // bit on a descriptor write to retain an existing auto-inherited bit.
-        if (security.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited))
-            security.SetFlags(security.ControlFlags | ControlFlags.DiscretionaryAclAutoInheritRequired);
-        if (!SetKernelObjectSecurity(file, DaclInformation, Descriptor(security)))
+        var desired = new RawSecurityDescriptor(securityBytes, 0);
+        var acl = desired.DiscretionaryAcl;
+        if (acl is null || !desired.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclPresent)) throw UnsafePath();
+        if (!desired.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected))
+        {
+            // Let Windows derive inherited ACEs from the staged file's current parent. A parent ACL
+            // change must not resurrect obsolete inherited rights from a journal.
+            var explicitRules = new RawAcl(acl.Revision, acl.Count);
+            foreach (GenericAce ace in acl)
+                if (!ace.AceFlags.HasFlag(AceFlags.Inherited)) explicitRules.InsertAce(explicitRules.Count, ace);
+            byte[] bytes = new byte[explicitRules.BinaryLength];
+            explicitRules.GetBinaryForm(bytes, 0);
+            uint result = SetSecurityInfo(file, 1, DaclInformation | UnprotectDacl, IntPtr.Zero, IntPtr.Zero, bytes, IntPtr.Zero);
+            if (result != 0) throw Failure((int)result);
+            var inherited = CheckFile(file, isJournal: false).Security;
+            if (SameSecurity(inherited, securityBytes)) return;
+            if (!SameSecurity(inherited, securityBytes, allowExtraAutoInherited: true))
+                throw new RouteConflictException("上级目录当前继承的权限与配置恢复记录不符。");
+        }
+        // SetKernelObjectSecurity takes the complete descriptor, preserving inherited ACE markers
+        // without opting a legacy DACL into auto-inheritance. On input AI also needs the request bit.
+        if (desired.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited))
+            desired.SetFlags(desired.ControlFlags | ControlFlags.DiscretionaryAclAutoInheritRequired);
+        if (!SetKernelObjectSecurity(file, DaclInformation, Descriptor(desired)))
             throw Failure(Marshal.GetLastPInvokeError());
     }
 
@@ -584,6 +600,10 @@ internal sealed class WindowsRouteFiles : IDisposable
     [DllImport("advapi32.dll", ExactSpelling = true)]
     private static extern uint GetSecurityInfo(SafeFileHandle file, uint type, uint information, out IntPtr owner,
         out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    private static extern uint SetSecurityInfo(SafeFileHandle file, uint type, uint information, IntPtr owner,
+        IntPtr group, byte[] dacl, IntPtr sacl);
 
     [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

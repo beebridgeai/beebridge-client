@@ -68,8 +68,11 @@ public sealed partial class MainWindow : Window
         Initialize();
     }
 
+    internal void SetTrayUnavailable(bool unavailable) => TrayUnavailableNotice.IsOpen = unavailable;
+
     internal void HideToTray()
     {
+        SetTrayUnavailable(false);
         CancelOperation();
         AppWindow.Hide();
     }

@@ -20,12 +20,23 @@ namespace BeeBridgeAcceptance
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string className, string windowName);
         public static bool HasTaskbar() => FindWindow("Shell_TrayWnd", null) != IntPtr.Zero;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Identifier { public uint Size; public IntPtr Owner; public uint Id; public Guid Guid; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Rect { public int Left, Top, Right, Bottom; }
+        [DllImport("shell32.dll", ExactSpelling = true)]
+        private static extern int Shell_NotifyIconGetRect(ref Identifier icon, out Rect rectangle);
+        public static bool HasBeeBridgeIcon(IntPtr window)
+        {
+            var icon = new Identifier { Size = (uint)Marshal.SizeOf<Identifier>(), Owner = window, Id = 1 };
+            return Shell_NotifyIconGetRect(ref icon, out _) >= 0;
+        }
         [DllImport("user32.dll", ExactSpelling = true)]
         public static extern bool IsWindow(IntPtr window);
         [DllImport("user32.dll", ExactSpelling = true)]
         public static extern bool IsWindowVisible(IntPtr window);
-        [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true)]
-        public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     }
 }
 '@
@@ -76,12 +87,38 @@ function Wait-PreviewWindow([bool] $Visible, [int] $Seconds, [IntPtr] $Window = 
     throw "Timed out waiting for the BeeBridge window (visible=$Visible)."
 }
 
-function Close-PreviewWindow([IntPtr] $Window) {
+function Close-PreviewWindow([IntPtr] $Window, [bool] $RequireTray) {
     # WM_CLOSE follows the same window path as the title bar close button.
-    if (-not [BeeBridgeAcceptance.Desktop]::PostMessage($Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) {
+    $result = [IntPtr]::Zero
+    if ([BeeBridgeAcceptance.Desktop]::SendMessageTimeout($Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero, 2, 5000, [ref] $result) -eq [IntPtr]::Zero) {
         throw 'Could not send WM_CLOSE to the preview window.'
     }
-    $null = Wait-PreviewWindow -Visible $false -Seconds 15 -Window $Window
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 15) {
+        $primary.Refresh()
+        if ($primary.HasExited -or -not [BeeBridgeAcceptance.Desktop]::IsWindow($Window)) {
+            throw 'Closing the main window destroyed the primary process or its window.'
+        }
+        if (-not [BeeBridgeAcceptance.Desktop]::IsWindowVisible($Window)) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    if ([BeeBridgeAcceptance.Desktop]::HasBeeBridgeIcon($Window)) {
+        # The Shell can register the icon during recovery, after the original close request returned.
+        if ([BeeBridgeAcceptance.Desktop]::SendMessageTimeout($Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero, 2, 5000, [ref] $result) -eq [IntPtr]::Zero) {
+            throw 'The preview did not process the close request after the Shell registered its icon.'
+        }
+        $null = Wait-PreviewWindow -Visible $false -Seconds 5 -Window $Window
+        return $true
+    }
+    if ($RequireTray) { throw 'The interactive tray test requires a registered notification icon.' }
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $element = [Windows.Automation.AutomationElement]::FromHandle($Window)
+    $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, 'TrayUnavailableExit')
+    $exitButton = $element.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -eq $exitButton -or -not $exitButton.Current.IsEnabled -or $exitButton.Current.IsOffscreen) {
+        throw 'The preview did not provide the accessible exit action for an unavailable notification icon.'
+    }
+    return $false
 }
 
 $primary = $null
@@ -92,8 +129,12 @@ try {
     if ($primary.MainWindowTitle -cne '蜂桥') { throw 'The preview did not open its main window.' }
     Write-Host "PASS first launch: visible BeeBridge window (PID $($primary.Id))."
 
-    Close-PreviewWindow $window
-    Write-Host 'PASS close: the window is hidden and the original process remains alive.'
+    $hidToTray = Close-PreviewWindow $window ([bool] $ExerciseTray)
+    if ($hidToTray) {
+        Write-Host 'PASS close: the window is hidden and the original process remains alive.'
+    } else {
+        Write-Host 'PASS window fallback: Explorer reports no registered notification icon. The original window remains reachable.'
+    }
 
     $second = Start-Process -FilePath $app -WorkingDirectory $installed -PassThru
     if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) {
@@ -103,7 +144,7 @@ try {
     Write-Host 'PASS single instance: the second launch reopened the original window.'
 
     if ($ExerciseTray) {
-        Close-PreviewWindow $window
+        $null = Close-PreviewWindow $window $true
         Write-Host '在通知区域（含隐藏图标）右键「蜂桥」，选择「打开蜂桥」。'
         $null = Wait-PreviewWindow -Visible $true -Seconds 60 -Window $window
         Write-Host '再次右键托盘图标，选择「退出蜂桥」。'
