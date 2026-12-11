@@ -47,16 +47,36 @@ final class DesktopStartupTests: XCTestCase {
         XCTAssertEqual(fixture.actions, [.open])
     }
 
-    func testManualOpenWaitsForTheWindowActionFromSwiftUI() async throws {
+    func testSceneConsumesOnePendingRequestWithoutAMenuLabel() async throws {
         let fixture = try StartupFixture(event: openApplicationEvent(), loginStatus: .notRegistered)
-        fixture.finishLaunching(attachWindowAction: false)
+        fixture.finishLaunching(deliverWindowRequest: false)
         XCTAssertTrue(fixture.delegate.store.credentialsPending)
         XCTAssertTrue(fixture.actions.isEmpty)
+        let firstRequest = try XCTUnwrap(fixture.delegate.pendingConnectionCenterRequest)
+        XCTAssertFalse(fixture.delegate.applicationShouldHandleReopen(.shared, hasVisibleWindows: false))
+        XCTAssertEqual(fixture.delegate.pendingConnectionCenterRequest, firstRequest)
+        fixture.consumeWindowRequest()
+        XCTAssertEqual(fixture.actions, [.open])
+        XCTAssertNil(fixture.delegate.pendingConnectionCenterRequest)
+        fixture.consumeWindowRequest()
+        XCTAssertEqual(fixture.actions, [.open])
 
-        fixture.attachWindowAction()
-        XCTAssertEqual(fixture.actions, [.open])
-        fixture.attachWindowAction()
-        XCTAssertEqual(fixture.actions, [.open])
+        XCTAssertFalse(fixture.delegate.applicationShouldHandleReopen(.shared, hasVisibleWindows: true))
+        XCTAssertNotEqual(try XCTUnwrap(fixture.delegate.pendingConnectionCenterRequest), firstRequest)
+        fixture.consumeWindowRequest()
+        XCTAssertEqual(fixture.actions, [.open, .open])
+    }
+
+    func testReopenAfterBackgroundLoginRequestsTheCenterWithoutAMenuLabel() async throws {
+        let event = openApplicationEvent()
+        event.setAttribute(NSAppleEventDescriptor(boolean: true), forKeyword: AEKeyword(keyAELaunchedAsLogInItem))
+        let fixture = try StartupFixture(event: event, loginStatus: .enabled)
+        fixture.finishLaunching()
+        XCTAssertNil(fixture.delegate.pendingConnectionCenterRequest)
+        XCTAssertFalse(fixture.delegate.applicationShouldTerminateAfterLastWindowClosed(.shared))
+        XCTAssertFalse(fixture.delegate.applicationShouldHandleReopen(.shared, hasVisibleWindows: false))
+        fixture.consumeWindowRequest()
+        XCTAssertEqual(fixture.actions, [.background, .open])
     }
 
     private func openApplicationEvent() -> NSAppleEventDescriptor {
@@ -115,16 +135,16 @@ private final class StartupFixture {
 
     deinit { installer.remove() }
 
-    func attachWindowAction() {
-        delegate.setConnectionCenterAction { [unowned self] in
+    func consumeWindowRequest() {
+        delegate.openRequestedConnectionCenter {
             self.sheetWhenOpened = self.store.sheet
             self.actions.append(.open)
         }
     }
 
-    func finishLaunching(attachWindowAction: Bool = true) {
-        if attachWindowAction { self.attachWindowAction() }
+    func finishLaunching(deliverWindowRequest: Bool = true) {
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        if deliverWindowRequest { consumeWindowRequest() }
         XCTAssertTrue(account.requests.isEmpty)
     }
 }
