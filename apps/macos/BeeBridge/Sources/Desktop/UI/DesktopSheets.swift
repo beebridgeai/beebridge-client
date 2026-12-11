@@ -857,7 +857,7 @@ private struct DesktopInstallSheet: View {
                     if target == .claudeApp, state.installed == false {
                         Link("前往 Claude 官方下载页", destination: DesktopInstaller.claudeAppInstallURL)
                             .font(.callout)
-                    } else if state.canInstall {
+                    } else if state.canInstall || state.installationUnverified {
                         Link("打开官方安装说明", destination: DesktopInstaller.officialInstallURL(for: target.tool))
                             .font(.callout)
                     }
@@ -865,8 +865,12 @@ private struct DesktopInstallSheet: View {
                 if state.busy {
                     ProgressView().accessibilityLabel("正在准备 \(target.name) 安装程序")
                 }
-                if !state.detail.isEmpty {
-                    DesktopInlineNotice(text: state.detail, symbol: state.busy || state.installPending || state.installed == true
+                if target == .tool(.codex), state.installationUnverified, state.restoreDestination != nil {
+                    Button("核对原配置…") { store.openConflict(.codex) }
+                        .buttonStyle(.link)
+                }
+                if !state.installationDetail.isEmpty {
+                    DesktopInlineNotice(text: state.installationDetail, symbol: state.busy || state.installPending || state.installed == true
                                         ? "info.circle" : "exclamationmark.triangle")
                 }
             }

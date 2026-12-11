@@ -6,11 +6,12 @@ import CredentialVault
 
 enum InstallerOpenError: Error, LocalizedError, Equatable, Sendable {
     case missingCodexCLI, unverifiedCodexCLI, missingClaudeCLI, missing(ClientTool), unverified(ClientTool), applicationFailed, claudeApplicationFailed, terminalFailed(ClientTool)
-    case codexSystemAssessmentFailed
+    case codexSystemAssessmentFailed, incompatibleIntelApp
     case invalidConfigDirectory, invalidProjectDirectory, invalidProfile, codexContextRequiresCLI
 
     var errorDescription: String? {
         switch self {
+        case .incompatibleIntelApp: return "这份应用无法在 Intel Mac 上运行，请安装 Intel 或通用版本。"
         case .missingCodexCLI: return "未找到可用的 Codex CLI。请按 OpenAI 官方 CLI 指南安装（npm install -g @openai/codex）后重新检测。"
         case .unverifiedCodexCLI: return "无法核验 Codex CLI。请检查安装，或按 OpenAI 官方 CLI 指南重新安装。"
         case .missingClaudeCLI: return "未找到 Claude Code CLI。请安装后重新检测。"
@@ -49,12 +50,22 @@ struct InstallerVerifiedPath {
         self.enclosingApplications = enclosingApplications
         self.identity = identity
         var bundleFiles: [URL: FileIdentity] = [:]
-        if isApplication, let codeIdentity, codeIdentity != .claudeDesktop {
+        if isApplication, codeIdentity != nil {
             let plist = url.appendingPathComponent("Contents/Info.plist")
             guard let metadata = Self.identity(at: plist), metadata.mode & S_IFMT == S_IFREG else { return nil }
             bundleFiles[plist] = metadata
             if let applicationExecutable {
-                guard let main = InstallerVerifiedPath(applicationExecutable), main.isCurrent else { return nil }
+                // Bundle may abbreviate a verified /private/tmp or /private/var parent. Keep
+                // the executable's relative path intact so links inside the bundle stay rejected.
+                let prefix = url.resolvingSymlinksInPath().path + "/"
+                let path = applicationExecutable.path
+                let executable: URL
+                if path.hasPrefix(prefix) {
+                    executable = url.appendingPathComponent(String(path.dropFirst(prefix.count)))
+                } else {
+                    executable = applicationExecutable
+                }
+                guard let main = InstallerVerifiedPath(executable), main.isCurrent else { return nil }
                 bundleFiles[main.url] = main.identity
             }
         }

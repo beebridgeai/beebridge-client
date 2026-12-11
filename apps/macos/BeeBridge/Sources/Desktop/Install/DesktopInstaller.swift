@@ -293,6 +293,7 @@ actor DesktopInstaller {
         switch discovery {
         case .verified(let app, _) where app.isCurrent: target = app
         case .verified, .unverified: throw InstallerOpenError.unverified(tool)
+        case .incompatibleIntelApp: throw InstallerOpenError.incompatibleIntelApp
         case .unsupportedFolder: throw InstallerOpenError.codexContextRequiresCLI
         case .missing: throw InstallerOpenError.missing(tool)
         }
@@ -385,13 +386,15 @@ actor DesktopInstaller {
     private enum Discovery {
         case verified(InstallerVerifiedPath, detail: String)
         case unverified(String)
-        case unsupportedFolder
+        case incompatibleIntelApp, unsupportedFolder
         case missing
 
         func status(missingDetail: String) -> InstallStatus {
             switch self {
             case .verified(_, let detail): return InstallStatus(state: .verified, detail: detail)
             case .unverified(let detail): return InstallStatus(state: .unverified, detail: detail)
+            case .incompatibleIntelApp:
+                return InstallStatus(state: .unverified, detail: InstallerOpenError.incompatibleIntelApp.localizedDescription)
             case .unsupportedFolder:
                 return InstallStatus(state: .unverified, detail: InstallerOpenError.codexContextRequiresCLI.localizedDescription)
             case .missing: return InstallStatus(state: .missing, detail: missingDetail)
@@ -565,13 +568,16 @@ actor DesktopInstaller {
     private func desktopApp(_ tool: ClientTool, requireFolderSupport: Bool = false) async throws -> Discovery {
         let name = tool == .codex ? "Codex 桌面端" : "Claude 桌面端"
         let candidates = try await desktopCandidates(tool)
+        // Apple Silicon can also open an installed Intel app under Rosetta.
+        let requiredArchitecture: InstallerArchitecture? = dependencies.architecture == .x86_64 ? .x86_64 : nil
+        var incompatibleCopies = 0
         var foundVerifiedAppWithoutFolderSupport = false
         for (app, identity, bundle) in candidates {
             try Task.checkCancellation()
             guard let target = InstallerVerifiedPath(app, isApplication: true, codeIdentity: identity,
                                                      applicationExecutable: bundle.executableURL) else { continue }
             do {
-                try await dependencies.validateCode(app, identity, nil, false, dependencies.run)
+                try await dependencies.validateCode(app, identity, requiredArchitecture, false, dependencies.run)
                 try Task.checkCancellation()
                 guard target.isCurrent else { continue }
                 if requireFolderSupport {
@@ -582,6 +588,8 @@ actor DesktopInstaller {
                     }
                 }
                 return .verified(target, detail: "已检测到 \(name)。")
+            } catch InstallerError.wrongArchitecture where requiredArchitecture == .x86_64 && target.isCurrent {
+                incompatibleCopies += 1
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -591,6 +599,7 @@ actor DesktopInstaller {
         try Task.checkCancellation()
         if foundVerifiedAppWithoutFolderSupport { return .unsupportedFolder }
         guard !candidates.isEmpty else { return .missing }
+        if incompatibleCopies == candidates.count { return .incompatibleIntelApp }
         return .unverified(tool == .codex ? InstallerOpenError.unverified(.codex).localizedDescription : "检测到 \(name)，无法验证其签名。")
     }
 

@@ -60,6 +60,14 @@ Both commands also accept a standalone `BeeBridge.app`. The release check accept
 
 Run the local regressions with `apps/macos/BeeBridge/release/test.sh` on a macOS runner with permission to mount a test image. The fixture uses no real credentials and does not launch the app or run an installer.
 
+## Intel compatibility checks
+
+On Apple Silicon with Rosetta installed, run `arch -x86_64 xcrun swift test --package-path apps/macos/BeeBridge --force-resolved-versions --arch x86_64 --scratch-path /private/tmp/beebridge-rosetta-tests` to exercise the x86_64 tests. Record the commit and the execution environment alongside the results.
+
+Use the same notarized candidate on an Intel Mac running macOS 14 for interactive acceptance. In a separate user account, install it in Finder, open it once offline, hide the menu bar item, and reopen the main window. Connect online, sign in, refresh usage, and make a request from each configured desktop tool. Upgrade an existing build 21 installation, exercise its existing Codex credential helper binding, and restore the previous Codex configuration and Claude Gateway profile. Record the OS, Mac model, tool versions, DMG checksum and results before publication.
+
+For build 23, the release owner accepted the local results and waived both native Intel CI and physical Intel testing. The SwiftPM suite passed all 348 tests on arm64 and all 348 under Rosetta x86_64. No physical Intel Mac was available.
+
 ## Publish a macOS release
 
 Build the release from a clean checkout of the commit intended for the platform tag (for example `macos-v0.1.0`). Choose a build number greater than those used for earlier candidates. Keep the build receipt and notarization submission records privately. Verify that the final app carries the project, TOMLDecoder, and LobeHub license texts in `Contents/Resources`.

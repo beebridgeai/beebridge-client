@@ -23,9 +23,9 @@ enum InstallerArchitecture: String, CaseIterable, Sendable {
         CFBundleCopyExecutableArchitecturesForURL(url as CFURL) as? [NSNumber] ?? []
     }
 
-    func matches(_ url: URL) -> Bool {
+    func isIncluded(in architectures: [NSNumber]) -> Bool {
         let cpuType = self == .arm64 ? CPU_TYPE_ARM64 : CPU_TYPE_X86_64
-        return Self.architectures(of: url).contains(NSNumber(value: cpuType))
+        return architectures.contains(NSNumber(value: cpuType))
     }
 }
 

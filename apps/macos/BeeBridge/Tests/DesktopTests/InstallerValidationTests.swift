@@ -220,6 +220,24 @@ final class InstallerValidationTests: XCTestCase {
         XCTAssertThrowsError(try InstallerValidation.diskImageApp(at: mount))
     }
 
+    func testCodexIntelDiskImageAcceptsItsFinderBackgroundAsARegularFile() throws {
+        let fixture = try InstallerFixture(.x86_64, temporaryDirectory: URL(fileURLWithPath: "/private/tmp"))
+        defer { fixture.remove() }
+        let mount = fixture.home.appendingPathComponent("image", isDirectory: true)
+        try fixture.makeApp("ChatGPT.app", identifier: "com.openai.codex", in: mount)
+        try FileManager.default.createSymbolicLink(atPath: mount.appendingPathComponent("Applications").path,
+                                                   withDestinationPath: "/Applications")
+        let background = mount.appendingPathComponent(".background.tiff")
+        try Data([0x49, 0x49, 0x2a, 0]).write(to: background)
+        XCTAssertEqual(try InstallerValidation.diskImageApp(at: mount).lastPathComponent, "ChatGPT.app")
+        try FileManager.default.removeItem(at: background)
+        try FileManager.default.createDirectory(at: background, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try InstallerValidation.diskImageApp(at: mount))
+        try FileManager.default.removeItem(at: background)
+        try FileManager.default.createSymbolicLink(at: background, withDestinationURL: mount.appendingPathComponent("ChatGPT.app"))
+        XCTAssertThrowsError(try InstallerValidation.diskImageApp(at: mount))
+    }
+
     func testImageValidationUsesReadOnlyMountAndAlwaysDetachesRejectedBundle() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

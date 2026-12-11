@@ -39,7 +39,7 @@ final class InstallerWorkflowTests: XCTestCase {
             }
             dependencies.validateCode = { _, identity, selectedArchitecture, requireNotarization, _ in
                 XCTAssertEqual(identity, .codexDesktop)
-                XCTAssertNil(selectedArchitecture)
+                XCTAssertEqual(selectedArchitecture, architecture == .x86_64 ? .x86_64 : nil)
                 XCTAssertFalse(requireNotarization)
             }
 
