@@ -4,11 +4,11 @@
 
 ## 项目概况
 
-蜂桥（BeeBridge）客户端是 macOS 原生的窗口加菜单栏应用。它把 Codex 和 Claude Desktop 接入蜂桥模型网关（`https://api.beeaicloud.com`），显示账户余额和用量，也能把工具恢复到原来的配置。
+蜂桥（BeeBridge）桌面客户端在 macOS 使用窗口与菜单栏，在 Windows 使用 WinUI 3 窗口与系统托盘。它把 Codex 和 Claude Desktop 接入蜂桥模型网关（`https://api.beeaicloud.com`），显示账户余额和用量，也能把工具恢复到原来的配置。
 
-- 只有 `apps/macos/BeeBridge/` 有代码（SwiftUI，macOS 14+）。`apps/windows/` 目前只有规划说明。
+- `apps/macos/BeeBridge/` 使用 SwiftUI（macOS 14+）。`apps/windows/` 使用 C# / .NET 10 / WinUI 3，面向 Windows 11 x64 与 ARM64。Windows 工程、测试与安装器的入口见 `apps/windows/README.md`。
 - 账户授权、接口和用量口径维护在 `docs/client-contract.md`。改 OAuth、接口调用或用量显示之前先读这份文档。
-- 面向用户的文案、错误信息和 README 都用简体中文。工程的 developmentRegion 是 zh-Hans，文案直接写在代码里，没有 strings 文件。代码注释和 `release/README.md` 用英文。界面固定使用浅色模式（`.preferredColorScheme(.light)`）。
+- 面向用户的文案、错误信息和 README 都用简体中文。工程的 developmentRegion 是 zh-Hans，文案直接写在代码里，没有 strings 文件。代码注释和 `release/README.md` 用英文。macOS 界面固定使用浅色模式（`.preferredColorScheme(.light)`）。
 
 ## 常用命令
 
@@ -26,7 +26,7 @@ swift test --package-path apps/macos/BeeBridge --filter 'ToolRouteTests/testCode
 xcodebuild -project apps/macos/BeeBridge/BeeBridge.xcodeproj -scheme BeeBridge -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/macos-xcode 'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO build
 ```
 
-- 仓库没有配置 SwiftLint、swift-format，也没有 CI。全部检查就是 `swift test`。
+- macOS 未配置 SwiftLint 或 swift-format，主要回归使用 `swift test`。Windows CI 独立运行。
 - `AccountOAuthTests` 会在 `127.0.0.1` 的随机端口监听 OAuth 回调。沙箱禁止本地端口时，这些用例会失败，需要换到允许回环端口的环境再跑。
 
 发布脚本在 `apps/macos/BeeBridge/release/`，完整流程见同目录的 `README.md`：

@@ -1,0 +1,250 @@
+<Window
+    x:Class="BeeBridge.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:BeeBridge.App"
+    Title="蜂桥">
+    <NavigationView x:Name="Navigation" Language="zh-CN" PaneDisplayMode="Top"
+                    IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
+                    SelectionChanged="NavigationChanged">
+        <NavigationView.Resources>
+            <Style x:Key="PanelStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="18" />
+            </Style>
+            <Style x:Key="SecondaryTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="SectionTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}">
+                <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+            </Style>
+        </NavigationView.Resources>
+        <NavigationView.MenuItems>
+            <NavigationViewItem x:Name="HomeNav" Content="连接中心" Icon="Home" />
+            <NavigationViewItem x:Name="UsageNav" Content="账户用量" Icon="ViewAll" />
+        </NavigationView.MenuItems>
+        <NavigationView.FooterMenuItems>
+            <NavigationViewItem x:Name="SettingsNav" Content="设置" Icon="Setting" />
+        </NavigationView.FooterMenuItems>
+        <Grid x:Name="Root" RowDefinitions="Auto,Auto,*">
+            <InfoBar x:Name="Feedback" Grid.Row="0" Margin="24,12,24,0" IsClosable="True" />
+            <Grid x:Name="WorkStatus" Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
+                  Margin="24,12,24,0" Visibility="Collapsed">
+                <ProgressRing x:Name="WorkSpinner" Width="18" Height="18" VerticalAlignment="Center"
+                              AutomationProperties.AccessibilityView="Raw" />
+                <TextBlock x:Name="WorkText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="CancelWork" Grid.Column="2" Content="取消" Click="CancelWorkClicked" />
+            </Grid>
+            <ScrollViewer x:Name="PageScroll" Grid.Row="2" HorizontalScrollBarVisibility="Disabled"
+                          HorizontalScrollMode="Disabled">
+                <Grid Padding="24,22,24,30" MaxWidth="1000">
+                    <StackPanel x:Name="HomePage" Spacing="16">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="连接中心" Style="{StaticResource TitleTextBlockStyle}"
+                                       AutomationProperties.HeadingLevel="Level1" />
+                            <Button Grid.Column="1" Content="刷新" Click="RefreshClicked"
+                                    AutomationProperties.Name="刷新账户并重新检测工具" VerticalAlignment="Center" />
+                        </Grid>
+                        <Border Style="{StaticResource PanelStyle}">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="蜂桥账户" Style="{StaticResource SectionTitleStyle}" />
+                                <TextBlock x:Name="AccountName" Text="正在读取账户…" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" />
+                                <TextBlock x:Name="AccountNotice" Style="{StaticResource SecondaryTextStyle}"
+                                           AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="账户余额" Style="{StaticResource SecondaryTextStyle}" />
+                                        <TextBlock x:Name="Balance" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <TextBlock Text="近七天消费" Style="{StaticResource SecondaryTextStyle}" />
+                                        <TextBlock x:Name="WeekAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="WeekNotice" Style="{StaticResource SecondaryTextStyle}"
+                                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ConnectButton" Content="连接账户" Style="{StaticResource AccentButtonStyle}"
+                                            IsEnabled="False" Click="ConnectClicked" />
+                                    <Button x:Name="DisconnectButton" Content="断开账户" Visibility="Collapsed" Click="DisconnectClicked" />
+                                    <Button x:Name="ViewUsageButton" Content="查看用量" IsEnabled="False" Click="ViewUsageClicked" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource PanelStyle}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Codex" Style="{StaticResource SectionTitleStyle}" />
+                                <TextBlock x:Name="CodexStatus" Text="正在检测…" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" />
+                                <TextBlock x:Name="CodexNotice" Style="{StaticResource SecondaryTextStyle}" Visibility="Collapsed" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="CodexOpen" Content="打开 Codex" IsEnabled="False" Click="CodexOpenClicked" />
+                                    <Button x:Name="CodexSetup" Content="接入蜂桥" IsEnabled="False" Click="CodexSetupClicked"
+                                            AutomationProperties.Name="接入蜂桥到 Codex" />
+                                    <Button x:Name="CodexRestore" Content="恢复配置" Click="CodexRestoreClicked"
+                                            AutomationProperties.Name="恢复 Codex 配置" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="打开 Codex 终端" Click="TerminalClicked" />
+                                    <Button Content="Codex 配置位置" Click="ContextClicked" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource PanelStyle}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Claude Desktop" Style="{StaticResource SectionTitleStyle}" />
+                                <TextBlock x:Name="ClaudeStatus" Text="正在检测…" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" />
+                                <TextBlock x:Name="ClaudeNotice" Style="{StaticResource SecondaryTextStyle}" Visibility="Collapsed" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ClaudeOpen" Content="打开 Claude" IsEnabled="False" Click="ClaudeOpenClicked" />
+                                    <Button x:Name="ClaudeSetup" Content="接入蜂桥" IsEnabled="False" Click="ClaudeSetupClicked"
+                                            AutomationProperties.Name="接入蜂桥到 Claude Desktop" />
+                                    <Button x:Name="ClaudeRestore" Content="恢复配置" Click="ClaudeRestoreClicked"
+                                            AutomationProperties.Name="恢复 Claude Desktop 配置" />
+                                </StackPanel>
+                                <Button Content="查看 Claude 配置步骤" Click="ClaudeGuideClicked" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <StackPanel x:Name="UsagePage" Visibility="Collapsed" Spacing="16">
+                        <StackPanel.Resources>
+                            <Style x:Key="HeatmapDayStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                                <Setter Property="Width" Value="27" />
+                                <Setter Property="Height" Value="27" />
+                                <Setter Property="MinWidth" Value="0" />
+                                <Setter Property="MinHeight" Value="0" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="FontSize" Value="12" />
+                                <Setter Property="CornerRadius" Value="4" />
+                            </Style>
+                            <Style x:Key="HeatmapLowStyle" TargetType="Button" BasedOn="{StaticResource HeatmapDayStyle}">
+                                <Setter Property="Background" Value="{ThemeResource AccentAAFillColorTertiaryBrush}" />
+                                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentAAFillColorPrimaryBrush}" />
+                            </Style>
+                            <Style x:Key="HeatmapMediumStyle" TargetType="Button" BasedOn="{StaticResource HeatmapLowStyle}">
+                                <Setter Property="Background" Value="{ThemeResource AccentAAFillColorDefaultBrush}" />
+                            </Style>
+                            <Style x:Key="HeatmapHighStyle" TargetType="Button" BasedOn="{StaticResource HeatmapLowStyle}">
+                                <Setter Property="Background" Value="{ThemeResource AccentAAFillColorSecondaryBrush}" />
+                            </Style>
+                        </StackPanel.Resources>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="账户用量" Style="{StaticResource TitleTextBlockStyle}"
+                                           AutomationProperties.HeadingLevel="Level1" />
+                                <TextBlock Text="日期按北京时间统计" Style="{StaticResource SecondaryTextStyle}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="刷新" Click="RefreshClicked"
+                                    AutomationProperties.Name="刷新账户用量" VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock x:Name="UsageStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                        <StackPanel x:Name="UsageContent" Spacing="16" Visibility="Collapsed">
+                            <ComboBox x:Name="PeriodPicker" Header="用量时窗" HorizontalAlignment="Left" MinWidth="200"
+                                      SelectionChanged="PeriodChanged">
+                                <ComboBoxItem Content="今天" />
+                                <ComboBoxItem Content="昨天" />
+                                <ComboBoxItem Content="滚动 24 小时" />
+                                <ComboBoxItem Content="近 30 天" />
+                                <ComboBoxItem Content="近 30 天 · 年度热图" />
+                            </ComboBox>
+                            <Border Style="{StaticResource PanelStyle}">
+                                <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" RowSpacing="12" ColumnSpacing="16">
+                                    <StackPanel>
+                                        <TextBlock Text="消费金额" Style="{StaticResource SecondaryTextStyle}" />
+                                        <TextBlock x:Name="UsageAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="请求数" Style="{StaticResource SecondaryTextStyle}" />
+                                        <TextBlock x:Name="UsageRequests" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="1">
+                                        <TextBlock Text="Token 数" Style="{StaticResource SecondaryTextStyle}" />
+                                        <TextBlock x:Name="UsageTokens" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="1" Grid.Column="1">
+                                        <TextBlock Text="缓存命中率" Style="{StaticResource SecondaryTextStyle}" />
+                                        <TextBlock x:Name="UsageCacheRate" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource PanelStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="模型明细" Style="{StaticResource SectionTitleStyle}" />
+                                    <TextBlock x:Name="EmptyModels" Style="{StaticResource SecondaryTextStyle}" />
+                                    <ListView x:Name="UsageModels" SelectionMode="None" MaxHeight="368" Visibility="Collapsed"
+                                              AutomationProperties.Name="模型明细">
+                                        <ListView.Header>
+                                            <Grid ColumnDefinitions="2.4*,*,*,*" ColumnSpacing="6" Padding="8,0,8,8">
+                                                <TextBlock Text="模型" FontWeight="SemiBold" />
+                                                <TextBlock Grid.Column="1" Text="金额" FontWeight="SemiBold" />
+                                                <TextBlock Grid.Column="2" Text="请求数" FontWeight="SemiBold" />
+                                                <TextBlock Grid.Column="3" Text="Token 数" FontWeight="SemiBold" />
+                                            </Grid>
+                                        </ListView.Header>
+                                        <ListView.ItemContainerStyle>
+                                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                <Setter Property="Padding" Value="0" />
+                                            </Style>
+                                        </ListView.ItemContainerStyle>
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="local:ModelUsageRow">
+                                                <Grid ColumnDefinitions="2.4*,*,*,*" ColumnSpacing="6" Padding="8,6">
+                                                    <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" />
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind Amount}" TextWrapping="Wrap" />
+                                                    <TextBlock Grid.Column="2" Text="{x:Bind Requests}" TextWrapping="Wrap" />
+                                                    <TextBlock Grid.Column="3" Text="{x:Bind Tokens}" TextWrapping="Wrap" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource PanelStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="每日消费热力图" Style="{StaticResource SectionTitleStyle}" />
+                                    <TextBlock x:Name="HeatmapLegend" Style="{StaticResource SecondaryTextStyle}" />
+                                    <TextBlock x:Name="HeatmapDetail" Style="{StaticResource SecondaryTextStyle}"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                    <ScrollViewer x:Name="HeatmapScroll" HorizontalScrollBarVisibility="Auto"
+                                                  HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled"
+                                                  VerticalScrollMode="Disabled" IsTabStop="False"
+                                                  UseSystemFocusVisuals="True"
+                                                  AutomationProperties.Name="每日消费热力图" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel x:Name="SettingsPage" Visibility="Collapsed" Spacing="16">
+                        <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}"
+                                   AutomationProperties.HeadingLevel="Level1" />
+                        <Border Style="{StaticResource PanelStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="启动与运行" Style="{StaticResource SectionTitleStyle}" />
+                                <ToggleSwitch x:Name="StartAtLogin" Header="随 Windows 登录启动" IsEnabled="False"
+                                              OffContent="关闭" OnContent="开启" Toggled="StartAtLoginChanged" />
+                                <Button Content="退出蜂桥" Click="ExitClicked" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource PanelStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="蜂桥 AI" Style="{StaticResource SectionTitleStyle}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <HyperlinkButton Content="访问官网" NavigateUri="https://beeaicloud.com/" />
+                                    <Button Content="打开蜂桥控制台" Click="ConsoleClicked" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+    </NavigationView>
+</Window>

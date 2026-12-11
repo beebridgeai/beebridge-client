@@ -1,0 +1,91 @@
+name: Windows
+
+on:
+  pull_request:
+    paths:
+      - 'apps/windows/**'
+      - '.github/workflows/windows*.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/windows
+    env:
+      BEEBRIDGE_ARCH: ${{ matrix.arch }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_UI_LANGUAGE: en-US
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\beebridge-dotnet
+        with:
+          global-json-file: apps/windows/global.json
+          architecture: ${{ matrix.arch }}
+      - name: Check native tooling and restore dependencies
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ine $env:BEEBRIDGE_ARCH -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ine $env:BEEBRIDGE_ARCH) {
+            throw 'The runner must execute Windows and PowerShell natively.'
+          }
+          $info = dotnet --info | Out-String
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $info
+          if ($info -notmatch "(?m)^\s*RID:\s*win-$env:BEEBRIDGE_ARCH\s*$") {
+            throw 'The .NET host architecture does not match the runner.'
+          }
+          dotnet restore BeeBridge.slnx --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run portable and Windows tests
+        run: |
+          foreach ($suite in @('BeeBridge.Core.Tests', 'BeeBridge.Tests')) {
+            dotnet test "tests/$suite/$suite.csproj" --configuration Release --no-restore --logger "trx;LogFileName=$suite.trx" --results-directory TestResults
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Build the preview installer
+        run: |
+          $compiler = ./release/install-inno.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'BeeBridge Inno Setup 7.1.1')
+          ./release/build.ps1 -Architecture $env:BEEBRIDGE_ARCH -Channel preview -InnoCompiler $compiler
+      - name: Smoke test preview installation and uninstall guard
+        run: |
+          $artifact = @(Get-ChildItem -LiteralPath artifacts -Directory -Filter "preview-*-$env:BEEBRIDGE_ARCH")
+          if ($artifact.Count -ne 1) { throw 'Expected one preview artifact directory.' }
+          ./release/smoke-preview.ps1 -ArtifactDirectory $artifact[0].FullName
+      - name: Upload preview installer and SHA-256
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: BeeBridge-Windows-preview-${{ matrix.arch }}
+          path: |
+            apps/windows/artifacts/preview-*-${{ matrix.arch }}/*-Setup.exe
+            apps/windows/artifacts/preview-*-${{ matrix.arch }}/SHA256SUMS
+            apps/windows/artifacts/preview-*-${{ matrix.arch }}/build-info.json
+          if-no-files-found: error
+      - name: Upload test results and installer logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: BeeBridge-Windows-tests-${{ matrix.arch }}
+          path: |
+            apps/windows/TestResults/*.trx
+            apps/windows/artifacts/preview-*-${{ matrix.arch }}/*-smoke.log
+          if-no-files-found: ignore

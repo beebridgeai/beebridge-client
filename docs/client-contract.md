@@ -2,9 +2,9 @@
 
 ## 浏览器授权与凭据
 
-当前 macOS 的公开客户端 ID 是 `beebridge-macos`。发行方为 `https://beeaicloud.com`，资源服务为 `https://api.beeaicloud.com`。应用通过系统浏览器发起 `/oauth/authorize`，使用 S256 PKCE、随机 state、随机端口的 IPv4 回环地址和 `/beebridge/callback` 路径。校验回调的 state 与 issuer 后，将授权码、相同的回调地址及 verifier 交给 `/oauth/token`。取消或过期时重新发起授权。
+macOS 的公开客户端 ID 是 `beebridge-macos`，Windows 使用独立的 `beebridge-windows`。发行方为 `https://beeaicloud.com`，资源服务为 `https://api.beeaicloud.com`。应用通过系统浏览器发起 `/oauth/authorize`，使用 S256 PKCE、随机 state、随机端口的 IPv4 回环地址和 `/beebridge/callback` 路径。校验回调的 state 与 issuer 后，将授权码、相同的回调地址及 verifier 交给 `/oauth/token`。取消或过期时重新发起授权。
 
-当前 `native_pat` 登记和 App 请求的范围为 `profile:read`、`usage:read`、`api_key:read` 和 `api_key:reveal`。账户 PAT 用于读取本人资源。用户选定具体 Key 后才读取模型凭据，并用它请求模型目录和配置目标工具。macOS 将两类凭据存入 `~/.beebridge/credentials.json` 的不同字段，按账户标识查找。Windows 和未来移动端使用各自的登记与回调；新平台启用前须验证其用量授权和账号隔离。
+当前 `native_pat` 登记和 App 请求的范围为 `profile:read`、`usage:read`、`api_key:read` 和 `api_key:reveal`。账户 PAT 用于读取本人资源。用户选定具体 Key 后才读取模型凭据，并用它请求模型目录和配置目标工具。macOS 将两类凭据存入 `~/.beebridge/credentials.json` 的不同字段，按账户标识查找。Windows 使用当前系统用户的凭据管理器，分别保存账户和工具绑定所需的凭据。断开蜂桥账户时清理账户侧的凭据，工具绑定及离线恢复记录由工具管理操作处理。Windows 在每个目标环境启用时需单独登记，并用两个测试账号验证精确用量和账号隔离。
 
 | 请求 | 客户端用途 |
 | --- | --- |

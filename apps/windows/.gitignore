@@ -1,0 +1,8 @@
+[Bb]in/
+[Oo]bj/
+.vs/
+TestResults/
+/artifacts/
+*.user
+*.suo
+*.pfx

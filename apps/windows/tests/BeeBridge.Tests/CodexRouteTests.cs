@@ -1,0 +1,388 @@
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
+using System.Text;
+using BeeBridge.Core;
+using BeeBridge.Platform;
+using Xunit;
+
+namespace BeeBridge.Tests;
+
+public sealed class CodexRouteTests : IDisposable
+{
+    private const string Key = "sk-synthetic-windows-codex-fixture";
+    private const string NextKey = "sk-synthetic-windows-second-fixture";
+    private readonly string root = Directory.CreateTempSubdirectory("BeeBridge-CodexFixture-").FullName;
+    private readonly Dictionary<string, string> environment = new(StringComparer.OrdinalIgnoreCase);
+    private readonly MemorySecrets secrets = new();
+    private int helperLookups;
+
+    private string Root => OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal) ? "/private" + root : root;
+    private string DefaultHome => Path.Combine(Root, ".codex");
+    private string Config => Path.Combine(DefaultHome, "config.toml");
+    private string MachineData => Path.Combine(Root, "machine");
+    private string Helper(string channel) => Path.Combine(Root, channel, "蜂桥 Helper", "BeeBridgeCredential.exe");
+    private CodexPaths Paths => new(Root, MachineData, name => environment.GetValueOrDefault(name));
+
+    [Fact]
+    public void ContextUsesDefaultInheritedAndExplicitHomeAndPreservesCliProfile()
+    {
+        Assert.Equal(DefaultHome, Paths.Resolve(new(), managing: false).Home);
+        var inheritedHome = Path.Combine(Root, "inherited home");
+        environment["CODEX_HOME"] = inheritedHome;
+        environment["CODEX_PROFILE"] = "team-default";
+        var inherited = Paths.Resolve(new(), managing: false);
+        Assert.Equal(inheritedHome, inherited.Home);
+        Assert.Equal("team-default", inherited.Profile);
+        var project = Directory.CreateDirectory(Path.Combine(Root, "project with spaces")).FullName;
+        var explicitTarget = Paths.Resolve(new(DefaultHome, project, "dev_2"), managing: false);
+        Assert.Equal(DefaultHome, explicitTarget.Home);
+        Assert.Equal(project, explicitTarget.WorkingDirectory);
+        Assert.Equal("dev_2", explicitTarget.Profile);
+        Assert.Throws<InvalidOperationException>(() => Paths.Resolve(new(DefaultHome, project, "../escape"), managing: false));
+        Assert.False(Directory.Exists(DefaultHome));
+    }
+
+    [Theory]
+    [InlineData("model = 'x'\nmodel = 'y'\n")]
+    [InlineData("model = 'x'\n'model' = 'y'\n")]
+    [InlineData("model = 'x'\n[model]\nname = 'y'\n")]
+    [InlineData("model = bare_word\n")]
+    [InlineData("model = 'x'\nunknown = 01\n")]
+    [InlineData("[model_providers]\na = { name = 'A', name = 'B' }\n")]
+    [InlineData("a.b = 1\n[a]\nb = 2\n")]
+    [InlineData("foo = [1 # unterminated\n")]
+    [InlineData("foo = \"\\uD800\"\n")]
+    [InlineData("[broken\nmodel='x'\n")]
+    public void MalformedOrAmbiguousTomlIsRejected(string content) =>
+        Assert.Throws<InvalidOperationException>(() => new CodexToml(Utf8(content)));
+
+    [Fact]
+    public void EditorPreservesBomCrLfAndUnrelatedBytesWithInlineProviders()
+    {
+        const string original = "# 用户注释\r\n'model' \t= 'old-model' # keep note\r\n" +
+            "model_providers = { 'other.service' = { base_url = 'https://proxy.example/v1', ext = [10_000,true] } } # third party\r\n" +
+            "[projects.'C:\\Work']\r\ntrust_level = 'trusted'\r\nunknown = \"\"\"\r\n[model_providers.fake]\r\n# 文本\r\n\"\"\"\r\n" +
+            "[[some_future_array]]\r\nwhen = 1987-07-05 17:45:00Z\r\n[[some_future_array]]\r\nwhen = 12:55:00";
+        var document = new CodexToml(Bom(original));
+        var editor = new CodexRouteTomlEditor(document);
+        editor.RootString("model", "new-model");
+        editor.RootString("model_provider", "beebridge");
+        string helper = Helper("release");
+        const string args = "[\"credential\", \"--id\", \"73137c4b-ceed-4163-b3ed-c8d9d2648be5\"]";
+        editor.AddProvider(helper, args);
+        byte[] changed = editor.Finish();
+        Assert.Equal(new byte[] { 0xef, 0xbb, 0xbf }, changed[..3]);
+        string addedMember = " beebridge = { name = \"BeeBridge\", base_url = \"https://api.beeaicloud.com/v1\", " +
+            "wire_api = \"responses\", auth = { command = " + CodexToml.Quote(helper) + ", args = " + args +
+            ", timeout_ms = 5000, refresh_interval_ms = 0 } }, ";
+        var expected = original.Replace("'old-model'", "\"new-model\"", StringComparison.Ordinal)
+            .Replace("model_providers = {", "model_providers = {" + addedMember, StringComparison.Ordinal)
+            .Replace("[projects.", "model_provider = \"beebridge\"\r\n[projects.", StringComparison.Ordinal);
+        Assert.Equal(Bom(expected), changed);
+        var parsed = new CodexToml(changed);
+        Assert.Equal(helper, parsed.Get("model_providers", "beebridge", "auth", "command")?.Value);
+        Assert.Equal("https://proxy.example/v1", parsed.Get("model_providers", "other.service", "base_url")?.Value);
+        Assert.Equal(2, Assert.IsType<List<CodexToml.Node>>(parsed.Get("some_future_array")?.Value).Count);
+    }
+
+    [Fact]
+    public void NativeCliUsesConsolePeAndDoesNotRunTheNpmShimOrTouchTheRoute()
+    {
+        var app = Directory.CreateDirectory(Path.Combine(Root, "WindowsApps")).FullName;
+        var desktop = Directory.CreateDirectory(Path.Combine(Root, "desktop")).FullName;
+        var npm = Directory.CreateDirectory(Path.Combine(Root, "npm")).FullName;
+        const string triple = "aarch64-pc-windows-msvc";
+        var payload = Directory.CreateDirectory(Path.Combine(npm, "node_modules", "@openai", "codex-win32-arm64", "vendor", triple, "bin")).FullName;
+        string cli = Path.Combine(payload, "codex.exe");
+        WritePe(Path.Combine(app, "codex.exe"), console: true);
+        WritePe(Path.Combine(desktop, "codex.exe"), console: false);
+        File.WriteAllText(Path.Combine(npm, "codex.cmd"), "fixture shim that must not execute");
+        WritePe(cli, console: true);
+        environment["PATH"] = string.Join(';', "relative-bin", app, desktop, npm);
+        environment["CODEX_HOME"] = Path.Combine(Root, "explicit fixture home");
+        environment["CODEX_PROFILE"] = "inherited";
+        var project = Directory.CreateDirectory(Path.Combine(Root, "项目 & space")).FullName;
+        var auth = Path.Combine(DefaultHome, "auth.json");
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllBytes(auth, [1, 3, 5]);
+        File.WriteAllText(Config, "an invalid configuration is still the user's file\n");
+        CodexCli.Launch? launched = null;
+        var launcher = new CodexCli(Paths, name => environment.GetValueOrDefault(name), Root, Root, Root,
+            Architecture.Arm64, request => launched = request);
+        Assert.Equal(cli, launcher.Detect()?.ExecutablePath);
+        launcher.OpenTerminal(new(ProjectDirectory: project, Profile: "my-team"));
+        Assert.NotNull(launched);
+        Assert.Equal(cli, launched.Executable);
+        Assert.Equal(project, launched.WorkingDirectory);
+        Assert.Equal(environment["CODEX_HOME"], launched.Home);
+        Assert.Equal($"\"{cli}\" --profile=my-team", launched.CommandLine);
+        Assert.Equal("an invalid configuration is still the user's file\n", File.ReadAllText(Config));
+        Assert.Equal(new byte[] { 1, 3, 5 }, File.ReadAllBytes(auth));
+        Assert.False(Directory.Exists(environment["CODEX_HOME"]));
+    }
+
+    [Fact]
+    public void TheLegacyNativePayloadCanBeFoundWithoutInvokingItsWrapper()
+    {
+        var shim = Directory.CreateDirectory(Path.Combine(Root, ".local", "bin")).FullName;
+        const string version = "0.174.0-windows-arm64-fixture";
+        var install = Directory.CreateDirectory(Path.Combine(Root, ".beebridge", "connect", "clients", "codex", version, "payload", "bin")).FullName;
+        var executable = Path.Combine(install, "codex.exe");
+        WritePe(executable, console: true);
+        var script = Path.Combine(shim, "codex.cmd");
+        const string wrapper = "@echo off\r\n\"%USERPROFILE%\\.beebridge\\connect\\clients\\codex\\" + version + "\\payload\\bin\\codex.exe\" %*\r\n";
+        File.WriteAllText(script, wrapper);
+        var launcher = new CodexCli(Paths, name => environment.GetValueOrDefault(name), Root, Root, Root,
+            Architecture.Arm64, _ => throw new InvalidOperationException("Detection must not launch a process."));
+        Assert.Equal(executable, launcher.Detect()?.ExecutablePath);
+        File.AppendAllText(script, "another-command\r\n");
+        Assert.Null(launcher.Detect());
+    }
+
+    [Fact]
+    public void ManagedFilesProfilesAndEnvironmentBlockManagementWithoutChangingFiles()
+    {
+        var context = new CodexContext();
+        Assert.Throws<InvalidOperationException>(() => Paths.Resolve(new(Profile: "team"), managing: true));
+        environment["CODEX_PROFILE"] = "inherited";
+        Assert.Throws<InvalidOperationException>(() => Paths.Resolve(context, managing: true));
+        environment.Clear();
+        foreach (var name in new[] { "CODEX_MODEL_PROVIDER", "CODEX_MODEL", "OPENAI_BASE_URL" })
+        {
+            environment[name] = "override";
+            Assert.Throws<InvalidOperationException>(() => Paths.Resolve(context, managing: true));
+            environment.Clear();
+        }
+        var policy = Directory.CreateDirectory(Path.Combine(MachineData, "OpenAI", "Codex")).FullName;
+        var requirements = Path.Combine(policy, "requirements.toml");
+        File.WriteAllText(requirements, "# managed\n");
+        Assert.Throws<InvalidOperationException>(() => Paths.Resolve(context, managing: true));
+        File.Delete(requirements);
+        Directory.CreateDirectory(DefaultHome);
+        var managed = Path.Combine(DefaultHome, "managed_config.toml");
+        File.WriteAllText(managed, "# managed\n");
+        Assert.Throws<InvalidOperationException>(() => Paths.Resolve(context, managing: true));
+        File.Delete(managed);
+        var projectHome = Directory.CreateDirectory(Path.Combine(Root, "repo", ".codex")).FullName;
+        var projectConfig = Path.Combine(projectHome, "config.toml");
+        File.WriteAllText(projectConfig, "model = 'override'\n");
+        var nested = Directory.CreateDirectory(Path.Combine(Root, "repo", "src")).FullName;
+        Assert.Throws<InvalidOperationException>(() => Paths.Resolve(new(ProjectDirectory: nested), managing: true));
+        Assert.Equal("model = 'override'\n", File.ReadAllText(projectConfig));
+        Assert.False(File.Exists(Config));
+        Assert.Empty(secrets.Values);
+        Assert.Equal(0, helperLookups);
+    }
+
+    [WindowsFact]
+    public void ForeignHelperIsRecognizedBeforeAnyJournalOrCredentialAccess()
+    {
+        Directory.CreateDirectory(DefaultHome);
+        var existing = SeedForeignProvider("preview");
+        var release = Manager();
+        Assert.True(Manager("preview").ReferencesInstalledHelper(new CodexContext()));
+        Assert.False(release.ReferencesInstalledHelper(new CodexContext()));
+        Assert.Contains("其他蜂桥", Assert.Throws<InvalidOperationException>(() => release.PreviewConnect(new())).Message);
+        Assert.Equal(existing, File.ReadAllText(Config));
+        Assert.Equal(0, helperLookups);
+        Assert.Empty(secrets.Values);
+        File.WriteAllText(Config, "profile = 'legacy'\n");
+        Assert.Throws<InvalidOperationException>(() => release.PreviewConnect(new()));
+        Assert.Equal("profile = 'legacy'\n", File.ReadAllText(Config));
+    }
+
+    [WindowsFact]
+    public void ConnectRotateFollowAndOfflineRestorePreserveTheOriginalConfigAndAuth()
+    {
+        const string original = "# retained\r\nmodel = 'original-model'  # model note\r\nmodel_provider = 'third'\r\n" +
+            "review_model = 'keep-review'\r\n[model_providers.third]\r\nbase_url = 'https://third.example/v1'\r\n" +
+            "env_key = 'THIRD_PARTY_KEY'\r\nunknown_setting = { flag = true }";
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllBytes(Config, Bom(original));
+        string auth = Path.Combine(DefaultHome, "auth.json");
+        File.WriteAllText(auth, "{\"fixture\":\"existing signed-in account\"}");
+        var manager = Manager();
+        Assert.Equal(CodexRouteSource.Other, manager.Inspect(new()).Source);
+        var preview = manager.PreviewConnect(new(), "chosen-model");
+        Assert.Contains(preview.Changes, change => change is { Field: "model", Before: "original-model", After: "chosen-model" });
+        Assert.Contains(preview.Changes, change => change.Field.EndsWith(".auth.command", StringComparison.Ordinal) && change.After == Helper("release"));
+        Assert.Equal(Bom(original), File.ReadAllBytes(Config));
+        Assert.Empty(manager.ActiveScopes());
+        Assert.Equal(0, helperLookups);
+        Assert.Empty(secrets.Values);
+        manager.ConfirmConnect(preview, Key);
+        var previous = Assert.Single(secrets.Values);
+        Assert.Equal(Key, previous.Value);
+        Assert.True(Guid.TryParseExact(previous.Key[6..], "D", out _));
+        Assert.StartsWith("route/", previous.Key);
+        var applied = File.ReadAllBytes(Config);
+        Assert.Equal(Bom(original)[..3], applied[..3]);
+        string patched = Encoding.UTF8.GetString(applied[3..]);
+        Assert.Contains("model = \"chosen-model\"  # model note\r\n", patched);
+        Assert.Contains("review_model = 'keep-review'\r\n[model_providers.third]\r\nbase_url = 'https://third.example/v1'\r\n" +
+            "env_key = 'THIRD_PARTY_KEY'\r\nunknown_setting = { flag = true }\r\n", patched);
+        Assert.DoesNotContain(Key, patched);
+        Assert.Equal(CodexRouteSource.BeeBridge, manager.Inspect(new()).Source);
+        manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
+        Assert.Null(secrets.Read(previous.Key));
+        Assert.Equal(NextKey, Assert.Single(secrets.Values).Value);
+        Assert.Contains("model = 'original-model'  # model note\r\n", File.ReadAllText(Config));
+        var offline = Manager();
+        var scope = Assert.Single(offline.ActiveScopes());
+        var restore = offline.PreviewRestore(scope);
+        Assert.Equal(Config, restore.Target);
+        Assert.Contains(restore.Changes, change => change is { Field: "model_provider", Before: "beebridge", After: "third" });
+        offline.ConfirmRestore(restore);
+        Assert.Equal(Bom(original), File.ReadAllBytes(Config));
+        Assert.Equal("{\"fixture\":\"existing signed-in account\"}", File.ReadAllText(auth));
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+        Assert.Equal(2, helperLookups);
+    }
+
+    [WindowsFact]
+    public void MissingCustomConfigIsCreatedOnlyAtConfirmationAndUninstallRestoresTheRecordedScope()
+    {
+        var manager = Manager();
+        var custom = Path.Combine(Root, "custom config");
+        environment["CODEX_HOME"] = custom;
+        var preview = manager.PreviewConnect(new());
+        Assert.False(Directory.Exists(custom));
+        Assert.Contains(preview.Changes, change => change.Field == "model_provider");
+        Assert.DoesNotContain(preview.Changes, change => change.Field == "model");
+        manager.ConfirmConnect(preview, Key);
+        Assert.DoesNotContain("\nmodel =", File.ReadAllText(preview.Target));
+        environment["CODEX_HOME"] = Path.Combine(Root, "new preference");
+        var restore = Manager();
+        string scope = Assert.Single(restore.ActiveScopes());
+        Assert.Single(restore.ReferencedBindings());
+        restore.ConfirmRestore(restore.PreviewRestore(scope));
+        Assert.False(File.Exists(preview.Target));
+        Assert.False(Directory.Exists(environment["CODEX_HOME"]));
+        Assert.Empty(secrets.Values);
+        Assert.Equal(1, helperLookups);
+    }
+
+    [WindowsFact]
+    public void ASecondChannelCannotTakeOverAnActiveOrDriftedScope()
+    {
+        var previewSecrets = new MemorySecrets();
+        var release = Manager("release", other: "preview");
+        var preview = Manager("preview", other: "release", vault: previewSecrets);
+        Directory.CreateDirectory(DefaultHome);
+        const string original = "model = 'official-model'\n";
+        File.WriteAllText(Config, original);
+        var stale = preview.PreviewConnect(new());
+        var first = release.PreviewConnect(new());
+        release.ConfirmConnect(first, Key);
+        Assert.Throws<InvalidOperationException>(() => preview.ConfirmConnect(stale, NextKey));
+        Assert.Equal(1, helperLookups);
+        var applied = File.ReadAllBytes(Config);
+        Assert.Equal(CodexRouteSource.OtherBeeBridgeChannel, preview.Inspect(new()).Source);
+        Assert.Throws<InvalidOperationException>(() => preview.PreviewConnect(new()));
+        Assert.Empty(preview.ActiveScopes());
+        Assert.False(preview.ReferencesInstalledHelper(new CodexContext()));
+        Assert.True(release.ReferencesInstalledHelper(new CodexContext()));
+        File.WriteAllText(Config, original); // The other channel still owns the original recovery scope.
+        Assert.Throws<InvalidOperationException>(() => preview.PreviewConnect(new()));
+        Assert.ThrowsAny<IOException>(() => release.PreviewRestore(first.Scope));
+        Assert.Empty(previewSecrets.Values);
+        Assert.Single(secrets.Values);
+        File.WriteAllBytes(Config, applied);
+        release.ConfirmRestore(release.PreviewRestore(first.Scope));
+        var takeOver = preview.PreviewConnect(new());
+        preview.ConfirmConnect(takeOver, NextKey);
+        Assert.True(preview.ReferencesInstalledHelper(new CodexContext()));
+        Assert.Empty(release.ActiveScopes());
+        Assert.Empty(secrets.Values);
+        preview.ConfirmRestore(preview.PreviewRestore(takeOver.Scope));
+        Assert.Empty(previewSecrets.Values);
+        Assert.Equal(original, File.ReadAllText(Config));
+    }
+
+    [WindowsFact]
+    public void ConfirmationRechecksReviewedBytesAndPoliciesBeforeReadingTheHelper()
+    {
+        var manager = Manager();
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllText(Config, "model = 'x'\n");
+        var first = manager.PreviewConnect(new());
+        File.AppendAllText(Config, "# another editor\n");
+        Assert.Throws<RouteConflictException>(() => manager.ConfirmConnect(first, Key));
+        var second = manager.PreviewConnect(new());
+        environment["CODEX_MODEL"] = "override";
+        Assert.Throws<InvalidOperationException>(() => manager.ConfirmConnect(second, Key));
+        environment.Clear();
+        Assert.Empty(secrets.Values);
+        Assert.Equal(0, helperLookups);
+        manager.ConfirmConnect(second, Key);
+        var applied = File.ReadAllBytes(Config);
+        var restore = manager.PreviewRestore(second.Scope);
+        File.AppendAllText(Config, "# edited after preview\n");
+        Assert.ThrowsAny<IOException>(() => manager.ConfirmRestore(restore));
+        Assert.Single(secrets.Values);
+        File.WriteAllBytes(Config, applied);
+        manager.ConfirmRestore(manager.PreviewRestore(second.Scope));
+        Assert.Equal("model = 'x'\n# another editor\n", File.ReadAllText(Config));
+    }
+
+    [WindowsFact]
+    public void InterruptedApplyKeepsThePublishedBindingUntilOfflineRestore()
+    {
+        var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
+        {
+            if (checkpoint == RouteCheckpoint.Published) throw new IOException("Synthetic interruption after publish.");
+        });
+        var manager = Manager(transaction: journal);
+        var preview = manager.PreviewConnect(new());
+        Assert.Throws<IOException>(() => manager.ConfirmConnect(preview, Key));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+        var offline = Manager();
+        var plan = offline.PreviewRestore(preview.Scope);
+        offline.ConfirmRestore(plan);
+        Assert.False(File.Exists(preview.Target));
+        Assert.Empty(secrets.Values);
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Equal(1, helperLookups);
+    }
+
+    private CodexRouteManager Manager(string channel = "release", string? other = null, MemorySecrets? vault = null, RouteTransaction? transaction = null) =>
+        new(transaction ?? Journal(channel), vault ?? secrets, () => { helperLookups++; return Helper(channel); }, Helper(channel), Paths,
+            other is null ? null : Journal(other));
+
+    private RouteTransaction Journal(string channel) => new(Path.Combine(Root, channel, "routes"));
+
+    private string SeedForeignProvider(string channel)
+    {
+        string content = "model_provider = 'beebridge'\n[model_providers.beebridge]\nbase_url = 'https://api.beeaicloud.com/v1'\n" +
+            "[model_providers.beebridge.auth]\ncommand = " + CodexToml.Quote(Helper(channel)) + "\n";
+        File.WriteAllText(Config, content);
+        return content;
+    }
+
+    private static byte[] Utf8(string value) => Encoding.UTF8.GetBytes(value);
+    private static byte[] Bom(string value) => [0xef, 0xbb, 0xbf, .. Utf8(value)];
+
+    private static void WritePe(string path, bool console)
+    {
+        var pe = new ManagedPEBuilder(
+            new PEHeaderBuilder(Machine.Arm64, subsystem: console ? Subsystem.WindowsCui : Subsystem.WindowsGui,
+                imageCharacteristics: Characteristics.ExecutableImage),
+            new MetadataRootBuilder(new MetadataBuilder()), new BlobBuilder());
+        var bytes = new BlobBuilder();
+        pe.Serialize(bytes);
+        File.WriteAllBytes(path, bytes.ToArray());
+    }
+
+    public void Dispose() => Directory.Delete(root, recursive: true);
+
+    private sealed class MemorySecrets : ISecretStore
+    {
+        internal Dictionary<string, string> Values { get; } = [];
+        public string? Read(string name) => Values.GetValueOrDefault(name);
+        public void Write(string name, string value) => Values[name] = value;
+        public void Delete(string name) => Values.Remove(name);
+    }
+}
