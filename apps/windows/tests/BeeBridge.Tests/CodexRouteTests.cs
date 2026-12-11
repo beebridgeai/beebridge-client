@@ -13,12 +13,11 @@ public sealed class CodexRouteTests : IDisposable
 {
     private const string Key = "sk-synthetic-windows-codex-fixture";
     private const string NextKey = "sk-synthetic-windows-second-fixture";
-    private readonly string root = Directory.CreateTempSubdirectory("BeeBridge-CodexFixture-").FullName;
+    private readonly string Root = StorageTestDirectory.Create("BeeBridge-CodexFixture-");
     private readonly Dictionary<string, string> environment = new(StringComparer.OrdinalIgnoreCase);
     private readonly MemorySecrets secrets = new();
     private int helperLookups;
 
-    private string Root => OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal) ? "/private" + root : root;
     private string DefaultHome => Path.Combine(Root, ".codex");
     private string Config => Path.Combine(DefaultHome, "config.toml");
     private string MachineData => Path.Combine(Root, "machine");
@@ -194,7 +193,7 @@ public sealed class CodexRouteTests : IDisposable
     }
 
     [WindowsFact]
-    public void ConnectRotateFollowAndOfflineRestorePreserveTheOriginalConfigAndAuth()
+    public void ConnectRotateFollowAndOfflineRestorePreserveTheOriginalConfigAndAuth() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         const string original = "# retained\r\nmodel = 'original-model'  # model note\r\nmodel_provider = 'third'\r\n" +
             "review_model = 'keep-review'\r\n[model_providers.third]\r\nbase_url = 'https://third.example/v1'\r\n" +
@@ -240,10 +239,10 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(offline.ActiveScopes());
         Assert.Empty(secrets.Values);
         Assert.Equal(2, helperLookups);
-    }
+    });
 
     [WindowsFact]
-    public void MissingCustomConfigIsCreatedOnlyAtConfirmationAndUninstallRestoresTheRecordedScope()
+    public void MissingCustomConfigIsCreatedOnlyAtConfirmationAndUninstallRestoresTheRecordedScope() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var manager = Manager();
         var custom = Path.Combine(Root, "custom config");
@@ -263,10 +262,10 @@ public sealed class CodexRouteTests : IDisposable
         Assert.False(Directory.Exists(environment["CODEX_HOME"]));
         Assert.Empty(secrets.Values);
         Assert.Equal(1, helperLookups);
-    }
+    });
 
     [WindowsFact]
-    public void ASecondChannelCannotTakeOverAnActiveOrDriftedScope()
+    public void ASecondChannelCannotTakeOverAnActiveOrDriftedScope() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var previewSecrets = new MemorySecrets();
         var release = Manager("release", other: "preview");
@@ -300,10 +299,10 @@ public sealed class CodexRouteTests : IDisposable
         preview.ConfirmRestore(preview.PreviewRestore(takeOver.Scope));
         Assert.Empty(previewSecrets.Values);
         Assert.Equal(original, File.ReadAllText(Config));
-    }
+    });
 
     [WindowsFact]
-    public void ConfirmationRechecksReviewedBytesAndPoliciesBeforeReadingTheHelper()
+    public void ConfirmationRechecksReviewedBytesAndPoliciesBeforeReadingTheHelper() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var manager = Manager();
         Directory.CreateDirectory(DefaultHome);
@@ -326,10 +325,10 @@ public sealed class CodexRouteTests : IDisposable
         File.WriteAllBytes(Config, applied);
         manager.ConfirmRestore(manager.PreviewRestore(second.Scope));
         Assert.Equal("model = 'x'\n# another editor\n", File.ReadAllText(Config));
-    }
+    });
 
     [WindowsFact]
-    public void InterruptedApplyKeepsThePublishedBindingUntilOfflineRestore()
+    public void InterruptedApplyKeepsThePublishedBindingUntilOfflineRestore() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
         {
@@ -346,7 +345,7 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(secrets.Values);
         Assert.Empty(offline.ActiveScopes());
         Assert.Equal(1, helperLookups);
-    }
+    });
 
     private CodexRouteManager Manager(string channel = "release", string? other = null, MemorySecrets? vault = null, RouteTransaction? transaction = null) =>
         new(transaction ?? Journal(channel), vault ?? secrets, () => { helperLookups++; return Helper(channel); }, Helper(channel), Paths,
@@ -376,7 +375,7 @@ public sealed class CodexRouteTests : IDisposable
         File.WriteAllBytes(path, bytes.ToArray());
     }
 
-    public void Dispose() => Directory.Delete(root, recursive: true);
+    public void Dispose() => Directory.Delete(Root, recursive: true);
 
     private sealed class MemorySecrets : ISecretStore
     {

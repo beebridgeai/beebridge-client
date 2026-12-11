@@ -10,7 +10,7 @@ namespace BeeBridge.Tests;
 
 public sealed class ClaudeGatewayTests : IDisposable
 {
-    private readonly string root = CreateFixtureRoot();
+    private readonly string root = StorageTestDirectory.Create("BeeBridge-ClaudeFixture-");
     private readonly MemorySecrets secrets = new();
     private static readonly Guid OriginalId = Guid.Parse("12345678-aaaa-bbbb-cccc-123456789012");
     private static readonly ClaudeDesktopInstallation Fixture = new(new Version(99, 1, 2), "fixture-msix", Architecture.Arm64);
@@ -234,7 +234,7 @@ public sealed class ClaudeGatewayTests : IDisposable
     }
 
     [WindowsFact]
-    public void AFixtureAdapterUsesTheCredentialHelperAndRestoresOfflineAfterAClientUpgrade()
+    public void AFixtureAdapterUsesTheCredentialHelperAndRestoresOfflineAfterAClientUpgrade() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var service = Create(ClaudeLibraryLocation.Local);
         var fixture = SeedLibrary(ClaudeLibraryLocation.Local);
@@ -265,10 +265,10 @@ public sealed class ClaudeGatewayTests : IDisposable
         Assert.False(File.Exists(profile));
         Assert.Null(secrets.Read(binding));
         Assert.Equal(ClaudeGatewayStage.Idle, Create().MarkRelaunched(id).Stage);
-    }
+    });
 
     [WindowsFact]
-    public void AnInterruptedAutomaticApplyRollsBackOfflineWithoutAbandoningTheBinding()
+    public void AnInterruptedAutomaticApplyRollsBackOfflineWithoutAbandoningTheBinding() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var journal = new RouteTransaction(Path.Combine(root, "routes"), (stage, file) =>
         {
@@ -287,10 +287,10 @@ public sealed class ClaudeGatewayTests : IDisposable
         Assert.Equal(fixture.IndexBytes, File.ReadAllBytes(fixture.Index));
         Assert.Null(secrets.Read(binding));
         Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(fixture.Index)!).Length);
-    }
+    });
 
     [WindowsFact]
-    public void AnExternalIndexEditOrMissingOriginalPreservesTheActiveBinding()
+    public void AnExternalIndexEditOrMissingOriginalPreservesTheActiveBinding() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var service = Create(ClaudeLibraryLocation.Local);
         var fixture = SeedLibrary(ClaudeLibraryLocation.Local);
@@ -306,16 +306,7 @@ public sealed class ClaudeGatewayTests : IDisposable
         Assert.False(service.Inspect(Fixture).CanRestoreAutomatically);
         Assert.ThrowsAny<IOException>(() => service.PreviewRestore(Fixture));
         Assert.Equal(Key, secrets.Read($"route/{state.OperationId!.Value:D}"));
-    }
-
-    private static string CreateFixtureRoot()
-    {
-        var directory = Directory.CreateTempSubdirectory("BeeBridge-ClaudeFixture-");
-        // On macOS the system temp path may be displayed through the /var symlink.
-        return OperatingSystem.IsMacOS() && directory.FullName.StartsWith("/var/", StringComparison.Ordinal)
-            ? "/private" + directory.FullName
-            : directory.FullName;
-    }
+    });
 
     private string HelperPath => Path.Combine(root, "蜂桥 Helper", "BeeBridgeCredential.exe");
     private RouteTransaction NewJournal() => new(Path.Combine(root, "routes"));

@@ -329,8 +329,12 @@ internal sealed class WindowsRouteFiles : IDisposable
             var bytes = new byte[GetSecurityDescriptorLength(descriptor)];
             Marshal.Copy(descriptor, bytes, 0, bytes.Length);
             var security = new RawSecurityDescriptor(bytes, 0);
-            if (security.Owner is null || (requireOwner ? security.Owner != user : !Trusted(security.Owner)) ||
-                security.DiscretionaryAcl is null) throw UnsafePath();
+            if (requireOwner && security.Owner != user)
+                throw new UnauthorizedAccessException("配置或恢复记录必须由当前 Windows 用户所有。");
+            if (security.Owner is null || !Trusted(security.Owner))
+                throw new UnauthorizedAccessException("配置路径的上级目录所有者不受信任。");
+            if (security.DiscretionaryAcl is null || !security.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclPresent))
+                throw new UnauthorizedAccessException("配置路径缺少有效的访问控制列表。");
             foreach (GenericAce entry in security.DiscretionaryAcl)
             {
                 if ((entry.AceFlags & AceFlags.InheritOnly) != 0) continue;

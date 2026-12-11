@@ -24,7 +24,7 @@ public sealed class StorageTests
     }
 
     [WindowsFact]
-    public void RotationPreservesOriginalFilesAndDaclAcrossInstances()
+    public void RotationPreservesOriginalFilesAndDaclAcrossInstances() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         string originalDacl = Dacl(fixture.Main);
@@ -48,10 +48,10 @@ public sealed class StorageTests
         Assert.False(File.Exists(fixture.Second));
         Assert.Empty(fixture.Transaction.ActiveScopes());
         Assert.Empty(Directory.GetFiles(fixture.JournalRoot, "*.journal"));
-    }
+    });
 
     [WindowsFact]
-    public void RecreatesDeletedFilesWithTheirOriginalDacl()
+    public void RecreatesDeletedFilesWithTheirOriginalDacl() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         string originalDacl = Dacl(fixture.Main);
@@ -60,7 +60,7 @@ public sealed class StorageTests
         fixture.Transaction.Restore(Scope, fixture.Transaction.PreviewRestore(Scope));
         Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
         Assert.Equal(originalDacl, Dacl(fixture.Main));
-    }
+    });
 
     [WindowsTheory]
     [InlineData((int)RouteCheckpoint.Prepared, -1, false, false)]
@@ -69,7 +69,7 @@ public sealed class StorageTests
     [InlineData((int)RouteCheckpoint.Verified, 0, true, false)]
     [InlineData((int)RouteCheckpoint.Published, 1, true, true)]
     [InlineData((int)RouteCheckpoint.BeforeFinalize, -1, true, true)]
-    public void InterruptedApplyCanBeRecoveredFromASeparateInstance(int stage, int index, bool mainChanged, bool secondExists)
+    public void InterruptedApplyCanBeRecoveredFromASeparateInstance(int stage, int index, bool mainChanged, bool secondExists) => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         var interrupted = fixture.Interrupt((RouteCheckpoint)stage, index);
@@ -90,10 +90,10 @@ public sealed class StorageTests
         Assert.False(File.Exists(fixture.Second));
         Assert.Empty(transaction.ActiveScopes());
         Assert.Empty(Directory.GetFiles(fixture.ConfigRoot, "*.stage"));
-    }
+    });
 
     [WindowsFact]
-    public void InterruptedRestoreReconcilesAnAlreadyRestoredSubset()
+    public void InterruptedRestoreReconcilesAnAlreadyRestoredSubset() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         fixture.Transaction.Apply(Scope, fixture.Edits());
@@ -107,10 +107,10 @@ public sealed class StorageTests
         fixture.Transaction.Restore(Scope, fixture.Transaction.PreviewRestore(Scope));
         Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
         Assert.Empty(fixture.Transaction.ActiveScopes());
-    }
+    });
 
     [WindowsFact]
-    public void RetainsThePartialApplyWhenItsFirstRestoreIsInterruptedBeforeWriting()
+    public void RetainsThePartialApplyWhenItsFirstRestoreIsInterruptedBeforeWriting() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         Assert.Throws<SimulatedInterruption>(() => fixture.Interrupt(RouteCheckpoint.Published, 0).Apply(Scope, fixture.Edits()));
@@ -124,10 +124,10 @@ public sealed class StorageTests
         Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
         Assert.False(File.Exists(fixture.Second));
         Assert.Empty(fixture.Transaction.ActiveScopes());
-    }
+    });
 
     [WindowsFact]
-    public void ExternalChangeRetainsJournalAndBlocksStaleRestore()
+    public void ExternalChangeRetainsJournalAndBlocksStaleRestore() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         fixture.Transaction.Apply(Scope, fixture.Edits());
@@ -141,10 +141,10 @@ public sealed class StorageTests
         File.WriteAllBytes(fixture.Main, Applied);
         fixture.Transaction.Restore(Scope, fixture.Transaction.PreviewRestore(Scope));
         Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
-    }
+    });
 
     [WindowsFact]
-    public void StagingRechecksVersionBeforePublication()
+    public void StagingRechecksVersionBeforePublication() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         var transaction = new RouteTransaction(fixture.JournalRoot, (stage, index) =>
@@ -159,10 +159,10 @@ public sealed class StorageTests
         Assert.Throws<RouteConflictException>(() => transaction.Apply(Scope, fixture.Edits()));
         Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
         Assert.False(File.Exists(fixture.Second));
-    }
+    });
 
     [WindowsFact]
-    public void RefusesPublicWriteAndMultipleNamesForOneFile()
+    public void RefusesPublicWriteAndMultipleNamesForOneFile() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         var main = new FileInfo(fixture.Main);
@@ -176,10 +176,10 @@ public sealed class StorageTests
         Assert.True(CreateHardLink(fixture.Second, fixture.Main, IntPtr.Zero));
         Assert.Throws<UnauthorizedAccessException>(() => fixture.Transaction.Apply(Scope, [new(fixture.Main, Original, Applied)]));
         Assert.Equal(Original, File.ReadAllBytes(fixture.Second));
-    }
+    });
 
     [WindowsFact]
-    public void RefusesAReparsePointInTheTargetPath()
+    public void RefusesAReparsePointInTheTargetPath() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         string alias = Path.Combine(fixture.ConfigRoot, "directory junction");
@@ -204,10 +204,10 @@ public sealed class StorageTests
             Assert.Equal(Original, File.ReadAllBytes(fixture.Main));
         }
         finally { Directory.Delete(alias); }
-    }
+    });
 
     [WindowsFact]
-    public void RefusesATamperedJournal()
+    public void RefusesATamperedJournal() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         fixture.Transaction.Apply(Scope, fixture.Edits());
@@ -218,10 +218,28 @@ public sealed class StorageTests
         Assert.Throws<CryptographicException>(() => fixture.Transaction.ActiveScopes());
         Assert.Equal(Applied, File.ReadAllBytes(fixture.Main));
         Assert.True(File.Exists(journal));
-    }
+    });
 
     [WindowsFact]
-    public void RejectsOverlappingScopesAndCompetingJournalAccess()
+    public void FixtureChildrenAreUserOwnedWithPrivateInheritedAccess() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        using var fixture = new Fixture();
+        using var identity = WindowsIdentity.GetCurrent();
+        var sections = AccessControlSections.Owner | AccessControlSections.Access;
+        foreach (FileSystemSecurity security in new FileSystemSecurity[] {
+            new DirectoryInfo(fixture.ConfigRoot).GetAccessControl(sections), new FileInfo(fixture.Main).GetAccessControl(sections) })
+        {
+            Assert.Equal(identity.User, security.GetOwner(typeof(SecurityIdentifier)));
+            var rule = Assert.Single(security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>());
+            Assert.Equal(identity.User, rule.IdentityReference);
+            Assert.Equal(AccessControlType.Allow, rule.AccessControlType);
+            Assert.Equal(FileSystemRights.FullControl, rule.FileSystemRights);
+            Assert.True(rule.IsInherited);
+        }
+    });
+
+    [WindowsFact]
+    public void RejectsOverlappingScopesAndCompetingJournalAccess() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         using var fixture = new Fixture();
         var transaction = new RouteTransaction(fixture.JournalRoot, (stage, _) =>
@@ -231,7 +249,7 @@ public sealed class StorageTests
         });
         transaction.Apply(Scope, fixture.Edits());
         Assert.Throws<RouteConflictException>(() => fixture.Transaction.Apply("other-fixture", [new(fixture.Main, Applied, Original)]));
-    }
+    });
 
     [WindowsFact]
     public void CredentialCleanupIsolatesChannelsAndKeepsReferencedBindings()
@@ -295,7 +313,7 @@ public sealed class StorageTests
 
     private sealed class Fixture : IDisposable
     {
-        private readonly string root = Directory.CreateTempSubdirectory("beebridge-storage-").FullName;
+        private readonly string root = StorageTestDirectory.Create("BeeBridge-StorageFixture-");
 
         internal Fixture()
         {
