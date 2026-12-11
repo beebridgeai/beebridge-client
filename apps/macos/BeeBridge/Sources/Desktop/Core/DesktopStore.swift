@@ -243,7 +243,7 @@ final class DesktopStore: ObservableObject {
                     catch {
                         let status = await detectCodex(observedInstall: observedInstall)
                         guard probeIsCurrent() else { return }
-                        var row = DesktopToolState(); row.installed = status.installed; row.canInstall = status.canInstall
+                        var row = DesktopToolState(); row.updateInstallation(status)
                         row.source = .conflict; row.detail = error.localizedDescription; tools[tool] = row
                         return
                     }
@@ -254,8 +254,7 @@ final class DesktopStore: ObservableObject {
             let status = await detectCodex(observedInstall: observedInstall)
             guard probeIsCurrent() else { return }
             var current = tools[tool] ?? DesktopToolState()
-            current.installed = status.installed; current.canInstall = status.canInstall
-            if status.installed || !status.canInstall { current.installPending = false }
+            current.updateInstallation(status)
             if status.installed || status.state == .unverified {
                 let accountID = session?.id
                 do {
@@ -287,9 +286,7 @@ final class DesktopStore: ObservableObject {
             defer { claudeAppDetectionTask = nil }
             let status = await installer.detectClaudeApp()
             guard observedInstall == installIDs[.claudeApp] else { return }
-            claudeApp.installed = status.installed
-            claudeApp.canInstall = status.canInstall
-            if status.installed || !status.canInstall { claudeApp.installPending = false }
+            claudeApp.updateInstallation(status)
             claudeApp.detail = claudeApp.installPending ? "等待完成系统安装，再重新检测。" : status.detail
             if status.installed { refreshClaudeDesktopGateway() }
         }

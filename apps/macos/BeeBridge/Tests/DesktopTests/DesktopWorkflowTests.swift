@@ -156,6 +156,47 @@ final class DesktopWorkflowTests: XCTestCase {
         XCTAssertNil(store.sheet)
     }
 
+    func testIntelMismatchKeepsInstallationGuidanceAndExistingCodexRecovery() async throws {
+        let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture(.x86_64)
+        defer { install.remove() }
+        let routes = route.service()
+        _ = try await routes.apply(.codex, model: "bee-model", key: "sk-SyntheticIntelRecovery")
+        let config = route.config(.codex)
+        let configured = try Data(contentsOf: config)
+        let replacement = InstallerTrace<Bool>()
+        var dependencies = install.dependencies
+        dependencies.validateCode = { _, _, architecture, _, _ in
+            XCTAssertEqual(architecture, .x86_64)
+            if replacement.values.isEmpty { throw InstallerError.wrongArchitecture }
+        }
+        try install.makeApp("Codex.app", identifier: "com.openai.codex")
+        try install.makeApp("Claude.app", identifier: "com.anthropic.claudefordesktop")
+        let store = makeStore(account, routes: routes, installer: dependencies, recordsURL: route.home.appendingPathComponent("state.json"))
+        store.start()
+        try await waitUntil { store.tools[.codex]?.source == .bee && store.claudeApp.installationUnverified }
+        for tool in [ClientTool.codex, .claude] {
+            let status = store.installState(tool.desktopInstallTarget)
+            XCTAssertEqual(status.installationDetail, InstallerOpenError.incompatibleIntelApp.localizedDescription)
+            XCTAssertEqual(store.primaryDesktopAction(for: tool), .verifyInstallation)
+            store.performDesktopAction(tool)
+            XCTAssertEqual(store.sheet, .install(tool.desktopInstallTarget))
+            store.dismissSheet()
+        }
+        store.openConflict(.codex)
+        try await waitUntil { store.canConfirmRestore(.codex) }
+        XCTAssertEqual(store.restorePreview?.source, .official)
+        store.dismissSheet()
+        replacement.append(true)
+        store.detectInstallation(.tool(.codex))
+        store.detectInstallation(.claudeApp)
+        try await waitUntil { store.tools[.codex]?.installed == true && store.claudeApp.installed == true }
+        for tool in [ClientTool.codex, .claude] {
+            XCTAssertNil(store.installState(tool.desktopInstallTarget).installationIssue)
+            XCTAssertEqual(store.primaryDesktopAction(for: tool), .openApp)
+        }
+        XCTAssertEqual(try Data(contentsOf: config), configured)
+    }
+
     func testUpgradeCanRestoreManagedCustomCLIConfigAfterTheCLIIsUninstalled() async throws {
         let account = try AccountFixture(), route = try ToolRouteFixture(), install = try InstallerFixture()
         defer { install.remove() }

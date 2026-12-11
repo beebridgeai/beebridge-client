@@ -98,6 +98,16 @@ struct DesktopToolState {
     var busy = false
     var installPending = false
 
+    private(set) var installationIssue: String?
+    var installationDetail: String { installationIssue ?? detail }
+
+    mutating func updateInstallation(_ status: InstallStatus) {
+        installed = status.installed
+        canInstall = status.canInstall
+        installationIssue = status.state == .unverified ? status.detail : nil
+        if !status.canInstall { installPending = false }
+    }
+
     var installationUnverified: Bool { installed == false && !canInstall }
     var restoresOriginalService: Bool { source == .bee && restoreDestination != .official }
 }

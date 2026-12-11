@@ -27,7 +27,7 @@ struct DesktopToolRow: View {
                 }
                 .accessibilityElement(children: .combine)
                 .help(tool == .claude && state.installed == true
-                      ? store.claudeDesktopStatus?.detail ?? gatewayStatus : state.detail)
+                      ? store.claudeDesktopStatus?.detail ?? gatewayStatus : state.installationDetail)
                 Spacer(minLength: 4)
                 if state.installed == true {
                     if compact {

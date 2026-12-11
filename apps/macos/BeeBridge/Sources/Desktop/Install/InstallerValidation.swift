@@ -14,15 +14,21 @@ enum InstallerValidation {
         run: @Sendable (InstallerProcess) async throws -> InstallerProcess.Result
     ) async throws {
         try Task.checkCancellation()
+        let executable: URL
         if identity.isDesktopApp {
             guard let bundle = Bundle(url: url),
                   let identifier = bundle.bundleIdentifier, identity.identifiers.contains(identifier),
-                  bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL" else {
+                  bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL", let main = bundle.executableURL else {
                 throw InstallerError.invalidSignature
             }
+            executable = main
+        } else {
+            executable = url
         }
-        let matches = architecture.map { $0.matches(url) } ?? !InstallerArchitecture.architectures(of: url).isEmpty
-        guard matches else { throw InstallerError.wrongArchitecture }
+        let slices = InstallerArchitecture.architectures(of: executable)
+        guard !slices.isEmpty else { throw identity.isDesktopApp ? InstallerError.invalidSignature : .wrongArchitecture }
+        let matches = architecture?.isIncluded(in: slices) ?? true
+        if !identity.isDesktopApp && !matches { throw InstallerError.wrongArchitecture }
         let requirement = requireNotarization ? identity.requirement + " and notarized" : identity.requirement
         var arguments = ["--verify", "--strict", "--all-architectures", "-R=\(requirement)"]
         if requireNotarization { arguments.append("--check-notarization") }
@@ -35,6 +41,8 @@ enum InstallerValidation {
             timeout: identity.isDesktopApp ? 120 : 30
         )
         guard try await run(request).status == 0 else { throw InstallerError.invalidSignature }
+        // Only report an incompatible app after its publisher signature has been verified.
+        guard matches else { throw InstallerError.wrongArchitecture }
     }
 
     // The Info.plist requirement binds this version to the verified code on every architecture.
@@ -174,17 +182,16 @@ enum InstallerValidation {
     static func diskImageApp(at mountPoint: URL) throws -> URL {
         let finderFiles: Set<String> = [".DS_Store", ".background", ".VolumeIcon.icns", ".fseventsd"]
         let files = FileManager.default
-        let urls = try files.contentsOfDirectory(
-            at: mountPoint, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]
-        )
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let urls = try files.contentsOfDirectory(at: mountPoint, includingPropertiesForKeys: Array(keys))
         var application: URL?
         for url in urls {
             let name = url.lastPathComponent
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let values = try url.resourceValues(forKeys: keys)
             if name == "Applications", values.isSymbolicLink == true,
                try files.destinationOfSymbolicLink(atPath: url.path) == "/Applications" { continue }
             guard values.isSymbolicLink == false else { throw InstallerError.invalidPackage }
-            if finderFiles.contains(name) { continue }
+            if finderFiles.contains(name) || (name == ".background.tiff" && values.isRegularFile == true) { continue }
             guard application == nil, values.isDirectory == true, url.pathExtension.lowercased() == "app" else {
                 throw InstallerError.invalidPackage
             }
