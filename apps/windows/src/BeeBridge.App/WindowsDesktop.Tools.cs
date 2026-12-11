@@ -57,17 +57,16 @@ internal sealed partial class WindowsDesktop
         if (request.Tool == DesktopTool.Claude) return await PreviewClaudeAsync(request, token);
         long generation = Interlocked.Read(ref accountGeneration);
         var context = PlatformContext(request.Context);
-        var models = await account.GetModelsAsync(request.KeyId, ModelProtocol.Responses, token);
-        if (request.Model != null && !models.Contains(request.Model, StringComparer.Ordinal))
+        var selection = await account.SelectModelKeyAsync(request.KeyId, ModelProtocol.Responses, token);
+        if (request.Model != null && !selection.Models.Contains(request.Model, StringComparer.Ordinal))
             throw new InvalidOperationException("所选模型当前未确认支持 Responses，请刷新模型目录。");
         EnsureSession(generation, token);
         var plan = codex.PreviewConnect(context, request.Model);
-        return new(Describe(plan), async ct =>
+        return new(Describe(plan), ct =>
         {
             EnsureSession(generation, ct);
-            var key = await account.RevealKeyAsync(request.KeyId, ct);
-            EnsureSession(generation, ct);
-            codex.ConfirmConnect(plan, key);
+            codex.ConfirmConnect(plan, selection.TakeKey(ct));
+            return Task.CompletedTask;
         });
     }
 

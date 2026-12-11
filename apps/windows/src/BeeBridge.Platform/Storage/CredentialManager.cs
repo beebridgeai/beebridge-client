@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -104,12 +105,33 @@ public sealed class CredentialManager : ISecretStore
 
     public void Delete(string name) => DeleteTarget(Target(name));
 
+    /// <summary>Clear only the selected model keys saved for one account grant.</summary>
+    public void DeletePrefix(string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        var parts = prefix.Split('/');
+        if (parts is not ["account", "model", var account, var grant, ""] ||
+            !long.TryParse(account, NumberStyles.None, CultureInfo.InvariantCulture, out long id) || id <= 0 ||
+            id.ToString(CultureInfo.InvariantCulture) != account ||
+            !Guid.TryParseExact(grant, "D", out Guid uuid) || uuid == Guid.Empty || uuid.ToString("D") != grant)
+            throw new ArgumentException("模型缓存清理需要完整的账户和授权标识。", nameof(prefix));
+        DeleteMatching(prefix, static _ => true);
+    }
+
     /// <summary>Deletes this channel's account secrets and route keys absent from the supplied references.</summary>
     public void CleanupForUninstall(IReadOnlyCollection<Guid> referencedBindings)
     {
         ArgumentNullException.ThrowIfNull(referencedBindings);
         var retained = new HashSet<Guid>(referencedBindings);
-        if (!CredEnumerate(prefix + "*", 0, out int count, out var pointer))
+        DeleteMatching("", name => name.StartsWith("account/", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("route/", StringComparison.OrdinalIgnoreCase) &&
+            Guid.TryParseExact(name[6..], "D", out var id) && !retained.Contains(id));
+    }
+
+    private void DeleteMatching(string relativePrefix, Func<string, bool> matches)
+    {
+        string targetPrefix = prefix + relativePrefix;
+        if (!CredEnumerate(targetPrefix + "*", 0, out int count, out var pointer))
         {
             int error = Marshal.GetLastPInvokeError();
             if (error == NotFound) return;
@@ -121,12 +143,8 @@ public sealed class CredentialManager : ISecretStore
             {
                 var credential = Marshal.PtrToStructure<NativeCredential>(Marshal.ReadIntPtr(pointer, i * IntPtr.Size));
                 string? target = credential.TargetName;
-                if (credential.Type != GenericCredential || target is null ||
-                    !target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-                string name = target[prefix.Length..];
-                if (name.StartsWith("account/", StringComparison.OrdinalIgnoreCase) ||
-                    (name.StartsWith("route/", StringComparison.OrdinalIgnoreCase) &&
-                        Guid.TryParseExact(name[6..], "D", out var id) && !retained.Contains(id)))
+                if (credential.Type == GenericCredential && target is not null &&
+                    target.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase) && matches(target[prefix.Length..]))
                     DeleteTarget(target);
             }
         }

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Globalization;
 using System.Text.Json;
 
@@ -58,7 +60,12 @@ public sealed class DesktopAccountService : IDisposable
                 saved = ReadState();
                 if (saved is null) return null;
                 var pat = saved.Rejected ? null : Storage(() => secretStore.Read(SecretName(saved)));
-                if (!AccountCredentialFormat.IsPat(pat)) throw new AccountException(AccountErrorCode.InvalidPat);
+                if (!AccountCredentialFormat.IsPat(pat))
+                {
+                    DeleteModelKeys(saved);
+                    throw new AccountException(AccountErrorCode.InvalidPat);
+                }
+                if (saved.Snapshot.ExpiresAt <= clock.GetUtcNow()) DeleteModelKeys(saved);
                 session = new Session(saved.Snapshot, saved.CredentialId, pat!);
                 return session.Snapshot;
             }
@@ -103,6 +110,8 @@ public sealed class DesktopAccountService : IDisposable
                         var readBack = Storage(() => secretStore.Read(SecretName(next)));
                         if (!string.Equals(readBack, token.Pat, StringComparison.Ordinal))
                             throw new AccountException(AccountErrorCode.LocalStorage);
+                        // Clear the old grant while its state is still available for a retry if deletion fails.
+                        if (previous is not null) DeleteModelKeys(previous);
                         Storage(() => AccountFiles.Write(snapshotPath, next));
                     }
                     catch (AccountException)
@@ -156,6 +165,7 @@ public sealed class DesktopAccountService : IDisposable
                 var state = saved ?? ReadState();
                 if (state is null) return;
                 cache.Purge(state.Snapshot.Id, state.CredentialId);
+                DeleteModelKeys(state);
                 Storage(() => secretStore.Delete(SecretName(state)));
                 Storage(() => File.Delete(snapshotPath));
                 saved = null;
@@ -198,18 +208,89 @@ public sealed class DesktopAccountService : IDisposable
         return ReadAccountAsync(context, token => api.ReadKeysAsync(context.Session.Pat, clock.GetUtcNow(), () => Check(context, token), token), ct);
     }
 
-    public Task<string> RevealKeyAsync(long keyId, CancellationToken ct = default)
-    {
-        var context = Begin(ct);
-        return ReadAccountAsync(context, token => api.RevealKeyAsync(context.Session.Pat, keyId, token), ct);
-    }
+    public Task<string> RevealKeyAsync(long keyId, CancellationToken ct = default) =>
+        VerifySelectedKeyAsync(keyId, ct, async (_, key, _) =>
+        {
+            // Standalone foreground reveal checks /v1/models as well as the PAT's reveal permission.
+            // Protocol choice belongs to the tool; an authenticated empty catalog is valid here.
+            await api.ValidateModelKeyAsync(key, ct).ConfigureAwait(false);
+            return key;
+        });
 
-    public async Task<IReadOnlyList<string>> GetModelsAsync(long keyId, ModelProtocol protocol, CancellationToken ct = default)
+    public async Task<IReadOnlyList<string>> GetModelsAsync(long keyId, ModelProtocol protocol, CancellationToken ct = default) =>
+        (await SelectModelKeyAsync(keyId, protocol, ct).ConfigureAwait(false)).Models;
+
+    public Task<SelectedModelKey> SelectModelKeyAsync(long keyId, ModelProtocol protocol, CancellationToken ct = default)
     {
         if (!Enum.IsDefined(protocol)) throw new AccountException(AccountErrorCode.InvalidKeySelection);
-        var context = Begin(ct);
-        var key = await ReadAccountAsync(context, token => api.RevealKeyAsync(context.Session.Pat, keyId, token), ct).ConfigureAwait(false);
-        return await ReadAccountAsync(context, token => api.ReadModelsAsync(key, protocol, () => Check(context, token), token), ct).ConfigureAwait(false);
+        return VerifySelectedKeyAsync(keyId, ct, async (context, key, order) =>
+        {
+            var models = await api.ReadModelsAsync(key, protocol, () => Check(context, ct), ct).ConfigureAwait(false);
+            // Keep only a digest in the selection; read the checked credential from CredMan on confirmation.
+            var digest = SHA256.HashData(Encoding.ASCII.GetBytes(key));
+            return new SelectedModelKey(models, token =>
+            {
+                lock (gate)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    CheckModelSelection(context, order, token);
+                    var cached = Storage(() => secretStore.Read(ModelKeyName(context.Session, keyId)));
+                    if (cached is null || !CryptographicOperations.FixedTimeEquals(digest, SHA256.HashData(Encoding.ASCII.GetBytes(cached))))
+                        throw new AccountException(AccountErrorCode.InvalidKeySelection);
+                    return cached;
+                }
+            });
+        });
+    }
+
+    private async Task<T> VerifySelectedKeyAsync<T>(long keyId, CancellationToken ct, Func<Context, string, long, Task<T>> verify)
+    {
+        if (keyId <= 0) throw new AccountException(AccountErrorCode.InvalidKeySelection);
+        Context context;
+        long order;
+        lock (gate)
+        {
+            context = Begin(ct);
+            order = ++context.Session.ModelOrder;
+        }
+        var name = ModelKeyName(context.Session, keyId);
+        try
+        {
+            var key = await ReadAccountAsync(context, token => api.RevealKeyAsync(context.Session.Pat, keyId, token), ct).ConfigureAwait(false);
+            CheckModelSelection(context, order, ct);
+            var value = await verify(context, key, order).ConfigureAwait(false);
+            lock (gate)
+            {
+                CheckModelSelection(context, order, ct);
+                Storage(() => secretStore.Write(name, key));
+                if (!string.Equals(Storage(() => secretStore.Read(name)), key, StringComparison.Ordinal))
+                    throw new AccountException(AccountErrorCode.LocalStorage);
+                return value;
+            }
+        }
+        catch (AccountException error) when (!error.RequiresReconnect && error.Code != AccountErrorCode.ScopeDenied)
+        {
+            lock (gate)
+            {
+                // A refusal invalidates even an earlier verified selection of this key. Never use disk as a fallback.
+                Check(context, ct);
+                if (error.Code == AccountErrorCode.ModelKeyRejected || context.Session.ModelOrder == order)
+                {
+                    context.Session.ModelOrder++;
+                    Storage(() => secretStore.Delete(name));
+                }
+                throw;
+            }
+        }
+    }
+
+    private void CheckModelSelection(Context context, long order, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            Check(context, ct);
+            if (context.Session.ModelOrder != order) throw new OperationCanceledException();
+        }
     }
 
     public Task<UsageReport> GetOverviewAsync(CancellationToken ct = default) => ReadUsageAsync(UsageRange.Last7Days, null, ct);
@@ -322,6 +403,15 @@ public sealed class DesktopAccountService : IDisposable
         {
             Check(context, ct);
             if (e.RequiresReconnect) Invalidate(context, ct);
+            else if (e.Code == AccountErrorCode.ScopeDenied)
+            {
+                lock (gate)
+                {
+                    Check(context, ct);
+                    context.Session.ModelOrder++;
+                    DeleteModelKeys(saved!);
+                }
+            }
             throw;
         }
         Check(context, ct);
@@ -340,8 +430,12 @@ public sealed class DesktopAccountService : IDisposable
         {
             CheckAttempt(context.Generation, ct);
             if (!ReferenceEquals(session, context.Session)) throw new OperationCanceledException();
-            if (context.Session.Invalid || context.Session.Snapshot.ExpiresAt <= clock.GetUtcNow())
+            if (context.Session.Invalid) throw new AccountException(AccountErrorCode.InvalidPat);
+            if (context.Session.Snapshot.ExpiresAt <= clock.GetUtcNow())
+            {
+                DeleteModelKeys(saved!);
                 throw new AccountException(AccountErrorCode.InvalidPat);
+            }
         }
     }
 
@@ -359,6 +453,7 @@ public sealed class DesktopAccountService : IDisposable
                 try { Storage(() => AccountFiles.Write(snapshotPath, rejected)); }
                 catch (AccountException) { }
                 TryDeleteSecret(previous);
+                DeleteModelKeys(rejected);
             }
         }
     }
@@ -373,6 +468,15 @@ public sealed class DesktopAccountService : IDisposable
     });
 
     private static string SecretName(AccountState state) => $"account/pat/{state.Snapshot.Id.ToString(CultureInfo.InvariantCulture)}/{state.CredentialId:D}";
+
+    private static string ModelKeyPrefix(long accountId, Guid credentialId) =>
+        FormattableString.Invariant($"account/model/{accountId}/{credentialId:D}/");
+
+    private static string ModelKeyName(Session session, long keyId) =>
+        ModelKeyPrefix(session.Snapshot.Id, session.CredentialId) + keyId.ToString(CultureInfo.InvariantCulture);
+
+    private void DeleteModelKeys(AccountState state) =>
+        Storage(() => secretStore.DeletePrefix(ModelKeyPrefix(state.Snapshot.Id, state.CredentialId)));
 
     private void TryDeleteSecret(AccountState state)
     {
@@ -427,6 +531,7 @@ public sealed class DesktopAccountService : IDisposable
         internal string Pat { get; } = pat;
         internal bool Invalid { get; set; }
         internal int UsageEpoch { get; set; }
+        internal long ModelOrder { get; set; }
     }
 
     private readonly record struct Context(Session Session, long Generation);

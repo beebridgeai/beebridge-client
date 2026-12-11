@@ -259,6 +259,16 @@ public sealed class StorageTests
             Assert.Equal(releaseFixture, release.Read(unused));
             Assert.Null(release.Read(kept));
             Assert.Throws<ArgumentException>(() => preview.Read(kept.ToUpperInvariant()));
+            string modelScope = $"account/model/101/{Guid.NewGuid():D}/";
+            string otherGrant = $"account/model/101/{Guid.NewGuid():D}/1";
+            preview.Write(modelScope + "1", previewFixture);
+            preview.Write(otherGrant, previewFixture);
+            release.Write(modelScope + "1", releaseFixture);
+            Assert.Throws<ArgumentException>(() => preview.DeletePrefix("account/model/101/"));
+            preview.DeletePrefix(modelScope);
+            Assert.Null(preview.Read(modelScope + "1"));
+            Assert.Equal(previewFixture, preview.Read(otherGrant));
+            Assert.Equal(releaseFixture, release.Read(modelScope + "1"));
             preview.CleanupForUninstall([retained]);
             preview.CleanupForUninstall([retained]);
             Assert.Equal(previewFixture, preview.Read(kept));

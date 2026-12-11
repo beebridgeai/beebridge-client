@@ -75,16 +75,8 @@ internal sealed partial class AccountApi(DesktopHttp http)
     internal async Task<IReadOnlyList<string>> ReadModelsAsync(string key, ModelProtocol protocol, Action checkSession, CancellationToken ct)
     {
         if (!Enum.IsDefined(protocol)) throw new AccountException(AccountErrorCode.InvalidKeySelection);
-        var response = await http.SendAsync(DesktopHttp.Resource, "/v1/models", ct, key).ConfigureAwait(false);
+        var catalog = await ReadKeyCatalogAsync(key, ct).ConfigureAwait(false);
         checkSession();
-        switch (response.Status)
-        {
-            case 401 or 402 or 403: throw new AccountException(AccountErrorCode.ModelKeyRejected);
-            case 429 or >= 500: throw new AccountException(AccountErrorCode.Unavailable);
-            case < 200 or >= 300: throw new AccountException(AccountErrorCode.RequestRejected);
-        }
-        if (response.Oversized || !response.IsJson) throw new AccountException(AccountErrorCode.InvalidResponse);
-        var catalog = AccountModelCatalog.Read(response.Body, key);
         if (catalog.Rows.Count == 0) return Array.Empty<string>();
         AccountModelCatalog? pricing = null;
         if (protocol == ModelProtocol.Responses && catalog.Rows.Values.Any(types => types is null))
@@ -97,6 +89,22 @@ internal sealed partial class AccountApi(DesktopHttp http)
             catch (AccountException) { }
         }
         return catalog.VerifiedModels(protocol, pricing);
+    }
+
+    internal async Task ValidateModelKeyAsync(string key, CancellationToken ct) =>
+        _ = await ReadKeyCatalogAsync(key, ct).ConfigureAwait(false);
+
+    private async Task<AccountModelCatalog> ReadKeyCatalogAsync(string key, CancellationToken ct)
+    {
+        var response = await http.SendAsync(DesktopHttp.Resource, "/v1/models", ct, key).ConfigureAwait(false);
+        switch (response.Status)
+        {
+            case 401 or 402 or 403: throw new AccountException(AccountErrorCode.ModelKeyRejected);
+            case 429 or >= 500: throw new AccountException(AccountErrorCode.Unavailable);
+            case < 200 or >= 300: throw new AccountException(AccountErrorCode.RequestRejected);
+        }
+        if (response.Oversized || !response.IsJson) throw new AccountException(AccountErrorCode.InvalidResponse);
+        return AccountModelCatalog.Read(response.Body, key);
     }
 
     private async Task<T> ReadAsync<T>(string path, string? pat, CancellationToken ct, HttpMethod? method = null,

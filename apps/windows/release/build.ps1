@@ -70,7 +70,7 @@ if ($LASTEXITCODE -ne 0 -or ($compilerVersion -join "`n") -notmatch '\b7\.1\.1(?
 $windowsRoot = Split-Path -Parent $PSScriptRoot
 $rid = "win-$Architecture"
 $machine = @{ x64 = 0x8664; arm64 = 0xaa64 }[$Architecture]
-Assert-PeMachine (Get-Command dotnet -CommandType Application).Source $machine
+Assert-PeMachine (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source $machine
 $artifacts = Join-Path $windowsRoot 'artifacts'
 $destination = Join-Path $artifacts "$Channel-$Version-$Architecture"
 if (Test-Path -LiteralPath $destination) { throw "Output already exists at $destination." }

@@ -94,6 +94,16 @@ internal sealed class AccountFixture : IDisposable
         public string? Read(string name) => Values.GetValueOrDefault(name);
         public void Write(string name, string value) => Values[name] = value;
         public void Delete(string name) => Values.TryRemove(name, out _);
+
+        internal bool FailModelCleanup { get; set; }
+        public void DeletePrefix(string prefix)
+        {
+            if (prefix.Split('/') is not ["account", "model", var account, var grant, ""] ||
+                !long.TryParse(account, out var id) || id <= 0 || !Guid.TryParseExact(grant, "D", out var auth) || auth == Guid.Empty ||
+                prefix != FormattableString.Invariant($"account/model/{id}/{auth:D}/")) throw new ArgumentException(nameof(prefix));
+            if (FailModelCleanup) throw new IOException("Injected fixture failure");
+            foreach (var name in Values.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal))) Delete(name);
+        }
     }
 
     internal sealed class TestClock(DateTimeOffset first) : TimeProvider

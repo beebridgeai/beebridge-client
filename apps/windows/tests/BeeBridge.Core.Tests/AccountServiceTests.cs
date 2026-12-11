@@ -158,8 +158,13 @@ public sealed class AccountServiceTests
         rejected = true;
         Assert.Equal(AccountErrorCode.ModelKeyRejected,
             (await Assert.ThrowsAsync<AccountException>(() => service.GetModelsAsync(1, ModelProtocol.Responses))).Code);
-        Assert.Equal("sk-" + AccountFixture.Key, await service.RevealKeyAsync(1));
+        Assert.Equal(AccountErrorCode.ModelKeyRejected, (await Assert.ThrowsAsync<AccountException>(() => service.RevealKeyAsync(1))).Code);
         Assert.Equal(AccountFixture.PatA, Assert.Single(fixture.Secrets.Values).Value);
+        rejected = false;
+        Assert.Equal("sk-" + AccountFixture.Key, await service.RevealKeyAsync(1));
+        Assert.Equal(2, fixture.Secrets.Values.Count);
+        Assert.Contains(AccountFixture.PatA, fixture.Secrets.Values.Values);
+        Assert.Contains("sk-" + AccountFixture.Key, fixture.Secrets.Values.Values);
     }
 
     [Fact]
