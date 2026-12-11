@@ -3,13 +3,12 @@ import CoreServices
 import SwiftUI
 
 @MainActor
-final class DesktopDelegate: NSObject, NSApplicationDelegate {
+final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     let store: DesktopStore
+    @Published private(set) var pendingConnectionCenterRequest: UUID?
 
     private let currentLaunchEvent: () -> NSAppleEventDescriptor?
     private let stayInMenuBar: () -> Void
-    private var openConnectionCenter: (() -> Void)?
-    private var connectionCenterRequested = false
 
     override convenience init() {
         self.init(store: DesktopStore(), currentLaunchEvent: { NSAppleEventManager.shared().currentAppleEvent },
@@ -41,20 +40,16 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    func setConnectionCenterAction(_ action: @escaping () -> Void) {
-        openConnectionCenter = action
-        openRequestedConnectionCenter()
-    }
-
     private func requestConnectionCenter() {
-        connectionCenterRequested = true
-        openRequestedConnectionCenter()
+        if pendingConnectionCenterRequest == nil {
+            pendingConnectionCenterRequest = UUID()
+        }
     }
 
-    private func openRequestedConnectionCenter() {
-        guard connectionCenterRequested, let openConnectionCenter else { return }
-        connectionCenterRequested = false
-        openConnectionCenter()
+    func openRequestedConnectionCenter(_ open: () -> Void) {
+        guard pendingConnectionCenterRequest != nil else { return }
+        pendingConnectionCenterRequest = nil
+        open()
     }
 
     private func launchedAtLogin() -> Bool {
@@ -73,38 +68,15 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
 @main
 struct BeeBridgeApplication: App {
     @NSApplicationDelegateAdaptor(DesktopDelegate.self) private var delegate
+    @State private var menuInserted = true
 
     var body: some Scene {
         // Keep the menu extra first so SwiftUI has no default window to open on macOS 14.
-        MenuBarExtra {
+        MenuBarExtra(isInserted: $menuInserted) {
             DesktopMenuView(store: delegate.store)
                 .preferredColorScheme(.light)
                 .onAppear { delegate.store.menuOpened() }
         } label: {
-            DesktopMenuBarLabel(delegate: delegate)
-        }
-        .menuBarExtraStyle(.window)
-        Settings {
-            DesktopSettingsView(store: delegate.store)
-                .preferredColorScheme(.light)
-        }
-        Window("蜂桥", id: "main") {
-            DesktopWindowView(store: delegate.store)
-                .frame(minWidth: 720, minHeight: 490)
-                .preferredColorScheme(.light)
-        }
-        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
-        .defaultSize(width: 1060, height: 720)
-    }
-}
-
-@MainActor
-private struct DesktopMenuBarLabel: View {
-    let delegate: DesktopDelegate
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Group {
             if let image = DesktopMark.menuBarImage {
                 Image(nsImage: image)
                     .renderingMode(.template)
@@ -113,14 +85,32 @@ private struct DesktopMenuBarLabel: View {
                 Text("蜂桥")
             }
         }
-        .onAppear {
-            let openWindow = openWindow
-            delegate.setConnectionCenterAction {
-                DispatchQueue.main.async {
-                    NSApp.setActivationPolicy(.regular)
-                    NSApp.activate()
-                    openWindow(id: "main")
-                }
+        .menuBarExtraStyle(.window)
+        Settings {
+            DesktopSettingsView(store: delegate.store)
+                .preferredColorScheme(.light)
+        }
+        ConnectionCenterScene(delegate: delegate)
+    }
+}
+
+private struct ConnectionCenterScene: Scene {
+    @ObservedObject var delegate: DesktopDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Scene {
+        Window("蜂桥", id: "main") {
+            DesktopWindowView(store: delegate.store)
+                .frame(minWidth: 720, minHeight: 490)
+                .preferredColorScheme(.light)
+        }
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .defaultSize(width: 1060, height: 720)
+        .onChange(of: delegate.pendingConnectionCenterRequest, initial: true) {
+            delegate.openRequestedConnectionCenter {
+                NSApp.setActivationPolicy(.regular)
+                NSApp.activate()
+                openWindow(id: "main")
             }
         }
     }
