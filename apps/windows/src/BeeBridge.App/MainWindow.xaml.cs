@@ -1,0 +1,441 @@
+using BeeBridge.Core;
+using BeeBridge.Platform;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using WinRT.Interop;
+
+namespace BeeBridge.App;
+
+public sealed partial class MainWindow : Window
+{
+    private readonly IWindowsDesktop desktop;
+    private readonly Action exit;
+    private readonly TaskCompletionSource loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly HashSet<Task> refreshes = [];
+    private HomeView? home;
+    private CancellationTokenSource? refresh;
+    private CancellationTokenSource? operation;
+    private Task operationTask = Task.CompletedTask;
+    private ContentDialog? activeDialog;
+    private string? progress;
+    private bool committing;
+    private bool refreshAfterOperation;
+    private bool redetectOnActivation;
+    private bool renderingSettings;
+    private bool initialized;
+    private bool stopping;
+    private KeyChoice? claudeImportKey;
+
+    internal MainWindow(IWindowsDesktop desktop, Action exit)
+    {
+        this.desktop = desktop;
+        this.exit = exit;
+        InitializeComponent();
+        Root.Loaded += (_, _) => loaded.TrySetResult();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated || !redetectOnActivation) return;
+            redetectOnActivation = false;
+            Refresh(readHome: true);
+        };
+        Handle = WindowNative.GetWindowHandle(this);
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var scale = TrayIcon.WindowScale(Handle);
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(
+            Math.Min((int)(940 * scale), area.Width), Math.Min((int)(760 * scale), area.Height)));
+        Navigation.SelectedItem = HomeNav;
+        PeriodPicker.SelectedIndex = 0;
+    }
+
+    internal nint Handle { get; }
+    private bool SignedIn => home?.Account is not null;
+
+    internal void Initialize()
+    {
+        if (initialized) return;
+        initialized = true;
+        Refresh(readHome: true);
+    }
+
+    internal void ShowWindow()
+    {
+        if (stopping) return;
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+            presenter.Restore();
+        Activate();
+        if (!AppWindow.IsVisible) AppWindow.Show();
+        Initialize();
+    }
+
+    internal void SetTrayUnavailable(bool unavailable) => TrayUnavailableNotice.IsOpen = unavailable;
+
+    internal void HideToTray()
+    {
+        SetTrayUnavailable(false);
+        CancelOperation();
+        AppWindow.Hide();
+    }
+
+    internal async Task StopAsync()
+    {
+        stopping = true;
+        CancelRefresh();
+        CancelOperation();
+        await operationTask;
+        await Task.WhenAll(refreshes.ToArray());
+    }
+
+    internal string ToolActionLabel(DesktopTool tool) => ToolCardFor(tool)?.Installed == false
+        ? $"安装 {ToolName(tool)}" : $"打开 {ToolName(tool)}";
+
+    private static string ToolName(DesktopTool tool) => tool == DesktopTool.Codex ? "Codex" : "Claude";
+    private ToolCard? ToolCardFor(DesktopTool tool) => tool == DesktopTool.Codex ? home?.Codex : home?.Claude;
+
+    internal void HandleTrayCommand(TrayCommand command)
+    {
+        switch (command)
+        {
+            case TrayCommand.Show:
+                ShowWindow();
+                Navigation.SelectedItem = HomeNav;
+                break;
+            case TrayCommand.Usage:
+                ShowWindow();
+                Navigation.SelectedItem = UsageNav;
+                break;
+            case TrayCommand.Settings:
+                ShowWindow();
+                Navigation.SelectedItem = SettingsNav;
+                break;
+            case TrayCommand.Codex: _ = LaunchToolAsync(DesktopTool.Codex); break;
+            case TrayCommand.Claude: _ = LaunchToolAsync(DesktopTool.Claude); break;
+            case TrayCommand.Terminal: _ = OpenTerminalAsync(); break;
+            case TrayCommand.SetupCodex: _ = ManageFromTrayAsync(DesktopTool.Codex, restore: false); break;
+            case TrayCommand.SetupClaude: _ = ManageFromTrayAsync(DesktopTool.Claude, restore: false); break;
+            case TrayCommand.RestoreCodex: _ = ManageFromTrayAsync(DesktopTool.Codex, restore: true); break;
+            case TrayCommand.RestoreClaude: _ = ManageFromTrayAsync(DesktopTool.Claude, restore: true); break;
+            case TrayCommand.Exit: exit(); break;
+        }
+    }
+
+    private Task ManageFromTrayAsync(DesktopTool tool, bool restore)
+    {
+        ShowWindow();
+        Navigation.SelectedItem = HomeNav;
+        return restore ? RestoreAsync(tool) : SetupAsync(tool);
+    }
+
+    private void NavigationChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (!initialized) return;
+        HomePage.Visibility = VisibilityFor(Equals(args.SelectedItem, HomeNav));
+        UsagePage.Visibility = VisibilityFor(Equals(args.SelectedItem, UsageNav));
+        SettingsPage.Visibility = VisibilityFor(Equals(args.SelectedItem, SettingsNav));
+        PageScroll.ChangeView(null, 0, null, disableAnimation: true);
+        Refresh();
+    }
+
+    private void RefreshClicked(object sender, RoutedEventArgs args) => Refresh(readHome: true);
+    private void ViewUsageClicked(object sender, RoutedEventArgs args) => Navigation.SelectedItem = UsageNav;
+    private void PeriodChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (initialized && Equals(Navigation.SelectedItem, UsageNav)) Refresh();
+    }
+
+    private void Refresh(bool readHome = false)
+    {
+        if (stopping) return;
+        if (operation is not null)
+        {
+            refreshAfterOperation = true;
+            return;
+        }
+        CancelRefresh();
+        var source = new CancellationTokenSource();
+        refresh = source;
+        var task = ReadPageAsync(source, readHome);
+        if (!task.IsCompleted)
+        {
+            refreshes.Add(task);
+            _ = ForgetRefreshAsync(task);
+        }
+    }
+
+    private async Task ForgetRefreshAsync(Task task)
+    {
+        try { await task; }
+        finally { refreshes.Remove(task); }
+    }
+
+    private async Task ReadPageAsync(CancellationTokenSource source, bool readHome)
+    {
+        var token = source.Token;
+        bool isUsage = Equals(Navigation.SelectedItem, UsageNav);
+        bool needsWeek = Equals(Navigation.SelectedItem, HomeNav);
+        try
+        {
+            if (isUsage) ClearUsage("正在读取用量…");
+            UpdateActivity();
+            if (readHome || home is null)
+            {
+                var result = await desktop.ReadHomeAsync(token);
+                token.ThrowIfCancellationRequested();
+                home = result;
+                if (!SignedIn) ClearAccountUsage();
+                RenderHome();
+            }
+            if (!SignedIn)
+            {
+                if (isUsage) ClearUsage("连接蜂桥账户后即可查看用量。");
+                return;
+            }
+            if (needsWeek)
+            {
+                WeekAmount.Text = "—";
+                SetText(WeekNotice, "正在读取近七天消费…");
+                var result = await desktop.ReadUsageAsync(UsagePeriod.Week, token);
+                token.ThrowIfCancellationRequested();
+                WeekAmount.Text = result.Amount;
+                SetText(WeekNotice, result.Notice);
+            }
+            else if (isUsage)
+            {
+                var result = await desktop.ReadUsageAsync(SelectedPeriod, token);
+                token.ThrowIfCancellationRequested();
+                RenderUsage(result);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (ReferenceEquals(refresh, source) && !stopping)
+            {
+                if (isUsage) ClearUsage("已停止读取。请选择时窗或点击刷新。");
+                if (needsWeek) SetText(WeekNotice, "已停止读取近七天消费。");
+                if (home is null) AccountName.Text = "请刷新以读取账户状态。";
+            }
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            var message = UserMessage(error);
+            if (RequiresReconnect(error)) InvalidateAccount(message);
+            if (isUsage) ClearUsage(message);
+            else if (needsWeek && home is not null) SetText(WeekNotice, message);
+            else Notify(message, InfoBarSeverity.Error);
+            if (home is null) AccountName.Text = "请刷新以读取账户状态。";
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(refresh, source)) refresh = null;
+            source.Dispose();
+            if (!stopping) UpdateActivity();
+        }
+    }
+
+    private void RenderHome()
+    {
+        if (home is not { } view) return;
+        AccountName.Text = view.Account ?? (view.Notice is null ? "尚未连接" : "账户未连接");
+        Balance.Text = view.Account is null ? "—" : view.Balance;
+        SetText(AccountNotice, view.Notice);
+        CodexStatus.Text = view.Codex.Current;
+        ClaudeStatus.Text = view.Claude.Current;
+        SetText(CodexNotice, view.Codex.Notice);
+        SetText(ClaudeNotice, view.Claude.Notice);
+        CodexOpen.Content = ToolActionLabel(DesktopTool.Codex);
+        ClaudeOpen.Content = ToolActionLabel(DesktopTool.Claude);
+        renderingSettings = true;
+        try { StartAtLogin.IsOn = view.StartAtLogin; }
+        finally { renderingSettings = false; }
+        UpdateActivity();
+    }
+
+    private Task RunOperationAsync(Func<CancellationToken, Task> action, string? status = null)
+    {
+        if (stopping || operation is not null) return Task.CompletedTask;
+        operation = new CancellationTokenSource();
+        SetProgress(status);
+        return operationTask = RunAsync(operation);
+
+        async Task RunAsync(CancellationTokenSource source)
+        {
+            try { await action(source.Token); }
+            catch (OperationCanceledException) when (source.IsCancellationRequested || stopping) { }
+            catch (Exception error) when (!stopping && !source.IsCancellationRequested)
+            {
+                var message = UserMessage(error);
+                if (RequiresReconnect(error)) InvalidateAccount(message);
+                Notify(message, InfoBarSeverity.Error);
+                ShowWindow();
+            }
+            catch (Exception) when (stopping || source.IsCancellationRequested) { }
+            finally
+            {
+                operation = null;
+                source.Dispose();
+                if (!stopping)
+                {
+                    SetProgress(null);
+                    if (refreshAfterOperation)
+                    {
+                        refreshAfterOperation = false;
+                        Refresh(readHome: true);
+                    }
+                }
+            }
+        }
+    }
+
+    private void CancelRefresh() => refresh?.Cancel();
+
+    private void CancelOperation()
+    {
+        if (committing) return;
+        operation?.Cancel();
+        activeDialog?.Hide();
+    }
+
+    private void CancelWorkClicked(object sender, RoutedEventArgs args)
+    {
+        if (operation is not null) CancelOperation();
+        else CancelRefresh();
+    }
+
+    private void SetProgress(string? value)
+    {
+        progress = value;
+        UpdateActivity();
+    }
+
+    private void UpdateActivity()
+    {
+        var work = operation is not null ? progress : refresh is not null ? "正在同步…" : null;
+        WorkStatus.Visibility = VisibilityFor(work is not null);
+        WorkText.Text = work ?? "";
+        WorkSpinner.IsActive = work is not null;
+        CancelWork.Visibility = VisibilityFor(!committing);
+        bool idle = operation is null;
+        ConnectButton.Visibility = VisibilityFor(!SignedIn);
+        ConnectButton.Content = home?.Notice is null ? "连接账户" : "重新连接账户";
+        ConnectButton.IsEnabled = idle && (home is not null || refresh is null);
+        DisconnectButton.Visibility = VisibilityFor(SignedIn || home?.Notice is not null);
+        DisconnectButton.IsEnabled = idle;
+        ViewUsageButton.IsEnabled = SignedIn;
+        CodexOpen.IsEnabled = ClaudeOpen.IsEnabled = idle && (home is not null || refresh is null);
+        CodexSetup.IsEnabled = idle && SignedIn;
+        ClaudeSetup.IsEnabled = idle && SignedIn && home?.Claude.Installed == true;
+        CodexRestore.IsEnabled = ClaudeRestore.IsEnabled = idle;
+        StartAtLogin.IsEnabled = idle && home is not null;
+    }
+
+    private void ClearAccountUsage()
+    {
+        claudeImportKey = null;
+        WeekAmount.Text = "—";
+        SetText(WeekNotice, null);
+        ClearUsage("连接蜂桥账户后即可查看用量。");
+    }
+
+    private void InvalidateAccount(string message)
+    {
+        CancelRefresh();
+        if (home is not null) home = home with { Account = null, Balance = "—", Notice = message };
+        ClearAccountUsage();
+        RenderHome();
+    }
+
+    private async void ConnectClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(async token =>
+    {
+        CancelRefresh();
+        ClearAccountUsage();
+        Feedback.IsOpen = false;
+        refreshAfterOperation = true;
+        await desktop.ConnectAsync(token);
+        if (!stopping && !token.IsCancellationRequested) ShowWindow();
+    }, "请在系统浏览器中完成蜂桥授权。");
+
+    private async void DisconnectClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(async token =>
+    {
+        if (!await ConfirmAsync("断开蜂桥账户", "此操作清除本机账户授权和用量。已接入的工具仍可使用，也可以离线恢复原配置。", "断开账户", token)) return;
+        CancelRefresh();
+        ClearAccountUsage();
+        refreshAfterOperation = true;
+        desktop.Disconnect();
+        if (home is not null) home = home with { Account = null, Balance = "—", Notice = null };
+        RenderHome();
+        Notify("已断开蜂桥账户。", InfoBarSeverity.Success);
+    });
+
+    private Task LaunchToolAsync(DesktopTool tool) => RunOperationAsync(_ => LaunchToolCoreAsync(tool));
+
+    private async Task LaunchToolCoreAsync(DesktopTool tool)
+    {
+        if (ToolCardFor(tool)?.Installed == false)
+        {
+            desktop.OpenDownload(tool);
+            redetectOnActivation = true;
+        }
+        else await desktop.OpenAsync(tool);
+    }
+
+    private Task OpenTerminalAsync() => RunOperationAsync(_ =>
+    {
+        desktop.OpenCodexTerminal(desktop.ReadCodexContext());
+        return Task.CompletedTask;
+    });
+
+    private async void CodexOpenClicked(object sender, RoutedEventArgs args) => await LaunchToolAsync(DesktopTool.Codex);
+    private async void ClaudeOpenClicked(object sender, RoutedEventArgs args) => await LaunchToolAsync(DesktopTool.Claude);
+    private async void TerminalClicked(object sender, RoutedEventArgs args) => await OpenTerminalAsync();
+    private async void ConsoleClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(_ =>
+    {
+        desktop.OpenConsole();
+        return Task.CompletedTask;
+    });
+    private void ExitClicked(object sender, RoutedEventArgs args) => exit();
+
+    private void StartAtLoginChanged(object sender, RoutedEventArgs args)
+    {
+        if (renderingSettings || stopping || home is not { } view || view.StartAtLogin == StartAtLogin.IsOn) return;
+        CancelRefresh(); // An older read must not roll back the setting in the UI.
+        try
+        {
+            desktop.SetStartAtLogin(StartAtLogin.IsOn);
+            home = view with { StartAtLogin = StartAtLogin.IsOn };
+        }
+        catch (Exception error)
+        {
+            Notify(UserMessage(error), InfoBarSeverity.Error);
+            RenderHome();
+        }
+    }
+
+    private void Notify(string text, InfoBarSeverity severity)
+    {
+        Feedback.Message = text;
+        Feedback.Severity = severity;
+        Feedback.IsOpen = true;
+    }
+
+    private static Visibility VisibilityFor(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private static void SetText(TextBlock field, string? value)
+    {
+        field.Text = value ?? "";
+        field.Visibility = VisibilityFor(!string.IsNullOrEmpty(value));
+    }
+
+    private static bool RequiresReconnect(Exception error) => error is AccountException { RequiresReconnect: true }
+        or UsageException { RequiresReconnect: true };
+
+    private static string UserMessage(Exception error) => error switch
+    {
+        AccountException or UsageException => error.Message,
+        InvalidOperationException or IOException or UnauthorizedAccessException
+            when error.Message.Any(character => character is >= '\u4e00' and <= '\u9fff') => error.Message,
+        UnauthorizedAccessException => "Windows 拒绝访问所需的设置或文件。请检查权限后重试。",
+        OperationCanceledException => "状态已变化，请刷新后重试。",
+        _ => "操作未完成，请刷新后重试。"
+    };
+}

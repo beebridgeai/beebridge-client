@@ -1,6 +1,6 @@
 # BeeBridge 客户端
 
-蜂桥的 macOS 原生连接工具。在连接中心或菜单栏安装 Codex 和 Claude Desktop，用蜂桥或原有配置打开桌面应用，并查看余额和用量。
+蜂桥的桌面连接工具。macOS 提供原生客户端，Windows 11 的 WinUI 3 客户端正在进行双架构验收。在连接中心或菜单栏安装 Codex 和 Claude Desktop，用蜂桥或原有配置打开桌面应用，并查看余额和用量。
 
 ## 关于蜂桥 AI
 
@@ -8,7 +8,7 @@
 
 ## 获取
 
-支持 macOS 14 或更新版本。可在 GitHub Releases 下载已签名并经 Apple 公证的 Universal 2 安装包，适用于 Apple Silicon 和 Intel。[发行页面](https://github.com/beebridgeai/beebridge-client/releases)
+macOS 版支持 macOS 14 或更新版本。可在 GitHub Releases 下载已签名并经 Apple 公证的 Universal 2 安装包，适用于 Apple Silicon 和 Intel。[发行页面](https://github.com/beebridgeai/beebridge-client/releases)
 
 ## 授权登录
 
@@ -68,7 +68,7 @@ open apps/macos/BeeBridge/BeeBridge.xcodeproj
 | 平台 | 状态 |
 | --- | --- |
 | macOS | 已提供连接中心、菜单栏、账户与用量、工具配置和恢复的源码以及测试。 |
-| Windows | 预留 `apps/windows/`，已记录首批适配范围。[Windows 开发说明](apps/windows/README.md) |
+| Windows | Windows 11 x64、ARM64 客户端源码、构建和验收说明。[Windows 开发说明](apps/windows/README.md) |
 | iOS、Android | 路线图。确定移动端使用场景后分别建立 `apps/ios/`、`apps/android/`。 |
 
 客户端变更通过本仓库的 pull request 合入。报告问题时可附系统和客户端版本、复现步骤与脱敏结果。账户授权、数据口径和平台差异在协议文档中维护。[客户端协议](docs/client-contract.md)

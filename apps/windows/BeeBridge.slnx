@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BeeBridge.Core/BeeBridge.Core.csproj" />
+    <Project Path="src/BeeBridge.Platform/BeeBridge.Platform.csproj" />
+    <Project Path="src/BeeBridge.App/BeeBridge.App.csproj" />
+    <Project Path="src/BeeBridge.Credential/BeeBridge.Credential.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BeeBridge.Core.Tests/BeeBridge.Core.Tests.csproj" />
+    <Project Path="tests/BeeBridge.Tests/BeeBridge.Tests.csproj" />
+  </Folder>
+</Solution>

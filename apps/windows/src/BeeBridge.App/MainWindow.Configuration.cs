@@ -1,0 +1,530 @@
+using System.Text;
+using BeeBridge.Platform;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.Storage.Pickers;
+
+namespace BeeBridge.App;
+
+public sealed partial class MainWindow
+{
+    private async void CodexSetupClicked(object sender, RoutedEventArgs args) => await SetupAsync(DesktopTool.Codex);
+    private async void ClaudeSetupClicked(object sender, RoutedEventArgs args) => await SetupAsync(DesktopTool.Claude);
+    private async void CodexRestoreClicked(object sender, RoutedEventArgs args) => await RestoreAsync(DesktopTool.Codex);
+    private async void ClaudeRestoreClicked(object sender, RoutedEventArgs args) => await RestoreAsync(DesktopTool.Claude);
+    private async void ClaudeGuideClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(async token =>
+    {
+        await ShowClaudeGuideAsync(restore: false, token, claudeImportKey);
+    });
+
+    private Task SetupAsync(DesktopTool tool) => RunOperationAsync(async token =>
+    {
+        await EnsureHomeAsync(token);
+        if (!SignedIn)
+        {
+            Notify("请先连接蜂桥账户。", InfoBarSeverity.Informational);
+            ConnectButton.Focus(FocusState.Programmatic);
+            return;
+        }
+        if (tool == DesktopTool.Claude && ToolCardFor(tool)?.Installed != true)
+        {
+            Notify("请先安装 Claude Desktop，然后刷新检测。", InfoBarSeverity.Informational);
+            return;
+        }
+
+        CancelRefresh();
+        Feedback.IsOpen = false;
+        bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide;
+        string? hint = export ? ToolCardFor(tool)?.Notice : null;
+        var selection = await ChooseConfigurationAsync(tool, export, hint, token);
+        if (selection is not { } choice) return;
+        var (key, model) = choice;
+        if (export)
+        {
+            await ExportClaudeAsync(key, model, token);
+            return;
+        }
+
+        SetProgress("正在读取配置预览…");
+        var context = tool == DesktopTool.Codex ? desktop.ReadCodexContext() : new CodexContext("", "", "");
+        var preview = await desktop.PreviewAsync(new ChangeRequest(tool, key.Id, model, context), token);
+        token.ThrowIfCancellationRequested();
+        SetProgress(null);
+        if (await ConfirmAsync($"接入 {ToolName(tool)}", preview.Description, "确认接入", token))
+        {
+            await CommitAsync(preview, "正在写入配置…", "蜂桥配置已写入。", token);
+            if (tool == DesktopTool.Claude) await ShowClaudeGuideAsync(restore: false, token);
+        }
+    });
+
+    private Task RestoreAsync(DesktopTool tool) => RunOperationAsync(async token =>
+    {
+        if (tool == DesktopTool.Claude) await EnsureHomeAsync(token);
+        CancelRefresh();
+        Feedback.IsOpen = false;
+        if (tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide)
+        {
+            await ShowClaudeGuideAsync(restore: true, token);
+            return;
+        }
+
+        SetProgress("正在读取恢复预览…");
+        var preview = await desktop.PreviewRestoreAsync(tool, token);
+        token.ThrowIfCancellationRequested();
+        SetProgress(null);
+        if (await ConfirmAsync($"恢复 {ToolName(tool)} 配置", preview.Description, "确认恢复", token))
+        {
+            await CommitAsync(preview, "正在恢复配置…", "已写回接入前的配置。", token);
+            if (tool == DesktopTool.Claude) await ShowClaudeGuideAsync(restore: true, token);
+        }
+    });
+
+    private async Task EnsureHomeAsync(CancellationToken token)
+    {
+        if (home is not null) return;
+        SetProgress("正在检测工具和账户状态…");
+        CancelRefresh();
+        var result = await desktop.ReadHomeAsync(token);
+        token.ThrowIfCancellationRequested();
+        home = result;
+        RenderHome();
+        SetProgress(null);
+    }
+
+    private async Task CommitAsync(ChangePreview preview, string status, string success, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        committing = true;
+        SetProgress(status);
+        refreshAfterOperation = true;
+        try
+        {
+            await preview.ConfirmAsync(token);
+            if (!stopping) Notify(success, InfoBarSeverity.Success);
+        }
+        finally
+        {
+            committing = false;
+            SetProgress(null);
+            if (stopping) throw new OperationCanceledException();
+        }
+    }
+
+    private async Task<(KeyChoice Key, string? Model)?> ChooseConfigurationAsync(
+        DesktopTool tool, bool export, string? hint, CancellationToken token)
+    {
+        var keyPicker = new ComboBox
+        {
+            Header = "API Key", HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "选择可用的 API Key",
+            DisplayMemberPath = nameof(KeyChoice.Label), IsEnabled = false
+        };
+        var modelPicker = new ComboBox
+        {
+            Header = "模型", HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "请先选择 API Key",
+            DisplayMemberPath = nameof(ModelOption.Label), IsEnabled = false
+        };
+        var manualModel = new TextBox
+        {
+            Header = "模型 ID", PlaceholderText = "填写模型 ID 或别名", Visibility = Visibility.Collapsed,
+            IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
+        };
+        var modelError = DialogText("");
+        modelError.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(modelError, AutomationLiveSetting.Polite);
+        var refreshKeys = new Button { Content = "重新读取 API Key", Visibility = Visibility.Collapsed };
+        var refreshModels = new Button { Content = "重新读取模型", Visibility = Visibility.Collapsed };
+        var message = DialogText("");
+        AutomationProperties.SetLiveSetting(message, AutomationLiveSetting.Polite);
+        var panel = new StackPanel { Spacing = 10 };
+        if (!string.IsNullOrWhiteSpace(hint)) panel.Children.Add(DialogText(hint));
+        if (export) panel.Children.Add(DialogText("保存官方导入格式的 JSON 后，在 Claude 中填写此处所选的 API Key。"));
+        panel.Children.Add(keyPicker);
+        panel.Children.Add(refreshKeys);
+        panel.Children.Add(modelPicker);
+        if (tool == DesktopTool.Claude)
+        {
+            panel.Children.Add(manualModel);
+            panel.Children.Add(modelError);
+        }
+        panel.Children.Add(refreshModels);
+        panel.Children.Add(message);
+        var dialog = CreateDialog(export ? "准备 Claude 导入文件" : $"配置 {ToolName(tool)}", panel,
+            export ? "选择保存位置" : "查看配置预览");
+        dialog.IsPrimaryButtonEnabled = false;
+        using var dialogCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        CancellationTokenSource? modelRequest = null;
+        var pending = new List<Task>();
+        bool changingKeys = false;
+
+        keyPicker.SelectionChanged += (_, _) =>
+        {
+            if (!changingKeys && keyPicker.SelectedItem is KeyChoice key) Track(ReadModelsAsync(key));
+        };
+        modelPicker.SelectionChanged += (_, _) =>
+        {
+            var choice = modelPicker.SelectedItem as ModelOption;
+            manualModel.Visibility = VisibilityFor(choice?.IsManual == true);
+            dialog.IsPrimaryButtonEnabled = choice is not null;
+            SetText(modelError, null);
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            if (modelPicker.SelectedItem is not ModelOption { IsManual: true }) return;
+            var model = manualModel.Text.Trim();
+            if (Encoding.UTF8.GetByteCount(model) is >= 1 and <= 256 && !model.Any(char.IsControl)) return;
+            args.Cancel = true;
+            SetText(modelError, "请输入有效的模型 ID，长度须为 1 到 256 字节。");
+            manualModel.Focus(FocusState.Programmatic);
+        };
+        manualModel.TextChanged += (_, _) => SetText(modelError, null);
+        refreshKeys.Click += (_, _) => Track(ReadKeysAsync());
+        refreshModels.Click += (_, _) =>
+        {
+            if (keyPicker.SelectedItem is KeyChoice key) Track(ReadModelsAsync(key));
+        };
+        dialog.Opened += (_, _) => Track(ReadKeysAsync());
+
+        ContentDialogResult result;
+        try { result = await ShowDialogAsync(dialog, token); }
+        finally
+        {
+            dialogCancellation.Cancel();
+            // Drain reads after the dialog closes so old results cannot affect a new account or dialog.
+            await Task.WhenAll(pending.ToArray());
+        }
+        if (result == ContentDialogResult.Primary && keyPicker.SelectedItem is KeyChoice selected &&
+            modelPicker.SelectedItem is ModelOption model) return (selected, model.IsManual ? manualModel.Text.Trim() : model.Id);
+        return null;
+
+        void Track(Task task)
+        {
+            pending.RemoveAll(item => item.IsCompletedSuccessfully);
+            pending.Add(task);
+        }
+
+        async Task ReadKeysAsync()
+        {
+            var ct = dialogCancellation.Token;
+            modelRequest?.Cancel();
+            changingKeys = true;
+            keyPicker.IsEnabled = false;
+            keyPicker.ItemsSource = null;
+            ResetModels();
+            refreshKeys.Visibility = Visibility.Collapsed;
+            message.Text = "正在读取可用的 API Key…";
+            try
+            {
+                var keys = await desktop.ListKeysAsync(ct);
+                ct.ThrowIfCancellationRequested();
+                keyPicker.ItemsSource = keys;
+                keyPicker.IsEnabled = keys.Count > 0;
+                refreshKeys.Visibility = VisibilityFor(keys.Count == 0);
+                message.Text = keys.Count == 0 ? "没有可用的 API Key。请在蜂桥控制台启用或创建后重试。" : "";
+                if (keys.Count > 0) keyPicker.Focus(FocusState.Programmatic);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested)
+            {
+                if (RequiresReconnect(error)) InvalidateAccount(UserMessage(error));
+                message.Text = UserMessage(error);
+                refreshKeys.Visibility = Visibility.Visible;
+            }
+            catch (Exception) when (ct.IsCancellationRequested) { }
+            finally { changingKeys = false; }
+        }
+
+        async Task ReadModelsAsync(KeyChoice key)
+        {
+            modelRequest?.Cancel();
+            using var source = CancellationTokenSource.CreateLinkedTokenSource(dialogCancellation.Token);
+            modelRequest = source;
+            ResetModels();
+            message.Text = "正在读取模型目录…";
+            try
+            {
+                var choices = await desktop.ListModelsAsync(tool, key.Id, source.Token);
+                source.Token.ThrowIfCancellationRequested();
+                var items = new List<ModelOption>();
+                if (choices.CanKeepDefault)
+                    items.Add(new(tool == DesktopTool.Codex ? "沿用 Codex 设置" : "自动发现", null));
+                items.AddRange(choices.Models.Select(id => new ModelOption(id, id)));
+                if (tool == DesktopTool.Claude) items.Add(new("手动填写模型", null, IsManual: true));
+                modelPicker.ItemsSource = items;
+                modelPicker.IsEnabled = items.Count > 0;
+                if (items.Count > 0)
+                {
+                    modelPicker.PlaceholderText = "从模型目录选择";
+                    if (choices.CanKeepDefault) modelPicker.SelectedIndex = 0;
+                }
+                refreshModels.Visibility = VisibilityFor(items.Count == 0);
+                message.Text = items.Count == 0 ? "此 API Key 的模型目录没有可选模型。" : "";
+            }
+            catch (Exception error) when (!source.IsCancellationRequested)
+            {
+                if (RequiresReconnect(error)) InvalidateAccount(UserMessage(error));
+                message.Text = UserMessage(error);
+                refreshModels.Visibility = Visibility.Visible;
+            }
+            catch (Exception) when (source.IsCancellationRequested) { }
+            finally
+            {
+                if (ReferenceEquals(modelRequest, source)) modelRequest = null;
+            }
+        }
+
+        void ResetModels()
+        {
+            manualModel.Text = "";
+            manualModel.Visibility = Visibility.Collapsed;
+            modelPicker.ItemsSource = null;
+            modelPicker.IsEnabled = false;
+            modelPicker.PlaceholderText = "请先选择 API Key";
+            dialog.IsPrimaryButtonEnabled = false;
+            refreshModels.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task ExportClaudeAsync(KeyChoice key, string? model, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var picker = new FileSavePicker(AppWindow.Id)
+        {
+            SuggestedFileName = "BeeBridge-Claude-Desktop.json",
+            DefaultFileExtension = ".json"
+        };
+        picker.FileTypeChoices.Add("JSON 配置文件", new List<string> { ".json" });
+        var file = await picker.PickSaveFileAsync().AsTask(token);
+        token.ThrowIfCancellationRequested();
+        if (file is null) return;
+        SetProgress("正在导出 Claude 配置…");
+        refreshAfterOperation = true;
+        await desktop.ExportClaudeProfileAsync(file.Path, key.Id, model, token);
+        token.ThrowIfCancellationRequested();
+        claudeImportKey = key;
+        SetProgress(null);
+        Notify("Claude 导入文件已保存。", InfoBarSeverity.Success);
+        await ShowClaudeGuideAsync(restore: false, token, key);
+    }
+
+    private async Task ShowClaudeGuideAsync(bool restore, CancellationToken token, KeyChoice? key = null)
+    {
+        while (await ShowClaudeGuidePageAsync(restore, token, canReveal: key is not null && SignedIn) && key is not null)
+            await ShowSecretAsync(key, token);
+    }
+
+    private async Task<bool> ShowClaudeGuidePageAsync(bool restore, CancellationToken token, bool canReveal)
+    {
+        var instructions = DialogText("");
+        instructions.IsTextSelectionEnabled = true;
+        var link = new HyperlinkButton { Content = "查看 Claude 官方操作说明" };
+        var openClaude = new Button { Content = ToolActionLabel(DesktopTool.Claude) };
+        var status = DialogText("");
+        status.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        var advance = new Button { Visibility = Visibility.Collapsed };
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(instructions);
+        panel.Children.Add(link);
+        panel.Children.Add(openClaude);
+        panel.Children.Add(advance);
+        panel.Children.Add(status);
+
+        var dialog = CreateDialog(restore ? "切回 Claude 原配置" : "Claude 配置步骤", panel);
+        var guide = desktop.GetClaudeGuide(restore);
+        RenderGuide();
+        advance.Click += (_, _) =>
+        {
+            if (token.IsCancellationRequested) return;
+            try
+            {
+                guide.Advance?.Invoke();
+                refreshAfterOperation = true;
+                guide = desktop.GetClaudeGuide(restore);
+                RenderGuide();
+                SetText(status, null);
+            }
+            catch (Exception error) { SetText(status, UserMessage(error)); }
+        };
+        Task openTask = Task.CompletedTask;
+        openClaude.Click += (_, _) => openTask = OpenClaudeAsync();
+
+        bool revealRequested = false;
+        if (canReveal)
+        {
+            var reveal = new Button { Content = "短时显示所选 API Key" };
+            reveal.Click += (_, _) =>
+            {
+                revealRequested = true;
+                dialog.Hide();
+            };
+            panel.Children.Insert(3, reveal);
+        }
+        await ShowDialogAsync(dialog, token);
+        await openTask;
+        token.ThrowIfCancellationRequested();
+        return revealRequested;
+
+        void RenderGuide()
+        {
+            instructions.Text = guide.Instructions;
+            link.NavigateUri = guide.OfficialInstructions;
+            advance.Content = guide.ActionLabel;
+            advance.Visibility = VisibilityFor(guide.Advance is not null && !string.IsNullOrWhiteSpace(guide.ActionLabel));
+        }
+
+        async Task OpenClaudeAsync()
+        {
+            openClaude.IsEnabled = false;
+            try { await LaunchToolCoreAsync(DesktopTool.Claude); }
+            catch (Exception error) when (!stopping) { SetText(status, UserMessage(error)); }
+            catch (Exception) when (stopping) { }
+            finally { openClaude.IsEnabled = true; }
+        }
+    }
+
+    private async Task ShowSecretAsync(KeyChoice key, CancellationToken token)
+    {
+        SetProgress("正在读取所选 API Key…");
+        var text = DialogText(await desktop.RevealSelectedKeyAsync(key.Id, token));
+        SetProgress(null);
+        // This view has no selection or copy command. Drop the UI's value as soon as the dialog closes.
+        AutomationProperties.SetAccessibilityView(text, AccessibilityView.Raw);
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(DialogText("请在 Claude 的 Gateway API key 字段手动输入。此窗口在 90 秒后关闭。"));
+        panel.Children.Add(text);
+        var dialog = CreateDialog("所选 API Key", panel);
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(90);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => dialog.Hide();
+        dialog.Opened += (_, _) => timer.Start();
+        try { await ShowDialogAsync(dialog, token); }
+        finally
+        {
+            timer.Stop();
+            text.Text = "";
+            dialog.Content = null;
+        }
+        token.ThrowIfCancellationRequested();
+    }
+
+    private async void ContextClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(async token =>
+    {
+        CodexContext context;
+        string? readError = null;
+        try { context = desktop.ReadCodexContext(); }
+        catch (Exception error) when (error is IOException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            context = new("", "", "");
+            readError = UserMessage(error);
+        }
+        var save = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetLiveSetting(save, AutomationLiveSetting.Polite);
+        SetText(save, readError);
+        var config = ContextField("配置目录（CODEX_HOME）", context.ConfigDirectory, "留空时使用默认目录");
+        var project = ContextField("项目目录", context.ProjectDirectory, "可选");
+        var profile = new TextBox { Header = "Profile", Text = context.Profile, PlaceholderText = "可选", MaxLength = 128 };
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(config.Panel);
+        panel.Children.Add(project.Panel);
+        panel.Children.Add(profile);
+        panel.Children.Add(save);
+        var dialog = CreateDialog("Codex 配置位置", panel, "保存");
+
+        Task picking = Task.CompletedTask;
+        config.Browse.Click += (_, _) => picking = PickAsync(config.Field);
+        project.Browse.Click += (_, _) => picking = PickAsync(project.Field);
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            if (!picking.IsCompleted || token.IsCancellationRequested)
+            {
+                args.Cancel = true;
+                return;
+            }
+            try
+            {
+                CancelRefresh();
+                desktop.SaveCodexContext(new(config.Field.Text, project.Field.Text, profile.Text));
+                refreshAfterOperation = true;
+                Notify("Codex 配置位置已保存。", InfoBarSeverity.Success);
+            }
+            catch (Exception error)
+            {
+                SetText(save, UserMessage(error));
+                args.Cancel = true;
+            }
+        };
+        try { await ShowDialogAsync(dialog, token); }
+        finally { await picking; }
+
+        async Task PickAsync(TextBox field)
+        {
+            config.Browse.IsEnabled = project.Browse.IsEnabled = false;
+            dialog.IsPrimaryButtonEnabled = false;
+            try
+            {
+                var picker = new FolderPicker(AppWindow.Id);
+                var folder = await picker.PickSingleFolderAsync().AsTask(token);
+                if (!token.IsCancellationRequested && Equals(activeDialog, dialog) && folder?.Path is string path) field.Text = path;
+            }
+            catch (Exception error) when (!token.IsCancellationRequested) { SetText(save, UserMessage(error)); }
+            catch (Exception) when (token.IsCancellationRequested) { }
+            finally
+            {
+                config.Browse.IsEnabled = project.Browse.IsEnabled = true;
+                dialog.IsPrimaryButtonEnabled = true;
+            }
+        }
+    });
+
+    private static (Grid Panel, TextBox Field, Button Browse) ContextField(string header, string path, string placeholder)
+    {
+        var panel = new Grid { ColumnSpacing = 8 };
+        panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var field = new TextBox { Header = header, Text = path, PlaceholderText = placeholder };
+        var browse = new Button { Content = "浏览…", VerticalAlignment = VerticalAlignment.Bottom };
+        AutomationProperties.SetName(browse, "浏览" + header);
+        Grid.SetColumn(browse, 1);
+        panel.Children.Add(field);
+        panel.Children.Add(browse);
+        return (panel, field, browse);
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string description, string action, CancellationToken token) =>
+        await ShowDialogAsync(CreateDialog(title, DialogText(description), action), token) == ContentDialogResult.Primary;
+
+    private static TextBlock DialogText(string content) => new() { Text = content, TextWrapping = TextWrapping.Wrap };
+
+    private static ContentDialog CreateDialog(string title, UIElement content, string? primary = null) => new()
+    {
+        Title = title,
+        Content = new ScrollViewer
+        {
+            Content = content, MaxHeight = 390, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        },
+        PrimaryButtonText = primary ?? "",
+        CloseButtonText = primary is null ? "关闭" : "取消",
+        DefaultButton = ContentDialogButton.Close
+    };
+
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog, CancellationToken token)
+    {
+        await loaded.Task.WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        dialog.XamlRoot = Root.XamlRoot;
+        dialog.Language = "zh-CN";
+        activeDialog = dialog;
+        try
+        {
+            var result = await dialog.ShowAsync();
+            token.ThrowIfCancellationRequested();
+            return result;
+        }
+        finally { activeDialog = null; }
+    }
+
+    private sealed record ModelOption(string Label, string? Id, bool IsManual = false);
+}

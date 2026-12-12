@@ -1,13 +1,24 @@
-# Windows 客户端（规划中）
+# 蜂桥 Windows 客户端
 
-`apps/windows/` 是 Windows 原生客户端的实现入口。首个里程碑是在一台干净的 Windows 设备上从系统浏览器完成授权，读回本人的余额和用量，再验证断开账户后的状态。选定支持的系统、CPU 架构和 UI 技术栈时，同时加入可编译工程与 Windows CI。
+Windows 11 x64 和 ARM64 使用各自的 WinUI 3 客户端。连接中心和系统托盘可以按当前配置打开 Codex、Claude Desktop，也可以在「管理配置」中接入蜂桥或恢复接入前的设置。
 
-| 范围 | 第一版需要验证的行为 |
-| --- | --- |
-| 窗口与通知区域 | 主窗口管理首次接入，托盘用于快速打开工具和查看状态。关闭窗口、退出进程、键盘操作和系统主题各自验证。 |
-| 账户 | 登记独立 Windows 公开客户端，使用系统浏览器、S256 PKCE、一次性随机 IPv4 回环。服务端批准该客户端读取本人用量后，验证两个账号之间的隔离。 |
-| 凭据 | 用 Windows 凭据管理器隔离账户 PAT 与模型 Key。验证重新授权、升级、注销和清理。 |
-| 工具配置 | 按用户的实际目录、环境和安装方式探测 Codex、Claude Code CLI 及可用的桌面 Gateway。预览改动，保存原值与权限，写后回读。覆盖外部改动、同时操作、中断、恢复和重启后生效。 |
-| 发行 | 在真实支持的 Windows 架构验收安装和升级，确定发行签名、校验文件与独立版本标签，再开放对应下载。 |
+## 连接账户和工具
 
-复用跨平台的账号和计量语义。Windows 的进程启动、托盘、路径解析、文件事务和凭据存储在本模块实现。[客户端协议](../../docs/client-contract.md)
+1. 在连接中心选择连接账户。默认浏览器将打开蜂桥授权页，确认后返回客户端。余额和用量只属于当前授权的账户。
+2. 选择 Codex 或 Claude 一行的「管理配置」。选择可用的 API Key 后查看将要更改的内容。普通打开工具、取消预览和关闭窗口都不会切换路由。
+3. Codex 默认沿用当前模型，可选择兼容 Responses 的模型，也可为原生 Windows CLI 指定配置目录、项目和 Profile。Windows 和 WSL 的配置独立。桌面应用显示为 ChatGPT 的版本，可在该应用内选择 Codex。
+4. Claude Desktop 按已核实的版本和安装渠道提供接入方式。目前使用官方导入向导。导出的 JSON 不含 Key。将所选 Key 填入 Claude，应用配置、重启，再在 Claude 发起一次请求。切回原 Profile 时按恢复向导操作。组织策略强制连接方式时，请联系管理员。
+
+账户 PAT 和工具绑定凭据保存在当前 Windows 用户的凭据管理器中。断开账户会清理账户侧凭据。已接入的工具可继续使用，离线恢复从管理入口完成。卸载前先核对所有受管配置，存在外部修改时保留恢复材料，解决冲突后重试。[客户端协议](../../docs/client-contract.md)
+
+## 构建与验收
+
+使用 Windows 11 和项目固定的 .NET SDK，在 `apps/windows` 目录恢复和运行测试。Windows 集成测试需要原生 Windows 会话。macOS 或 Linux 可以运行纯账户、协议和用量测试。
+
+```powershell
+dotnet restore BeeBridge.slnx --locked-mode
+dotnet test tests/BeeBridge.Core.Tests/BeeBridge.Core.Tests.csproj --no-restore
+dotnet test tests/BeeBridge.Tests/BeeBridge.Tests.csproj --no-restore
+```
+
+安装包按当前用户安装，GitHub 公开预览允许未签名，正式版要求可信签名。两个架构各自验证首次安装、升级、工具使用凭据和离线恢复。编译通过只代表源码通过构建。当前发布和指定设备验证状态请以对应的发行说明为准。[构建与发行](release/README.md) · [双架构桌面验收](tests/acceptance/README.md)
