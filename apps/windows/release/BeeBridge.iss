@@ -10,8 +10,10 @@
 
 #if Architecture == "arm64"
   #define AllowedArchitecture "arm64"
+  #define MinimumWindowsVersion "10.0.22000"
 #elif Architecture == "x64"
   #define AllowedArchitecture "x64os"
+  #define MinimumWindowsVersion "10.0.19043"
 #else
   #error Unsupported BeeBridge architecture
 #endif
@@ -33,7 +35,7 @@ PrivilegesRequired=lowest
 SetupArchitecture=x64
 ArchitecturesAllowed={#AllowedArchitecture}
 ArchitecturesInstallIn64BitMode={#AllowedArchitecture}
-MinVersion=10.0.22000
+MinVersion={#MinimumWindowsVersion}
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayIcon={app}\BeeBridge.exe

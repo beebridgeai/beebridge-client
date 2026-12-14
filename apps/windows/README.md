@@ -1,6 +1,6 @@
 # 蜂桥 Windows 客户端
 
-Windows 11 x64 和 ARM64 使用各自的 WinUI 3 客户端。连接中心和系统托盘可以按当前配置打开 Codex、Claude Desktop，也可以在「管理配置」中接入蜂桥或恢复接入前的设置。
+x64 安装包适用于 Windows 10 21H1（内部版本 19043）及以上版本，包括 Windows 11。ARM64 安装包适用于 Windows 11（内部版本 22000）及以上版本。连接中心和系统托盘可以按当前配置打开 Codex、Claude Desktop，也可以在「管理配置」中接入蜂桥或恢复接入前的设置。
 
 ## 连接账户和工具
 
@@ -13,7 +13,7 @@ Windows 11 x64 和 ARM64 使用各自的 WinUI 3 客户端。连接中心和系�
 
 ## 构建与验收
 
-使用 Windows 11 和项目固定的 .NET SDK，在 `apps/windows` 目录恢复和运行测试。Windows 集成测试需要原生 Windows 会话。macOS 或 Linux 可以运行纯账户、协议和用量测试。
+使用 Windows 构建机和项目固定的 .NET SDK，在 `apps/windows` 目录恢复和运行测试。Windows 集成测试需要原生 Windows 会话。macOS 或 Linux 可以运行纯账户、协议和用量测试。
 
 ```powershell
 dotnet restore BeeBridge.slnx --locked-mode
