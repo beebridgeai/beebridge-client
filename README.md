@@ -1,6 +1,6 @@
 # BeeBridge 客户端
 
-蜂桥的桌面连接工具。macOS 提供原生客户端，Windows 11 的 WinUI 3 客户端正在进行双架构验收。在连接中心或菜单栏安装 Codex 和 Claude Desktop，用蜂桥或原有配置打开桌面应用，并查看余额和用量。
+蜂桥的桌面连接工具。macOS 提供原生客户端，Windows 客户端使用 WinUI 3，支持 Windows 10 21H1 起的 x64 设备和 Windows 11 ARM64 设备。在连接中心或菜单栏安装 Codex 和 Claude Desktop，用蜂桥或原有配置打开桌面应用，并查看余额和用量。
 
 ## 关于蜂桥 AI
 
@@ -68,7 +68,7 @@ open apps/macos/BeeBridge/BeeBridge.xcodeproj
 | 平台 | 状态 |
 | --- | --- |
 | macOS | 已提供连接中心、菜单栏、账户与用量、工具配置和恢复的源码以及测试。 |
-| Windows | Windows 11 x64、ARM64 客户端源码、构建和验收说明。[Windows 开发说明](apps/windows/README.md) |
+| Windows | Windows 10 21H1 或更高版本（x64），Windows 11（ARM64）。[Windows 开发说明](apps/windows/README.md) |
 | iOS、Android | 路线图。确定移动端使用场景后分别建立 `apps/ios/`、`apps/android/`。 |
 
 客户端变更通过本仓库的 pull request 合入。报告问题时可附系统和客户端版本、复现步骤与脱敏结果。账户授权、数据口径和平台差异在协议文档中维护。[客户端协议](docs/client-contract.md)

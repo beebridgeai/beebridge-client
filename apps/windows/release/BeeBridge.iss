@@ -10,8 +10,10 @@
 
 #if Architecture == "arm64"
   #define AllowedArchitecture "arm64"
+  #define MinimumWindowsVersion "10.0.22000"
 #elif Architecture == "x64"
   #define AllowedArchitecture "x64os"
+  #define MinimumWindowsVersion "10.0.19043"
 #else
   #error Unsupported BeeBridge architecture
 #endif
@@ -33,7 +35,7 @@ PrivilegesRequired=lowest
 SetupArchitecture=x64
 ArchitecturesAllowed={#AllowedArchitecture}
 ArchitecturesInstallIn64BitMode={#AllowedArchitecture}
-MinVersion=10.0.22000
+MinVersion={#MinimumWindowsVersion}
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayIcon={app}\BeeBridge.exe
@@ -52,9 +54,16 @@ SignedUninstallerDir={#OutputDirectory}
 Name: "zhHans"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Files]
-Source: "{#PayloadDirectory}\App\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadDirectory}\App\*"; DestDir: "{app}"; Excludes: "*.pdb,\BeeBridge.exe,\BeeBridge.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Keep the old helper at its public path until the new one has been copied and checked.
-Source: "{#PayloadDirectory}\Helper\BeeBridgeCredential.exe"; DestDir: "{app}\Helpers"; DestName: "BeeBridgeCredential.exe.installing"; Flags: ignoreversion deleteafterinstall; AfterInstall: InstallHelper
+Source: "{#PayloadDirectory}\App\BeeBridge.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not UseWin10Compat
+Source: "{#PayloadDirectory}\App\BeeBridge.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: not UseWin10Compat
+Source: "{#PayloadDirectory}\Helper\BeeBridgeCredential.exe"; DestDir: "{app}\Helpers"; DestName: "BeeBridgeCredential.exe.installing"; Flags: ignoreversion deleteafterinstall; Check: not UseWin10Compat; AfterInstall: InstallHelper('{#HelperHash}')
+#if Architecture == "x64"
+Source: "{#PayloadDirectory}\Win10\App\BeeBridge.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: UseWin10Compat
+Source: "{#PayloadDirectory}\Win10\App\BeeBridge.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: UseWin10Compat
+Source: "{#PayloadDirectory}\Win10\Helper\BeeBridgeCredential.exe"; DestDir: "{app}\Helpers"; DestName: "BeeBridgeCredential.exe.installing"; Flags: ignoreversion deleteafterinstall; Check: UseWin10Compat; AfterInstall: InstallHelper('{#CompatHelperHash}')
+#endif
 
 [Icons]
 Name: "{userprograms}\{#ProductName}"; Filename: "{app}\BeeBridge.exe"; WorkingDir: "{app}"
@@ -83,6 +92,27 @@ function ReplaceFileByRename(ExistingFile, Destination: String; Flags: Cardinal)
   external 'MoveFileExW@kernel32.dll stdcall';
 function SetProcessEnvironment(Name, Value: String): LongBool;
   external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+#if Architecture == "x64"
+function GetModuleHandle(Name: String): NativeUInt;
+  external 'GetModuleHandleW@kernel32.dll stdcall';
+function GetProcAddress(Module: NativeUInt; Name: AnsiString): NativeUInt;
+  external 'GetProcAddress@kernel32.dll stdcall';
+#endif
+
+function UseWin10Compat: Boolean;
+#if Architecture == "x64"
+var
+  Version: TWindowsVersion;
+begin
+  // CoreCLR requires QueueUserAPC2 when the host opts into hardware shadow stacks.
+  GetWindowsVersionEx(Version);
+  Result := (Version.Build < 22000) and (GetProcAddress(GetModuleHandle('kernel32.dll'), 'QueueUserAPC2') = 0);
+#else
+begin
+  Result := False;
+#endif
+end;
 
 function AcquireExclusiveMutex(Name: String): Boolean;
 var
@@ -163,13 +193,13 @@ begin
   end;
 end;
 
-procedure InstallHelper;
+procedure InstallHelper(ExpectedHash: String);
 var
   Destination, Staged: String;
 begin
   Destination := ExpandConstant('{app}\Helpers\BeeBridgeCredential.exe');
   Staged := Destination + '.installing';
-  if CompareText(GetSHA256OfFile(Staged), '{#HelperHash}') <> 0 then
+  if CompareText(GetSHA256OfFile(Staged), ExpectedHash) <> 0 then
     RaiseException('凭据助手校验失败，安装已停止。');
   if not ReplaceFileByRename(Staged, Destination, MoveReplaceAndWriteThrough) then
     RaiseException('无法替换凭据助手。请退出正在使用助手的工具，再重试安装。');
@@ -180,6 +210,20 @@ begin
   Result := AcquireExclusiveMutex(MaintenanceMutexName);
   if not Result and not UninstallSilent then
     MsgBox('另一个蜂桥安装或卸载正在运行，请稍后重试。', mbError, MB_OK);
+end;
+
+function MatchesInstalledBuild(Directory: String): Boolean;
+var
+  ExeHash, DllHash: String;
+begin
+  // Windows may have been updated since installation. Validate the actual pair on disk.
+  ExeHash := GetSHA256OfFile(Directory + '\BeeBridge.exe');
+  DllHash := GetSHA256OfFile(Directory + '\BeeBridge.dll');
+  Result := (CompareText(ExeHash, '{#AppExeHash}') = 0) and (CompareText(DllHash, '{#AppDllHash}') = 0);
+#if Architecture == "x64"
+  Result := Result or ((CompareText(ExeHash, '{#CompatAppExeHash}') = 0) and
+    (CompareText(DllHash, '{#CompatAppDllHash}') = 0));
+#endif
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -195,8 +239,7 @@ begin
   AppExe := Directory + '\BeeBridge.exe';
   if (CompareText(Directory, ExpandConstant(InstallFolder)) <> 0) or UnsafeInstallPaths(Directory) or
      not FileExists(AppExe) or not FileExists(Directory + '\BeeBridge.dll') or
-     (CompareText(GetSHA256OfFile(AppExe), '{#AppExeHash}') <> 0) or
-     (CompareText(GetSHA256OfFile(Directory + '\BeeBridge.dll'), '{#AppDllHash}') <> 0) then begin
+     not MatchesInstalledBuild(Directory) then begin
     if not UninstallSilent then
       MsgBox('无法核对卸载所需的蜂桥文件。请重新安装同一版本，再从安装目录卸载。', mbError, MB_OK);
     Abort;
