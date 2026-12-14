@@ -3,7 +3,6 @@ using BeeBridge.Platform;
 
 namespace BeeBridge.App;
 
-public enum UsagePeriod { Week = 3 }
 public sealed record ToolCard(bool Installed, string Current, string? Notice = null);
 public sealed record HomeView(string? Account, string Balance, ToolCard Codex, ToolCard Claude, bool StartAtLogin, string? Notice = null);
 public sealed record UsageView(string Amount, string? Notice);
@@ -21,7 +20,7 @@ public interface IWindowsDesktop
     Task<ToolCard> ReadCardAsync(DesktopTool tool);
     Task ConnectAsync(CancellationToken token);
     void Disconnect();
-    Task<UsageView> ReadUsageAsync(UsagePeriod period, CancellationToken token);
+    Task<UsageView> ReadOverviewAsync(CancellationToken token);
     Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token);
     Task OpenAsync(DesktopTool tool);
     Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token);

@@ -4,8 +4,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:BeeBridge.App"
     Language="zh-CN" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-    Background="{ThemeResource UsagePageBrush}" Foreground="{ThemeResource UsageInkBrush}">
-    <Grid x:Name="Inset" Padding="24,22,24,30">
+    Foreground="{ThemeResource UsageInkBrush}">
+    <Grid x:Name="Inset" Padding="24,22,24,30" Background="{ThemeResource UsagePageBrush}">
         <StackPanel x:Name="ContentStack" Spacing="16">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                 <StackPanel Spacing="4">

@@ -213,7 +213,7 @@ public sealed partial class MainWindow : Window
             {
                 WeekAmount.Text = "—";
                 SetText(WeekNotice, "正在读取近七天消费…");
-                var result = await desktop.ReadUsageAsync(UsagePeriod.Week, token);
+                var result = await desktop.ReadOverviewAsync(token);
                 token.ThrowIfCancellationRequested();
                 WeekAmount.Text = result.Amount;
                 SetText(WeekNotice, result.Notice);
@@ -227,7 +227,7 @@ public sealed partial class MainWindow : Window
         {
             if (ReferenceEquals(refresh, source) && !stopping)
             {
-                if (isUsage) UsagePage.ShowError("已停止读取。", reconnect: false, discard: false);
+                if (isUsage) UsagePage.ShowError("已停止读取。", reconnect: false);
                 if (needsWeek) SetText(WeekNotice, "已停止读取近七天消费。");
                 if (home is null) AccountName.Text = "请刷新以读取账户状态。";
             }
@@ -237,8 +237,8 @@ public sealed partial class MainWindow : Window
             var message = UserMessage(error);
             bool reconnect = RequiresReconnect(error);
             if (reconnect) InvalidateAccount(message);
-            if (error is UsageException { Code: UsageErrorCode.Forbidden }) ClearAccountUsage();
-            if (isUsage) UsagePage.ShowError(message, reconnect, discard: error is UsageException { Code: UsageErrorCode.Forbidden });
+            else if (error is UsageException { Code: UsageErrorCode.Forbidden }) ClearAccountUsage();
+            if (isUsage) UsagePage.ShowError(message, reconnect);
             else if (needsWeek && home is not null) SetText(WeekNotice, message);
             else Notify(message, InfoBarSeverity.Error);
             if (home is null) AccountName.Text = "请刷新以读取账户状态。";

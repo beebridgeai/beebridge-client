@@ -160,7 +160,7 @@
                               HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                               VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                               ZoomMode="Disabled" IsTabStop="False">
-                    <Grid x:Name="YearGrid" Padding="0,0,16,0" HorizontalAlignment="Left"
+                    <Grid x:Name="YearGrid" Padding="0,0,16,14" HorizontalAlignment="Left"
                           RowSpacing="3" ColumnSpacing="3" />
                 </ScrollViewer>
             </Grid>

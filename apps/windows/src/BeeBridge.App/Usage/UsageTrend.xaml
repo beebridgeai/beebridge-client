@@ -92,11 +92,11 @@
     </UserControl.Resources>
 
     <Border Style="{StaticResource UsageCardStyle}">
-        <StackPanel Spacing="10">
+        <Grid RowDefinitions="Auto,*" RowSpacing="10">
             <TextBlock x:Name="Heading" Text="消费趋势" Style="{StaticResource UsageHeadingStyle}" />
-            <TextBlock x:Name="Empty" Text="当前时窗暂无费用数据。" Style="{StaticResource UsageMutedStyle}"
-                       Margin="0,6,0,16" />
-            <StackPanel x:Name="Chart" Spacing="8" Visibility="Collapsed">
+            <TextBlock x:Name="Empty" Grid.Row="1" Text="当前时窗暂无费用数据。" Style="{StaticResource UsageMutedStyle}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,12,0,20" />
+            <StackPanel x:Name="Chart" Grid.Row="1" Spacing="8" Visibility="Collapsed" VerticalAlignment="Center">
                 <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="4">
                     <Grid MaxWidth="94">
                         <TextBlock x:Name="PeakLabel" Style="{StaticResource UsageTrendLabelStyle}"
@@ -123,6 +123,6 @@
                 <TextBlock x:Name="UnknownLegend" Text="斜纹表示费用未知" Style="{StaticResource UsageMutedStyle}"
                            HorizontalAlignment="Right" Visibility="Collapsed" />
             </StackPanel>
-        </StackPanel>
+        </Grid>
     </Border>
 </UserControl>

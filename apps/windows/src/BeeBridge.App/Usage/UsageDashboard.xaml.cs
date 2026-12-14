@@ -28,7 +28,7 @@ public sealed partial class UsageDashboard : UserControl
         {
             Span = span;
             Heatmap.SetSpan(span);
-            ChangeQuery();
+            QueryChanged?.Invoke();
         };
         Reload.Click += (_, _) =>
         {
@@ -113,10 +113,8 @@ public sealed partial class UsageDashboard : UserControl
         ShowStatus(message, "连接账户", connect: true);
     }
 
-    internal void ShowError(string message, bool reconnect, bool discard)
+    internal void ShowError(string message, bool reconnect)
     {
-        if (reconnect) Reset(message);
-        else if (discard) ClearReport();
         SetLoading(false);
         ShowStatus(message, reconnect ? "重新连接" : "重试", reconnect);
     }
@@ -135,6 +133,7 @@ public sealed partial class UsageDashboard : UserControl
     private void SetLoading(bool active)
     {
         loading = active;
+        Heatmap.SetLoading(active);
         Spinner.IsActive = active;
         Spinner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         ReloadText.Text = active ? "取消" : "刷新";

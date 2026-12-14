@@ -67,9 +67,8 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
         account.Disconnect();
     }
 
-    public async Task<UsageView> ReadUsageAsync(UsagePeriod period, CancellationToken token)
+    public async Task<UsageView> ReadOverviewAsync(CancellationToken token)
     {
-        if (period != UsagePeriod.Week) throw new ArgumentOutOfRangeException(nameof(period));
         long generation = Interlocked.Read(ref accountGeneration);
         var report = await account.GetOverviewAsync(token);
         EnsureSession(generation, token);

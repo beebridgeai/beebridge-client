@@ -63,6 +63,11 @@ public sealed partial class UsageHeatmap : UserControl
         ClearCalendar();
     }
 
+    internal void SetLoading(bool active)
+    {
+        if (_tiles.Length == 0) CalendarStatus.Text = active ? "正在读取日历…" : "暂无日历数据";
+    }
+
     internal void Render(UsageReport report, UsageCalendarSpan span)
     {
         if (_accountId is long previousAccount && previousAccount != report.AccountId) Clear();
@@ -207,7 +212,8 @@ public sealed partial class UsageHeatmap : UserControl
         Grid.SetRow(Selectors, inline ? 0 : 1);
         Grid.SetColumn(Selectors, inline ? 1 : 0);
         Grid.SetColumnSpan(Selectors, inline ? 1 : 2);
-        Selectors.Orientation = width < 310 ? Orientation.Vertical : Orientation.Horizontal;
+        SpanSelector.IsCompact = MetricSelector.IsCompact = width < 310;
+        Selectors.Orientation = width < 215 ? Orientation.Vertical : Orientation.Horizontal;
     }
 
     private void YearSizeChanged(object sender, SizeChangedEventArgs args)
@@ -295,7 +301,9 @@ public sealed partial class UsageHeatmap : UserControl
         if (visible < 0) return;
         var day = _calendar.Days[visible];
         DetailDate.Text = DateLabel(day.Date);
-        DetailValues.Text = $"  {UsagePresentation.Tokens(day.Tokens)} Token · {UsagePresentation.Count(day.Calls)} 个请求 · {UsagePresentation.Money(day.Cost)}";
+        DetailValues.Text = day.Tokens is null && day.Calls is null && day.Cost is null
+            ? "  无计量记录"
+            : $"  {UsagePresentation.Tokens(day.Tokens)} Token · {UsagePresentation.Count(day.Calls)} 个请求 · {UsagePresentation.Money(day.Cost)}";
     }
 
     private void UpdateOutline(int index)

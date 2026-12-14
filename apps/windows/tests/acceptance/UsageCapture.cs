@@ -158,6 +158,8 @@ public partial class App : Application
         var colors = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());
         if (pixels.Length != width * height * 4 || colors.IndexOfAnyExcept(colors[0]) < 0)
             throw new InvalidOperationException("WinUI 返回了空白或不完整的图像。");
+        if (pixels[4 * (width * 10 + 10) + 3] != 255)
+            throw new InvalidOperationException("用量页背景应覆盖整个视口。");
 
         var file = await output.CreateFileAsync($"{name}.png", CreationCollisionOption.ReplaceExisting);
         using var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
