@@ -33,10 +33,22 @@ $helper = Join-Path $installed 'Helpers/BeeBridgeCredential.exe'
 if (-not (Test-Path -LiteralPath (Join-Path $installed 'Assets/BeeBridge.ico') -PathType Leaf)) {
     throw 'The installed App icon is missing.'
 }
-if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -ne $metadata.appSha256 -or
-    (Get-FileHash -LiteralPath $appAssembly -Algorithm SHA256).Hash -ne $metadata.appAssemblySha256 -or
-    (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ne $metadata.helperSha256) {
-    throw 'Installed binaries do not match the verified build outputs.'
+$appHash = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+$appAssemblyHash = (Get-FileHash -LiteralPath $appAssembly -Algorithm SHA256).Hash
+$helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash
+$allowedBuilds = @($metadata)
+if ($arch -ceq 'x64' -and [Environment]::OSVersion.Version.Build -lt 22000 -and
+    $metadata.PSObject.Properties['windows10Compat'] -and $null -ne $metadata.windows10Compat) {
+    $allowedBuilds += $metadata.windows10Compat
+}
+$matchingBuild = $allowedBuilds | Where-Object {
+    $appHash -eq $_.appSha256 -and $appAssemblyHash -eq $_.appAssemblySha256 -and $helperHash -eq $_.helperSha256
+} | Select-Object -First 1
+if (-not $matchingBuild) { throw 'Installed binaries do not match the verified build outputs.' }
+
+$helperProcess = Start-Process -FilePath $helper -NoNewWindow -PassThru -Wait
+if ($helperProcess.ExitCode -ne 64) {
+    throw ('Credential helper exited with code {0} (0x{0:X8}) without arguments. Expected 64.' -f $helperProcess.ExitCode)
 }
 $uninstaller = @(Get-ChildItem -LiteralPath $installed -Filter 'unins*.exe' -File)
 if ($uninstaller.Count -ne 1) { throw 'Expected one uninstaller.' }

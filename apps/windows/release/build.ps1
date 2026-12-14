@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)] [ValidateSet('x64', 'arm64')] [string] $Architecture,
     [ValidateSet('preview', 'release')] [string] $Channel = 'preview',
-    [ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(\.[0-9]{1,5})?\z')] [string] $Version = '0.1.1',
+    [ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(\.[0-9]{1,5})?\z')] [string] $Version = '0.1.2',
     [Parameter(Mandatory)] [string] $InnoCompiler,
     [string] $SignTool,
     [string] $PublisherSha256,
@@ -78,47 +78,70 @@ $null = New-Item -ItemType Directory -Path $artifacts -Force
 $stage = Join-Path $artifacts ('.building-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $stage
 
+function Publish-Payload([string] $Payload, [string[]] $Options) {
+    $helperDir = Join-Path $Payload 'Helper'
+    $helper = Join-Path $helperDir 'BeeBridgeCredential.exe'
+    Invoke-Checked dotnet (@('publish', 'src/BeeBridge.Credential/BeeBridge.Credential.csproj', '--output', $helperDir) + $Options) | Out-Host
+    Assert-PeMachine $helper $machine
+    $helperFiles = @(Get-ChildItem -LiteralPath $helperDir -Force | Where-Object Extension -ne '.pdb')
+    if ($helperFiles.Count -ne 1 -or $helperFiles[0].FullName -ne $helper) { throw 'Expected one self-contained credential helper executable.' }
+    if ($Channel -eq 'release') { & $signer @signing -Path $helper | Out-Host }
+    $helperHash = Get-Sha256 $helper
+
+    $appDir = Join-Path $Payload 'App'
+    $app = Join-Path $appDir 'BeeBridge.exe'
+    $appDll = Join-Path $appDir 'BeeBridge.dll'
+    $appArgs = @("-p:BeeBridgeHelperSHA256=$helperHash")
+    if ($Channel -eq 'release') { $appArgs += "-p:BeeBridgePublisher=$PublisherSha256" }
+    Invoke-Checked dotnet (@('publish', 'src/BeeBridge.App/BeeBridge.App.csproj', '--output', $appDir) + $Options + $appArgs) | Out-Host
+    foreach ($file in @($app, "$appDir/coreclr.dll", "$appDir/Microsoft.ui.xaml.dll")) { Assert-PeMachine $file $machine }
+    foreach ($file in @($appDll, "$appDir/BeeBridge.runtimeconfig.json", "$appDir/BeeBridge.pri", "$appDir/Assets/BeeBridge.ico")) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing required app file $file." }
+    }
+    if ($Channel -eq 'release') {
+        & $signer @signing -Path $app | Out-Host
+        & $signer @signing -Path $appDll | Out-Host
+    }
+
+    return [ordered]@{
+        appSha256 = Get-Sha256 $app
+        appAssemblySha256 = Get-Sha256 $appDll
+        helperSha256 = $helperHash
+    }
+}
+
 Push-Location $windowsRoot
 try {
     $versionArgs = @("-p:Version=$Version", "-p:BeeBridgeChannel=$Channel")
     $publishArgs = @('--configuration', 'Release', '--runtime', $rid, '--self-contained', 'true', '--no-restore') + $versionArgs
     Invoke-Checked dotnet @('restore', 'BeeBridge.slnx', '--locked-mode')
 
-    $helperDir = Join-Path $stage 'Helper'
-    $helper = Join-Path $helperDir 'BeeBridgeCredential.exe'
-    Invoke-Checked dotnet (@('publish', 'src/BeeBridge.Credential/BeeBridge.Credential.csproj', '--output', $helperDir) + $publishArgs)
-    Assert-PeMachine $helper $machine
-    $helperFiles = @(Get-ChildItem -LiteralPath $helperDir -Force | Where-Object Extension -ne '.pdb')
-    if ($helperFiles.Count -ne 1 -or $helperFiles[0].FullName -ne $helper) { throw 'Expected one self-contained credential helper executable.' }
-    if ($Channel -eq 'release') { & $signer @signing -Path $helper }
-    $helperHash = Get-Sha256 $helper
-
-    $appDir = Join-Path $stage 'App'
-    $app = Join-Path $appDir 'BeeBridge.exe'
-    $appDll = Join-Path $appDir 'BeeBridge.dll'
-    $appArgs = @("-p:BeeBridgeHelperSHA256=$helperHash")
-    if ($Channel -eq 'release') { $appArgs += "-p:BeeBridgePublisher=$PublisherSha256" }
-    Invoke-Checked dotnet (@('publish', 'src/BeeBridge.App/BeeBridge.App.csproj', '--output', $appDir) + $publishArgs + $appArgs)
-    foreach ($file in @($app, "$appDir/coreclr.dll", "$appDir/Microsoft.ui.xaml.dll")) { Assert-PeMachine $file $machine }
-    foreach ($file in @($appDll, "$appDir/BeeBridge.runtimeconfig.json", "$appDir/BeeBridge.pri", "$appDir/Assets/BeeBridge.ico")) {
-        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing required app file $file." }
-    }
-    if ($Channel -eq 'release') {
-        & $signer @signing -Path $app
-        & $signer @signing -Path $appDll
+    $standard = Publish-Payload $stage $publishArgs
+    $compat = $null
+    if ($Architecture -eq 'x64') {
+        # Keep the two apphost caches separate. Incremental publish can reuse an earlier CET setting.
+        $compatPath = Join-Path $stage 'Win10'
+        $compatBuild = "-p:ArtifactsPath=$stage/obj-win10"
+        Invoke-Checked dotnet @('restore', 'BeeBridge.slnx', '--locked-mode', $compatBuild)
+        $compat = Publish-Payload $compatPath ($publishArgs + @($compatBuild, '-p:CETCompat=false'))
+        if ($compat.appSha256 -eq $standard.appSha256 -or $compat.helperSha256 -eq $standard.helperSha256) {
+            throw 'Windows 10 requires distinct app and helper hosts.'
+        }
     }
 
     $output = Join-Path $stage 'Output'
     $null = New-Item -ItemType Directory -Path $output
     $setupName = "BeeBridge-$Channel-$Version-$Architecture-Setup"
     $setup = Join-Path $output "$setupName.exe"
-    $appExeHash = Get-Sha256 $app
-    $appDllHash = Get-Sha256 $appDll
     $innoArgs = @(
         '--quiet-progress', '--no-ide-signtools', "/DArchitecture=$Architecture", "/DChannel=$Channel", "/DAppVersion=$Version",
-        "/DPayloadDirectory=$stage", "/DOutputDirectory=$output", "/DSetupName=$setupName", "/DHelperHash=$helperHash",
-        "/DAppExeHash=$appExeHash", "/DAppDllHash=$appDllHash"
+        "/DPayloadDirectory=$stage", "/DOutputDirectory=$output", "/DSetupName=$setupName", "/DHelperHash=$($standard.helperSha256)",
+        "/DAppExeHash=$($standard.appSha256)", "/DAppDllHash=$($standard.appAssemblySha256)"
     )
+    if ($compat) {
+        $innoArgs += @("/DCompatHelperHash=$($compat.helperSha256)", "/DCompatAppExeHash=$($compat.appSha256)",
+            "/DCompatAppDllHash=$($compat.appAssemblySha256)")
+    }
     if ($Channel -eq 'release') {
         # Inno signs Setup and its temporary uninstaller with this same checked entry point.
         $signCommand = '$q{0}$q -NoProfile -NonInteractive -File $q{1}$q -SignTool $q{2}$q -SigningThumbprint {3} -PublisherSha256 {4} -TimestampUrl $q{5}$q -Path $f'
@@ -139,7 +162,7 @@ try {
     Move-Item -LiteralPath $setup -Destination $ready
     $setupSha256 = (Get-Sha256 (Join-Path $ready "$setupName.exe")).ToLowerInvariant()
     "$setupSha256  $setupName.exe" | Set-Content -LiteralPath (Join-Path $ready 'SHA256SUMS') -Encoding ascii
-    [ordered]@{
+    $metadata = [ordered]@{
         commit = $commit
         windowsSourcesModified = [bool] $pendingSourceChanges
         version = $Version
@@ -149,10 +172,9 @@ try {
         dotnetSdk = $sdk
         windowsAppSdk = '2.7.2'
         innoSetup = '7.1.1'
-        appSha256 = $appExeHash
-        appAssemblySha256 = $appDllHash
-        helperSha256 = $helperHash
-    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ready 'build-info.json') -Encoding utf8
+    } + $standard
+    if ($compat) { $metadata['windows10Compat'] = $compat }
+    $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ready 'build-info.json') -Encoding utf8
     [IO.Directory]::Move($ready, $destination)
     Write-Output $destination
 } finally {

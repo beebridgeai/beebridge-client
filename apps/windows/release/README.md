@@ -28,12 +28,14 @@ $compiler = ./release/install-inno.ps1 -Destination $inno
 ./release/build.ps1 -Architecture $arch -Channel preview -InnoCompiler $compiler
 ```
 
-输出位于 `artifacts/preview-0.1.1-<架构>/`，包含 `BeeBridge-preview-0.1.1-<架构>-Setup.exe`、`SHA256SUMS` 与 `build-info.json`。同一输出目录已有制品时脚本会停止，重新生成前先移走上次输出。预览允许 Authenticode 未签名，下载后的 Setup 可用 `Get-FileHash -Algorithm SHA256` 对照清单。App 用目录部署，安装包内带对应架构的 .NET 和 Windows App SDK 运行时，helper 是 .NET 自包含单文件。
+输出位于 `artifacts/preview-0.1.2-<架构>/`，包含 `BeeBridge-preview-0.1.2-<架构>-Setup.exe`、`SHA256SUMS` 与 `build-info.json`。同一输出目录已有制品时脚本会停止，重新生成前先移走上次输出。预览允许 Authenticode 未签名，下载后的 Setup 可用 `Get-FileHash -Algorithm SHA256` 对照清单。App 用目录部署，安装包内带对应架构的 .NET 和 Windows App SDK 运行时，helper 是 .NET 自包含单文件。
 
 | 构建 runner | 允许安装的系统 | Setup 的 PE Machine | App、helper、CoreCLR、WinUI 的 PE Machine |
 | --- | --- | --- | --- |
 | `windows-2025` | Windows 10 21H1（19043）及以上 x64 | `0x8664` | `0x8664` |
 | `windows-11-arm` | Windows 11（22000）及以上 ARM64 | `0x8664` | `0xaa64` |
+
+x64 安装器在缺少 `QueueUserAPC2` 的 Windows 10 上选择兼容构建。该构建为主程序和凭据助手设置 `CetCompat=false`，避免 .NET 10 在启动时以 `0x80131506` 退出。`build-info.json` 的 `windows10Compat` 记录这套程序及程序集的哈希。其他系统使用顶层哈希对应的标准构建。系统升级后重新安装同版或新版即可重新选择构建。
 
 Inno Setup 7.1.1 的 Setup 外壳支持 x86 和 x64。本工程使用 x64 外壳，ARM64 系统通过 Windows 11 x64 仿真运行安装器，已安装的 App、helper 和运行时原生执行。打包检查分别使用上表的 PE 值，脚本还检查实际安装的二进制与构建哈希一致。[Inno Setup 架构说明](https://jrsoftware.org/ishelp/topic_setup_setuparchitecture.htm) · [GitHub 托管 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
