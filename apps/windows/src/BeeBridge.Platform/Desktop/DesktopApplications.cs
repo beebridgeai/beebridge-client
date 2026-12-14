@@ -12,13 +12,11 @@ public enum DesktopTool { Codex, Claude }
 public sealed record DesktopInstallation(bool Installed, string Label, string? Version, string? Channel = null, Architecture? Architecture = null);
 
 /// <summary>Opening a desktop application must not depend on a BeeBridge account or modify its route.</summary>
-public sealed class DesktopApplications
+public sealed partial class DesktopApplications
 {
     private const string CodexFamily = "OpenAI.Codex_2p2nqsd0c76g0";
     private const string ChatGptFamily = "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0";
     private const string ClaudeFamily = "Claude_pzs8sxrjxfjjc";
-    private static readonly Uri CodexDownload = new("https://developers.openai.com/codex/app/windows");
-    private static readonly Uri ClaudeDownload = new("https://claude.com/download");
 
     private sealed record Target(AppListEntry? PackageEntry, string? Executable, string Version, string Label, string Channel, Architecture? Architecture);
 
@@ -39,13 +37,13 @@ public sealed class DesktopApplications
         Process.Start(new ProcessStartInfo(target.Executable!) { UseShellExecute = true });
     }
 
-    public static void OpenDownload(DesktopTool tool) => OpenWeb(tool == DesktopTool.Codex ? CodexDownload : ClaudeDownload);
-
     public static void OpenWeb(Uri uri)
     {
         if (uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo)) throw new ArgumentException("需要 HTTPS 地址。");
         Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
     }
+
+    internal static string MainAppUserModelId(string family) => family + (family == ClaudeFamily ? "!Claude" : "!App");
 
     private static async Task<Target?> FindAsync(DesktopTool tool)
     {
@@ -59,7 +57,7 @@ public sealed class DesktopApplications
                 if (package.IsFramework || package.IsResourcePackage || !package.Status.VerifyIsOK()) continue;
                 var entries = await package.GetAppListEntriesAsync();
                 var entry = entries.Count == 1 ? entries[0] : entries.FirstOrDefault(e =>
-                    string.Equals(e.AppUserModelId, family + "!App", StringComparison.OrdinalIgnoreCase));
+                    string.Equals(e.AppUserModelId, MainAppUserModelId(family), StringComparison.OrdinalIgnoreCase));
                 if (entry == null) continue;
                 var v = package.Id.Version;
                 string label = family == ChatGptFamily ? "ChatGPT" : tool == DesktopTool.Codex ? "Codex" : "Claude";

@@ -21,7 +21,11 @@
             </Style>
             <Style x:Key="SectionTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}">
                 <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+                <Setter Property="TextWrapping" Value="Wrap" />
             </Style>
+            <DataTemplate x:Key="WrappingButtonLabel">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center" />
+            </DataTemplate>
         </NavigationView.Resources>
         <NavigationView.MenuItems>
             <NavigationViewItem x:Name="HomeNav" Content="连接中心" Icon="Home" />
@@ -47,12 +51,13 @@
                            AutomationProperties.LiveSetting="Polite" />
                 <Button x:Name="CancelWork" Grid.Column="2" Content="取消" Click="CancelWorkClicked" />
             </Grid>
-            <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalScrollBarVisibility="Disabled"
-                          HorizontalScrollMode="Disabled">
-                <Grid Padding="24,22,24,30" MaxWidth="1000">
+            <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalContentAlignment="Stretch"
+                          HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                          VerticalScrollBarVisibility="Auto">
+                <Grid Padding="24,22,24,30">
                     <StackPanel x:Name="HomePage" Spacing="16">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <TextBlock Text="连接中心" Style="{StaticResource TitleTextBlockStyle}"
+                            <TextBlock Text="连接中心" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap"
                                        AutomationProperties.HeadingLevel="Level1" />
                             <Button Grid.Column="1" Content="刷新" Click="RefreshClicked"
                                     AutomationProperties.Name="刷新账户并重新检测工具" VerticalAlignment="Center" />
@@ -67,21 +72,28 @@
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
                                     <StackPanel Spacing="4">
                                         <TextBlock Text="账户余额" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="Balance" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="Balance" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
+                                                   TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Spacing="4">
                                         <TextBlock Text="近七天消费" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="WeekAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="WeekAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
+                                                   TextWrapping="Wrap" />
                                         <TextBlock x:Name="WeekNotice" Style="{StaticResource SecondaryTextStyle}"
                                                    Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
                                     </StackPanel>
                                 </Grid>
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="8" HorizontalAlignment="Left">
                                     <Button x:Name="ConnectButton" Content="连接账户" Style="{StaticResource AccentButtonStyle}"
+                                            ContentTemplate="{StaticResource WrappingButtonLabel}"
                                             IsEnabled="False" Click="ConnectClicked" />
-                                    <Button x:Name="DisconnectButton" Content="断开账户" Visibility="Collapsed" Click="DisconnectClicked" />
-                                    <Button x:Name="ViewUsageButton" Content="查看用量" IsEnabled="False" Click="ViewUsageClicked" />
-                                </StackPanel>
+                                    <Button x:Name="DisconnectButton" Content="断开账户"
+                                            ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                            Visibility="Collapsed" Click="DisconnectClicked" />
+                                    <Button x:Name="ViewUsageButton" Grid.Column="1" Content="查看用量"
+                                            ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                            IsEnabled="False" Click="ViewUsageClicked" />
+                                </Grid>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource PanelStyle}">
@@ -90,17 +102,24 @@
                                 <TextBlock x:Name="CodexStatus" Text="正在检测…" TextWrapping="Wrap"
                                            AutomationProperties.LiveSetting="Polite" />
                                 <TextBlock x:Name="CodexNotice" Style="{StaticResource SecondaryTextStyle}" Visibility="Collapsed" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="CodexOpen" Content="打开 Codex" IsEnabled="False" Click="CodexOpenClicked" />
-                                    <Button x:Name="CodexSetup" Content="接入蜂桥" IsEnabled="False" Click="CodexSetupClicked"
+                                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8" HorizontalAlignment="Left">
+                                    <Button x:Name="CodexOpen" Content="打开 Codex" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                            IsEnabled="False" Click="CodexOpenClicked" />
+                                    <Button x:Name="CodexSetup" Grid.Column="1" Content="接入蜂桥"
+                                            ContentTemplate="{StaticResource WrappingButtonLabel}" IsEnabled="False" Click="CodexSetupClicked"
                                             AutomationProperties.Name="接入蜂桥到 Codex" />
-                                    <Button x:Name="CodexRestore" Content="恢复配置" Click="CodexRestoreClicked"
+                                    <Button x:Name="CodexRestore" Grid.Column="2" Content="恢复配置"
+                                            ContentTemplate="{StaticResource WrappingButtonLabel}" Click="CodexRestoreClicked"
                                             AutomationProperties.Name="恢复 Codex 配置" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="打开 Codex 终端" Click="TerminalClicked" />
-                                    <Button Content="Codex 配置位置" Click="ContextClicked" />
-                                </StackPanel>
+                                </Grid>
+                                <HyperlinkButton x:Name="CodexOffline" Content="选择本地安装包" Visibility="Collapsed"
+                                                 AutomationProperties.Name="选择 Codex 本地安装包" Click="OfflineInstallerClicked" />
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="8" HorizontalAlignment="Left">
+                                    <Button Content="打开 Codex 终端" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                            Click="TerminalClicked" />
+                                    <Button Grid.Column="1" Content="Codex 配置位置" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                            Click="ContextClicked" />
+                                </Grid>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource PanelStyle}">
@@ -109,14 +128,20 @@
                                 <TextBlock x:Name="ClaudeStatus" Text="正在检测…" TextWrapping="Wrap"
                                            AutomationProperties.LiveSetting="Polite" />
                                 <TextBlock x:Name="ClaudeNotice" Style="{StaticResource SecondaryTextStyle}" Visibility="Collapsed" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="ClaudeOpen" Content="打开 Claude" IsEnabled="False" Click="ClaudeOpenClicked" />
-                                    <Button x:Name="ClaudeSetup" Content="接入蜂桥" IsEnabled="False" Click="ClaudeSetupClicked"
+                                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8" HorizontalAlignment="Left">
+                                    <Button x:Name="ClaudeOpen" Content="打开 Claude" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                            IsEnabled="False" Click="ClaudeOpenClicked" />
+                                    <Button x:Name="ClaudeSetup" Grid.Column="1" Content="接入蜂桥"
+                                            ContentTemplate="{StaticResource WrappingButtonLabel}" IsEnabled="False" Click="ClaudeSetupClicked"
                                             AutomationProperties.Name="接入蜂桥到 Claude Desktop" />
-                                    <Button x:Name="ClaudeRestore" Content="恢复配置" Click="ClaudeRestoreClicked"
+                                    <Button x:Name="ClaudeRestore" Grid.Column="2" Content="恢复配置"
+                                            ContentTemplate="{StaticResource WrappingButtonLabel}" Click="ClaudeRestoreClicked"
                                             AutomationProperties.Name="恢复 Claude Desktop 配置" />
-                                </StackPanel>
-                                <Button Content="查看 Claude 配置步骤" Click="ClaudeGuideClicked" />
+                                </Grid>
+                                <HyperlinkButton x:Name="ClaudeOffline" Content="选择本地安装包" Visibility="Collapsed"
+                                                 AutomationProperties.Name="选择 Claude 本地安装包" Click="OfflineInstallerClicked" />
+                                <Button Content="查看 Claude 配置步骤" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                        Click="ClaudeGuideClicked" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -144,7 +169,7 @@
                         </StackPanel.Resources>
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                             <StackPanel Spacing="4">
-                                <TextBlock Text="账户用量" Style="{StaticResource TitleTextBlockStyle}"
+                                <TextBlock Text="账户用量" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap"
                                            AutomationProperties.HeadingLevel="Level1" />
                                 <TextBlock Text="日期按北京时间统计" Style="{StaticResource SecondaryTextStyle}" />
                             </StackPanel>
@@ -153,7 +178,7 @@
                         </Grid>
                         <TextBlock x:Name="UsageStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                         <StackPanel x:Name="UsageContent" Spacing="16" Visibility="Collapsed">
-                            <ComboBox x:Name="PeriodPicker" Header="用量时窗" HorizontalAlignment="Left" MinWidth="200"
+                            <ComboBox x:Name="PeriodPicker" Header="用量时窗" HorizontalAlignment="Left"
                                       SelectionChanged="PeriodChanged">
                                 <ComboBoxItem Content="今天" />
                                 <ComboBoxItem Content="昨天" />
@@ -165,19 +190,23 @@
                                 <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" RowSpacing="12" ColumnSpacing="16">
                                     <StackPanel>
                                         <TextBlock Text="消费金额" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="UsageAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
+                                                   TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Text="请求数" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageRequests" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="UsageRequests" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
+                                                   TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Grid.Row="1">
                                         <TextBlock Text="Token 数" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageTokens" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="UsageTokens" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
+                                                   TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Grid.Row="1" Grid.Column="1">
                                         <TextBlock Text="缓存命中率" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageCacheRate" Text="—" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="UsageCacheRate" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
+                                                   TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Grid>
                             </Border>
@@ -189,10 +218,10 @@
                                               AutomationProperties.Name="模型明细">
                                         <ListView.Header>
                                             <Grid ColumnDefinitions="2.4*,*,*,*" ColumnSpacing="6" Padding="8,0,8,8">
-                                                <TextBlock Text="模型" FontWeight="SemiBold" />
-                                                <TextBlock Grid.Column="1" Text="金额" FontWeight="SemiBold" />
-                                                <TextBlock Grid.Column="2" Text="请求数" FontWeight="SemiBold" />
-                                                <TextBlock Grid.Column="3" Text="Token 数" FontWeight="SemiBold" />
+                                                <TextBlock Text="模型" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock Grid.Column="1" Text="金额" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock Grid.Column="2" Text="请求数" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock Grid.Column="3" Text="Token 数" FontWeight="SemiBold" TextWrapping="Wrap" />
                                             </Grid>
                                         </ListView.Header>
                                         <ListView.ItemContainerStyle>
@@ -243,10 +272,12 @@
                         <Border Style="{StaticResource PanelStyle}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="蜂桥 AI" Style="{StaticResource SectionTitleStyle}" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <HyperlinkButton Content="访问官网" NavigateUri="https://beeaicloud.com/" />
-                                    <Button Content="打开蜂桥控制台" Click="ConsoleClicked" />
-                                </StackPanel>
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="8" HorizontalAlignment="Left">
+                                    <HyperlinkButton Content="访问官网" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                                     NavigateUri="https://beeaicloud.com/" />
+                                    <Button Grid.Column="1" Content="打开蜂桥控制台" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                            Click="ConsoleClicked" />
+                                </Grid>
                             </StackPanel>
                         </Border>
                     </StackPanel>

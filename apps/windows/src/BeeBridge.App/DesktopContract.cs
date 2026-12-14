@@ -24,7 +24,9 @@ public interface IWindowsDesktop
     void Disconnect();
     Task<UsageView> ReadUsageAsync(UsagePeriod period, CancellationToken token);
     Task OpenAsync(DesktopTool tool);
-    void OpenDownload(DesktopTool tool);
+    Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token);
+    Task ValidateInstallerAsync(DesktopTool tool, string path, CancellationToken token);
+    void OpenInstaller(string path);
     void OpenConsole();
     void SetStartAtLogin(bool enabled);
     CodexContext ReadCodexContext();

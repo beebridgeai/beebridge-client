@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using BeeBridge.Core;
 using BeeBridge.Platform;
 
@@ -85,7 +87,23 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
     }
 
     public Task OpenAsync(DesktopTool tool) => applications.OpenAsync(tool);
-    public void OpenDownload(DesktopTool tool) => DesktopApplications.OpenDownload(tool);
+    public Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) =>
+        DesktopApplications.DownloadInstallerAsync(tool, progress, token);
+    public Task ValidateInstallerAsync(DesktopTool tool, string path, CancellationToken token) =>
+        Task.Run(() => DesktopApplications.ValidateInstaller(tool, path), token);
+
+    public void OpenInstaller(string path)
+    {
+        try
+        {
+            using var installer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Win32Exception error)
+        {
+            throw new InvalidOperationException($"请确认 Windows 已安装“应用安装程序”，然后打开安装包 {path}。", error);
+        }
+    }
+
     public void OpenConsole() => DesktopApplications.OpenWeb(new Uri("https://beeaicloud.com/dashboard/overview"));
     public void SetStartAtLogin(bool enabled) => LoginStartup.Set(InstalledBuild.StartupName, Environment.ProcessPath!, enabled);
     public CodexContext ReadCodexContext() => preferences.Read();
