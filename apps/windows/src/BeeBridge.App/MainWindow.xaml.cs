@@ -3,6 +3,7 @@ using BeeBridge.Platform;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.Storage.Pickers;
 using WinRT.Interop;
 
 namespace BeeBridge.App;
@@ -90,7 +91,7 @@ public sealed partial class MainWindow : Window
     }
 
     internal string ToolActionLabel(DesktopTool tool) => ToolCardFor(tool)?.Installed == false
-        ? $"安装 {ToolName(tool)}" : $"打开 {ToolName(tool)}";
+        ? $"下载安装 {ToolName(tool)}" : $"打开 {ToolName(tool)}";
 
     private static string ToolName(DesktopTool tool) => tool == DesktopTool.Codex ? "Codex" : "Claude";
     private ToolCard? ToolCardFor(DesktopTool tool) => tool == DesktopTool.Codex ? home?.Codex : home?.Claude;
@@ -248,6 +249,8 @@ public sealed partial class MainWindow : Window
         SetText(ClaudeNotice, view.Claude.Notice);
         CodexOpen.Content = ToolActionLabel(DesktopTool.Codex);
         ClaudeOpen.Content = ToolActionLabel(DesktopTool.Claude);
+        CodexOffline.Visibility = VisibilityFor(!view.Codex.Installed);
+        ClaudeOffline.Visibility = VisibilityFor(!view.Claude.Installed);
         renderingSettings = true;
         try { StartAtLogin.IsOn = view.StartAtLogin; }
         finally { renderingSettings = false; }
@@ -326,6 +329,7 @@ public sealed partial class MainWindow : Window
         DisconnectButton.IsEnabled = idle;
         ViewUsageButton.IsEnabled = SignedIn;
         CodexOpen.IsEnabled = ClaudeOpen.IsEnabled = idle && (home is not null || refresh is null);
+        CodexOffline.IsEnabled = ClaudeOffline.IsEnabled = idle;
         CodexSetup.IsEnabled = idle && SignedIn;
         ClaudeSetup.IsEnabled = idle && SignedIn && home?.Claude.Installed == true;
         CodexRestore.IsEnabled = ClaudeRestore.IsEnabled = idle;
@@ -370,16 +374,63 @@ public sealed partial class MainWindow : Window
         Notify("已断开蜂桥账户。", InfoBarSeverity.Success);
     });
 
-    private Task LaunchToolAsync(DesktopTool tool) => RunOperationAsync(_ => LaunchToolCoreAsync(tool));
-
-    private async Task LaunchToolCoreAsync(DesktopTool tool)
+    private Task LaunchToolAsync(DesktopTool tool) => RunOperationAsync(async token =>
     {
-        if (ToolCardFor(tool)?.Installed == false)
-        {
-            desktop.OpenDownload(tool);
-            redetectOnActivation = true;
-        }
+        if (ToolCardFor(tool)?.Installed == false) await InstallToolAsync(tool, token);
         else await desktop.OpenAsync(tool);
+    });
+
+    private async void OfflineInstallerClicked(object sender, RoutedEventArgs args)
+    {
+        var tool = ReferenceEquals(sender, CodexOffline) ? DesktopTool.Codex : DesktopTool.Claude;
+        await RunOperationAsync(async token =>
+        {
+            var picker = new FileOpenPicker(AppWindow.Id);
+            picker.FileTypeFilter.Add(".msix");
+            var file = await picker.PickSingleFileAsync().AsTask(token);
+            if (file is not null) await InstallToolAsync(tool, token, file.Path);
+        });
+    }
+
+    private async Task InstallToolAsync(DesktopTool tool, CancellationToken token, string? path = null)
+    {
+        string name = ToolName(tool);
+        ShowWindow();
+        Feedback.IsOpen = false;
+        try
+        {
+            if (path is null)
+            {
+                SetProgress($"正在下载 {name} 安装包…");
+                var percent = new Progress<int>(value =>
+                {
+                    if (operation?.Token == token && !token.IsCancellationRequested)
+                        SetProgress($"正在下载 {name} 安装包… {value}%");
+                });
+                path = await desktop.DownloadInstallerAsync(tool, percent, token);
+            }
+            else
+            {
+                SetProgress($"正在校验 {name} 安装包…");
+                await desktop.ValidateInstallerAsync(tool, path, token);
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or TimeoutException)
+        {
+            throw new InvalidOperationException($"无法下载 {name}。请检查网络后重试，或点击“选择本地安装包”打开官方 MSIX 文件。", error);
+        }
+        catch (InvalidDataException error)
+        {
+            throw new InvalidOperationException($"{name} 安装包校验失败。{error.Message}", error);
+        }
+        catch (IOException error)
+        {
+            throw new InvalidOperationException($"无法读写 {name} 安装包，请检查文件路径和可用磁盘空间。", error);
+        }
+        token.ThrowIfCancellationRequested();
+        desktop.OpenInstaller(path);
+        redetectOnActivation = true;
+        Notify($"请在 Windows 安装程序中完成 {name} 安装，然后返回蜂桥刷新。", InfoBarSeverity.Informational);
     }
 
     private Task OpenTerminalAsync() => RunOperationAsync(_ =>

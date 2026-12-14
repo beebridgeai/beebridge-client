@@ -376,7 +376,13 @@ public sealed partial class MainWindow
         async Task OpenClaudeAsync()
         {
             openClaude.IsEnabled = false;
-            try { await LaunchToolCoreAsync(DesktopTool.Claude); }
+            if (ToolCardFor(DesktopTool.Claude)?.Installed == false)
+            {
+                dialog.Hide();
+                await InstallToolAsync(DesktopTool.Claude, token);
+                return;
+            }
+            try { await desktop.OpenAsync(DesktopTool.Claude); }
             catch (Exception error) when (!stopping) { SetText(status, UserMessage(error)); }
             catch (Exception) when (stopping) { }
             finally { openClaude.IsEnabled = true; }
