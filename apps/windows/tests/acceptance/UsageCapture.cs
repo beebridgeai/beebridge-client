@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -92,11 +93,14 @@ public partial class App : Application
         string file = $"{name}-{width}x{height}";
         try
         {
-            var dashboard = new UsageDashboard { MinHeight = height };
+            bool resizeUnknown = fixture == Fixture.Unknown;
+            int initialWidth = resizeUnknown ? 940 : width;
+            int initialHeight = resizeUnknown ? 760 : height;
+            var dashboard = new UsageDashboard { MinHeight = initialHeight };
             var viewport = new ScrollViewer
             {
-                Width = width,
-                Height = height,
+                Width = initialWidth,
+                Height = initialHeight,
                 RequestedTheme = theme,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 HorizontalScrollMode = ScrollMode.Disabled,
@@ -109,13 +113,22 @@ public partial class App : Application
             dashboard.Loaded += (_, _) => loaded.TrySetResult();
             host.Child = viewport;
             await loaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            dashboard.Render(CreateReport(range, span, fixture), span);
-            viewport.UpdateLayout();
-            await WaitForFramesAsync();
-            if (Math.Abs(dashboard.ActualWidth - width) > 0.5 || Math.Abs(viewport.ActualHeight - height) > 0.5)
-                throw new InvalidOperationException("用量页布局尺寸与指定的截图尺寸不符。");
+            var report = CreateReport(range, span, fixture);
+            dashboard.Render(report, span);
+            await WaitForLayoutAsync(initialWidth, initialHeight);
+            if (resizeUnknown)
+            {
+                viewport.Width = width;
+                viewport.Height = height;
+                dashboard.MinHeight = height;
+                await WaitForLayoutAsync(width, height);
+                dashboard.Render(report, span);
+                await WaitForLayoutAsync(width, height);
+            }
 
-            await SaveAsync(viewport, output, file, width, height);
+            var pixels = await SaveAsync(viewport, output, file, width, height);
+            if (resizeUnknown)
+                VerifyLightCards(dashboard, viewport, pixels, width, height);
             if (viewport.ScrollableHeight > 1)
             {
                 viewport.ChangeView(null, viewport.ScrollableHeight, null, disableAnimation: true);
@@ -123,6 +136,14 @@ public partial class App : Application
                 if (viewport.ScrollableHeight - viewport.VerticalOffset > 1)
                     throw new InvalidOperationException("用量页未滚动至底部。");
                 await SaveAsync(viewport, output, $"{file}-bottom", width, height);
+            }
+
+            async Task WaitForLayoutAsync(int expectedWidth, int expectedHeight)
+            {
+                viewport.UpdateLayout();
+                await WaitForFramesAsync();
+                if (Math.Abs(dashboard.ActualWidth - expectedWidth) > 0.5 || Math.Abs(viewport.ActualHeight - expectedHeight) > 0.5)
+                    throw new InvalidOperationException($"用量页布局尺寸与指定的 {expectedWidth} × {expectedHeight} DIP 不符。");
             }
         }
         catch (Exception error)
@@ -145,7 +166,7 @@ public partial class App : Application
         finally { CompositionTarget.Rendering -= OnRendering; }
     }
 
-    private static async Task SaveAsync(UIElement viewport, StorageFolder output, string name, int width, int height)
+    private static async Task<byte[]> SaveAsync(UIElement viewport, StorageFolder output, string name, int width, int height)
     {
         var bitmap = new RenderTargetBitmap();
         await bitmap.RenderAsync(viewport, width, height);
@@ -166,6 +187,36 @@ public partial class App : Application
         var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
         encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)width, (uint)height, 96, 96, pixels);
         await encoder.FlushAsync();
+        return pixels;
+    }
+
+    private static void VerifyLightCards(UsageDashboard dashboard, FrameworkElement viewport, byte[] pixels, int width, int height)
+    {
+        foreach (string name in new[] { "Summary", "Heatmap", "Trend" })
+        {
+            if (dashboard.FindName(name) is not UserControl { Content: FrameworkElement card } ||
+                card.ActualWidth < 32 || card.ActualHeight < 16)
+                throw new InvalidOperationException($"无法定位卡片 {name} 的背景。");
+
+            // Sample the middle of the 16-DIP top padding, clear of content and rounded corners.
+            var point = card.TransformToVisual(viewport).TransformPoint(new Point(card.ActualWidth / 2, 8));
+            // RenderAsync targets the viewport at the checked PNG dimensions in SaveAsync.
+            double x = point.X * width / viewport.ActualWidth;
+            double y = point.Y * height / viewport.ActualHeight;
+            if (!(x >= 0 && x < width && y >= 0 && y < height))
+                throw new InvalidOperationException($"卡片 {name} 的背景采样点超出截图。");
+
+            int pixelX = (int)x;
+            int pixelY = (int)y;
+            int offset = (pixelY * width + pixelX) * 4;
+            byte blue = pixels[offset];
+            byte green = pixels[offset + 1];
+            byte red = pixels[offset + 2];
+            byte alpha = pixels[offset + 3];
+            // Keep the tolerance below the difference from the #FAFAF8 page background.
+            if (red < 252 || green < 252 || blue < 252 || alpha != 255)
+                throw new InvalidOperationException($"卡片 {name} 背景应为不透明白色，截图坐标 ({pixelX}, {pixelY}) 为 #{red:X2}{green:X2}{blue:X2}，Alpha {alpha}。");
+        }
     }
 
     private static UsageReport CreateReport(UsageRange range, UsageCalendarSpan span, Fixture fixture)

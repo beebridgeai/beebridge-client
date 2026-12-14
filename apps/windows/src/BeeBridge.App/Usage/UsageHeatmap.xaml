@@ -9,13 +9,8 @@
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
-                    <LinearGradientBrush x:Key="HeatUnknownBrush" MappingMode="Absolute" SpreadMethod="Repeat"
-                                         StartPoint="0,0" EndPoint="3,3">
-                        <GradientStop Offset="0" Color="#D9DBE6" />
-                        <GradientStop Offset="0.2" Color="#D9DBE6" />
-                        <GradientStop Offset="0.2" Color="#F9F9FB" />
-                        <GradientStop Offset="1" Color="#F9F9FB" />
-                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="HeatUnknownStroke" Color="#D9DBE6" />
+                    <SolidColorBrush x:Key="HeatUnknownBrush" Color="#F9F9FB" />
                     <SolidColorBrush x:Key="HeatZeroBrush" Color="#EFF0F4" />
                     <SolidColorBrush x:Key="HeatLowBrush" Color="#D6D3F1" />
                     <SolidColorBrush x:Key="HeatMediumBrush" Color="#AAA5E9" />
@@ -27,13 +22,8 @@
                     <Thickness x:Key="HeatRestingBorderThickness">0</Thickness>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Default">
-                    <LinearGradientBrush x:Key="HeatUnknownBrush" MappingMode="Absolute" SpreadMethod="Repeat"
-                                         StartPoint="0,0" EndPoint="3,3">
-                        <GradientStop Offset="0" Color="#57586C" />
-                        <GradientStop Offset="0.2" Color="#57586C" />
-                        <GradientStop Offset="0.2" Color="#262632" />
-                        <GradientStop Offset="1" Color="#262632" />
-                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="HeatUnknownStroke" Color="#57586C" />
+                    <SolidColorBrush x:Key="HeatUnknownBrush" Color="#262632" />
                     <SolidColorBrush x:Key="HeatZeroBrush" Color="#373748" />
                     <SolidColorBrush x:Key="HeatLowBrush" Color="#484267" />
                     <SolidColorBrush x:Key="HeatMediumBrush" Color="#5B508F" />
@@ -45,13 +35,8 @@
                     <Thickness x:Key="HeatRestingBorderThickness">0</Thickness>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
-                    <LinearGradientBrush x:Key="HeatUnknownBrush" MappingMode="Absolute" SpreadMethod="Repeat"
-                                         StartPoint="0,0" EndPoint="3,3">
-                        <GradientStop Offset="0" Color="{ThemeResource SystemColorWindowTextColor}" />
-                        <GradientStop Offset="0.2" Color="{ThemeResource SystemColorWindowTextColor}" />
-                        <GradientStop Offset="0.2" Color="{ThemeResource SystemColorWindowColor}" />
-                        <GradientStop Offset="1" Color="{ThemeResource SystemColorWindowColor}" />
-                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="HeatUnknownStroke" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="HeatUnknownBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeatZeroBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeatLowBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeatMediumBrush" Color="{ThemeResource SystemColorWindowColor}" />
@@ -63,6 +48,9 @@
                     <Thickness x:Key="HeatRestingBorderThickness">1</Thickness>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
+            <Style x:Key="HeatUnknownStyle" TargetType="Path">
+                <Setter Property="Stroke" Value="{ThemeResource HeatUnknownStroke}" />
+            </Style>
             <Style x:Key="HeatAxisLabelStyle" TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{ThemeResource UsageMutedBrush}" />
                 <Setter Property="FontSize" Value="11" />

@@ -389,6 +389,11 @@ public sealed partial class UsageHeatmap : UserControl
     {
         tile.Element.Style = (Style)Resources[TileStyles[(level ?? -1) + 1]];
         tile.Level.Text = level?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        var content = (Grid)tile.Element.Content;
+        if (content.Children[0] is Canvas hatch)
+            hatch.Visibility = level is null ? Visibility.Visible : Visibility.Collapsed;
+        else if (level is null)
+            content.Children.Insert(0, UsageHatch.Create((Style)Resources["HeatUnknownStyle"]));
     }
 
     private TextBlock AxisLabel(string text) => new()

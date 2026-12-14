@@ -97,6 +97,7 @@ public sealed partial class UsageTrend : UserControl
             Style = PlotStyle(item.Cost.HasValue ? "Bar" : "UnknownBar"),
             Height = trend.BarHeight(item.Cost, Buckets.Height)
         };
+        if (item.Cost is null) bar.Child = UsageHatch.Create(PlotStyle("Hatch"));
         var slot = new Grid { IsHitTestVisible = false };
         slot.Children.Add(highlight);
         if (trend.StartsDay(index)) slot.Children.Add(new Border { Style = PlotStyle("DayBoundary") });

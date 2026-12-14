@@ -18,28 +18,19 @@
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="UsageTrendHighlightBrush" Color="#66F5E3AD" />
                     <SolidColorBrush x:Key="UsageTrendOutlineBrush" Color="#80936D2B" />
-                    <LinearGradientBrush x:Key="UsageTrendHatchBrush" MappingMode="Absolute" SpreadMethod="Repeat"
-                                         StartPoint="0,0" EndPoint="3,3">
-                        <GradientStop Color="#BA868C7F" Offset="0" />
-                        <GradientStop Color="#BA868C7F" Offset="0.26" />
-                        <GradientStop Color="Transparent" Offset="0.26" />
-                        <GradientStop Color="Transparent" Offset="1" />
-                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="UsageTrendHatchStroke" Color="#BA868C7F" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="UsageTrendBarBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="UsageTrendSelectedBarBrush" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="UsageTrendHighlightBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="UsageTrendOutlineBrush" Color="{ThemeResource SystemColorHighlightColor}" />
-                    <LinearGradientBrush x:Key="UsageTrendHatchBrush" MappingMode="Absolute" SpreadMethod="Repeat"
-                                         StartPoint="0,0" EndPoint="3,3">
-                        <GradientStop Color="{ThemeResource SystemColorWindowTextColor}" Offset="0" />
-                        <GradientStop Color="{ThemeResource SystemColorWindowTextColor}" Offset="0.26" />
-                        <GradientStop Color="Transparent" Offset="0.26" />
-                        <GradientStop Color="Transparent" Offset="1" />
-                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="UsageTrendHatchStroke" Color="{ThemeResource SystemColorWindowTextColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
+            <Style x:Key="UsageTrendHatchStyle" TargetType="Path">
+                <Setter Property="Stroke" Value="{ThemeResource UsageTrendHatchStroke}" />
+            </Style>
 
             <Style x:Key="UsageTrendButtonStyle" TargetType="Button">
                 <Setter Property="Background" Value="Transparent" />
@@ -76,7 +67,7 @@
                 <Setter Property="Background" Value="{ThemeResource UsageTrendSelectedBarBrush}" />
             </Style>
             <Style x:Key="UsageTrendUnknownBarStyle" TargetType="Border" BasedOn="{StaticResource UsageTrendBarStyle}">
-                <Setter Property="Background" Value="{ThemeResource UsageTrendHatchBrush}" />
+                <Setter Property="Background" Value="Transparent" />
             </Style>
             <Style x:Key="UsageTrendDayBoundaryStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource UsageRuleBrush}" />
