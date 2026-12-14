@@ -40,10 +40,13 @@ public sealed partial class MainWindow : Window
             Refresh(readHome: true);
         };
         Handle = WindowNative.GetWindowHandle(this);
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        var area = display.WorkArea;
         var scale = TrayIcon.WindowScale(Handle);
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(
-            Math.Min((int)(940 * scale), area.Width), Math.Min((int)(760 * scale), area.Height)));
+        var width = Math.Min((int)(940 * scale), area.Width);
+        var height = Math.Min((int)(760 * scale), area.Height);
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
+            area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height), display);
         Navigation.SelectedItem = HomeNav;
         PeriodPicker.SelectedIndex = 0;
     }

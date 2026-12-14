@@ -6,12 +6,12 @@
 2. 在另一个干净的桌面用户下核对同份 Setup 的 SHA-256，再静默安装。从 `apps/windows` 目录运行以下命令，将路径换为已核对的 Setup。
 
    ```powershell
-   $setup = 'C:\QA\BeeBridge-preview-0.1.2-x64-Setup.exe'
+   $setup = 'C:\QA\BeeBridge-preview-0.1.3-x64-Setup.exe'
    $install = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -PassThru -Wait
    if ($install.ExitCode -ne 0) { throw "Setup exited with code $($install.ExitCode)" }
    ./tests/acceptance/probe-desktop.ps1 -ExerciseTray
    ```
 
-3. 按 probe 提示，从托盘打开原窗口，再从托盘选择「退出蜂桥」。保留 `PASS first launch`、`PASS close`、`PASS single instance`、`PASS tray` 四行。确认进程结束后，在测试用户下运行已安装的 `unins*.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，检查退出码为 `0` 且 App 和助手文件均已移除。
+3. 按 probe 提示，从托盘打开原窗口。在可用工作区小于 940 × 760 的远程桌面上，核对标题栏、关闭按钮和窗口底边均在工作区内，并滚动到 Claude Desktop 卡片检查操作入口。再从托盘选择「退出蜂桥」。保留 `PASS first launch`、`PASS close`、`PASS single instance`、`PASS tray` 四行。确认进程结束后，在测试用户下运行已安装的 `unins*.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，检查退出码为 `0` 且 App 和助手文件均已移除。
 
 CI 在安装和哈希核验后、模拟运行互斥体之前调用 `./tests/acceptance/probe-desktop.ps1 -AllowNoDesktop`。系统登记了通知图标时验证关闭隐藏、同一实例唤回。若 Explorer 有任务栏但未登记该图标，自动模式要求关闭后原窗口与进程仍可用，记录 `PASS window fallback`。自动模式在窗口和实例检查后清理测试进程。`-ExerciseTray` 验证托盘命令和进程正常退出。无交互桌面时输出 `SKIP desktop`。
