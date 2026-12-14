@@ -1,0 +1,128 @@
+<UserControl
+    x:Class="BeeBridge.App.UsageTrend"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Language="zh-CN" IsTabStop="False" HorizontalContentAlignment="Stretch"
+    AutomationProperties.AutomationId="UsageTrend">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <LinearGradientBrush x:Key="UsageTrendBarBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#D5B771" Offset="0" />
+                        <GradientStop Color="#EDDBAF" Offset="1" />
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="UsageTrendSelectedBarBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#936D2B" Offset="0" />
+                        <GradientStop Color="#BD974F" Offset="1" />
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="UsageTrendHighlightBrush" Color="#66F5E3AD" />
+                    <SolidColorBrush x:Key="UsageTrendOutlineBrush" Color="#80936D2B" />
+                    <LinearGradientBrush x:Key="UsageTrendHatchBrush" MappingMode="Absolute" SpreadMethod="Repeat"
+                                         StartPoint="0,0" EndPoint="3,3">
+                        <GradientStop Color="#BA868C7F" Offset="0" />
+                        <GradientStop Color="#BA868C7F" Offset="0.26" />
+                        <GradientStop Color="Transparent" Offset="0.26" />
+                        <GradientStop Color="Transparent" Offset="1" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="UsageTrendBarBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="UsageTrendSelectedBarBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="UsageTrendHighlightBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="UsageTrendOutlineBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <LinearGradientBrush x:Key="UsageTrendHatchBrush" MappingMode="Absolute" SpreadMethod="Repeat"
+                                         StartPoint="0,0" EndPoint="3,3">
+                        <GradientStop Color="{ThemeResource SystemColorWindowTextColor}" Offset="0" />
+                        <GradientStop Color="{ThemeResource SystemColorWindowTextColor}" Offset="0.26" />
+                        <GradientStop Color="Transparent" Offset="0.26" />
+                        <GradientStop Color="Transparent" Offset="1" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <Style x:Key="UsageTrendButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="IsTabStop" Value="False" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+                <Setter Property="FocusVisualMargin" Value="0" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="VerticalAlignment" Value="Stretch" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <ContentPresenter Background="{TemplateBinding Background}" Content="{TemplateBinding Content}"
+                                              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="UsageTrendHighlightStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource UsageTrendHighlightBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource UsageTrendOutlineBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="3" />
+            </Style>
+            <Style x:Key="UsageTrendBarStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource UsageTrendBarBrush}" />
+                <Setter Property="MaxWidth" Value="48" />
+                <Setter Property="Margin" Value="1,0" />
+                <Setter Property="CornerRadius" Value="3,3,0,0" />
+                <Setter Property="VerticalAlignment" Value="Bottom" />
+            </Style>
+            <Style x:Key="UsageTrendSelectedBarStyle" TargetType="Border" BasedOn="{StaticResource UsageTrendBarStyle}">
+                <Setter Property="Background" Value="{ThemeResource UsageTrendSelectedBarBrush}" />
+            </Style>
+            <Style x:Key="UsageTrendUnknownBarStyle" TargetType="Border" BasedOn="{StaticResource UsageTrendBarStyle}">
+                <Setter Property="Background" Value="{ThemeResource UsageTrendHatchBrush}" />
+            </Style>
+            <Style x:Key="UsageTrendDayBoundaryStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource UsageRuleBrush}" />
+                <Setter Property="Width" Value="1" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+            </Style>
+            <Style x:Key="UsageTrendLabelStyle" TargetType="TextBlock" BasedOn="{StaticResource UsageMutedStyle}">
+                <Setter Property="TextWrapping" Value="NoWrap" />
+                <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+                <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Border Style="{StaticResource UsageCardStyle}">
+        <StackPanel Spacing="10">
+            <TextBlock x:Name="Heading" Text="消费趋势" Style="{StaticResource UsageHeadingStyle}" />
+            <TextBlock x:Name="Empty" Text="当前时窗暂无费用数据。" Style="{StaticResource UsageMutedStyle}"
+                       Margin="0,6,0,16" />
+            <StackPanel x:Name="Chart" Spacing="8" Visibility="Collapsed">
+                <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="4">
+                    <Grid MaxWidth="94">
+                        <TextBlock x:Name="PeakLabel" Style="{StaticResource UsageTrendLabelStyle}"
+                                   TextAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Top" />
+                        <TextBlock x:Name="MiddleLabel" Style="{StaticResource UsageTrendLabelStyle}"
+                                   TextAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <TextBlock Text="$0" Style="{StaticResource UsageTrendLabelStyle}"
+                                   TextAlignment="Right" VerticalAlignment="Bottom" />
+                    </Grid>
+                    <Grid Grid.Column="1">
+                        <Border Height="1" VerticalAlignment="Top" Background="{ThemeResource UsageRuleBrush}" />
+                        <Border x:Name="MiddleRule" Height="1" VerticalAlignment="Center" Background="{ThemeResource UsageRuleBrush}" />
+                        <Border Height="1" VerticalAlignment="Bottom" Background="{ThemeResource UsageRuleBrush}" />
+                        <Grid x:Name="Buckets" Height="192" SizeChanged="PlotSizeChanged" PreviewKeyDown="PlotPreviewKeyDown" />
+                    </Grid>
+                    <Canvas x:Name="TimeAxis" Grid.Row="1" Grid.Column="1" IsHitTestVisible="False" />
+                </Grid>
+                <StackPanel Spacing="2">
+                    <TextBlock x:Name="DetailInterval" Foreground="{ThemeResource UsageInkBrush}" FontWeight="SemiBold"
+                               TextWrapping="Wrap" Typography.NumeralAlignment="Tabular" />
+                    <TextBlock x:Name="DetailValues" Style="{StaticResource UsageMutedStyle}"
+                               Typography.NumeralAlignment="Tabular" />
+                </StackPanel>
+                <TextBlock x:Name="UnknownLegend" Text="斜纹表示费用未知" Style="{StaticResource UsageMutedStyle}"
+                           HorizontalAlignment="Right" Visibility="Collapsed" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

@@ -138,13 +138,21 @@ public sealed class DesktopInstallerTests : IDisposable
     }
 
     [WindowsFact]
-    public void WindowsRejectsUnsignedMsixWithMatchingIdentity()
+    public async Task WindowsRejectsUnsignedMsixWithMatchingIdentityBeforeDeployment()
     {
         string path = Path.Combine(downloads.FullName, "unsigned.msix");
         string arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
         File.WriteAllBytes(path, Package(DesktopTool.Codex, arch));
-        var error = Assert.Throws<InvalidDataException>(() => DesktopApplications.ValidateInstaller(DesktopTool.Codex, path));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => DesktopApplications.InstallAsync(DesktopTool.Codex, path));
         Assert.Equal("Windows 未信任此安装包的签名。", error.Message);
+    }
+
+    [WindowsFact]
+    public async Task DeploymentRejectsNetworkPathsBeforeOpeningThePackage()
+    {
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            DesktopApplications.InstallAsync(DesktopTool.Claude, @"\\server\share\Claude.msix"));
+        Assert.Contains("复制到本机", error.Message);
     }
 
     [Theory]

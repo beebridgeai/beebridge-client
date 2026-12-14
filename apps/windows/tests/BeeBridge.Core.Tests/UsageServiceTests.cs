@@ -53,6 +53,41 @@ public sealed class UsageServiceTests
     }
 
     [Fact]
+    public async Task FastWindowsClockUsesServerDayForOverviewCalendarAndExactWindows()
+    {
+        using var fixture = new AccountFixture();
+        using var service = fixture.Open();
+        var server = new DateTimeOffset(2026, 12, 7, 15, 58, 0, TimeSpan.Zero);
+        fixture.Clock.Now = server.AddMinutes(6);
+        await fixture.LoginAsync(service);
+        fixture.Requests.Clear();
+        fixture.Respond = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/user/self")
+            {
+                var response = AccountFixture.Profile(fixture.Username);
+                response.Headers.Date = server;
+                return Task.FromResult<HttpResponseMessage?>(response);
+            }
+            var fields = AccountFixture.Fields(request.RequestUri.Query[1..]);
+            Assert.True(long.Parse(fields["end_timestamp"]) <= server.ToUnixTimeSeconds());
+            return Task.FromResult<HttpResponseMessage?>(EmptyAggregate(request, exact: true));
+        };
+
+        var overview = await service.GetOverviewAsync();
+        var today = await service.GetUsageAsync(UsageRange.Today);
+        var rolling = await service.GetUsageAsync(UsageRange.Last24Hours);
+        Assert.Equal(server, overview.UpdatedAt);
+        Assert.Equal(new DateOnly(2026, 12, 1), overview.Daily[0].Date);
+        Assert.Equal(new DateOnly(2026, 12, 7), Assert.Single(today.Daily).Date);
+        Assert.Equal(today.Daily[0].Date, today.Calendar[^1].Date);
+        Assert.Equal(server.ToUnixTimeSeconds(), today.EndTimestamp);
+        Assert.Equal(server.ToUnixTimeSeconds() - 86400, rolling.StartTimestamp);
+        Assert.Equal(server.ToUnixTimeSeconds() - 1, rolling.EndTimestamp);
+        Assert.Equal(8, fixture.Requests.Count);
+    }
+
+    [Fact]
     public async Task ShanghaiMidnightKeepsRollingYesterdayAndTodaySeparate()
     {
         using var fixture = new AccountFixture();

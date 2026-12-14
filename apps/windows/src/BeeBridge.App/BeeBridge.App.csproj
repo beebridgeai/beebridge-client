@@ -40,4 +40,8 @@
     <AssemblyMetadata Include="BeeBridge.HelperSHA256" Value="$(BeeBridgeHelperSHA256)" Condition="'$(BeeBridgeHelperSHA256)' != ''" />
     <AssemblyMetadata Include="BeeBridge.Publisher" Value="$(BeeBridgePublisher)" Condition="'$(BeeBridgePublisher)' != ''" />
   </ItemGroup>
+  <ItemGroup Condition="'$(UsageCapture)' == 'true'">
+    <Compile Remove="Program.cs;App.xaml.cs" />
+    <Compile Include="../../tests/acceptance/UsageCapture.cs" Link="UsageCapture.cs" />
+  </ItemGroup>
 </Project>

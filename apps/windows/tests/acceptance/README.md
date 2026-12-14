@@ -6,7 +6,7 @@
 2. 在另一个干净的桌面用户下核对同份 Setup 的 SHA-256，再静默安装。从 `apps/windows` 目录运行以下命令，将路径换为已核对的 Setup。
 
    ```powershell
-   $setup = 'C:\QA\BeeBridge-preview-0.1.4-x64-Setup.exe'
+   $setup = 'C:\QA\BeeBridge-preview-0.1.6-x64-Setup.exe'
    $install = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -PassThru -Wait
    if ($install.ExitCode -ne 0) { throw "Setup exited with code $($install.ExitCode)" }
    ./tests/acceptance/probe-desktop.ps1 -ExerciseTray
@@ -15,3 +15,23 @@
 3. 按 probe 提示，从托盘打开原窗口。在可用工作区小于 940 × 760 的远程桌面上，核对标题栏、关闭按钮和窗口底边均在工作区内，并滚动到 Claude Desktop 卡片检查操作入口。再从托盘选择「退出蜂桥」。保留 `PASS first launch`、`PASS close`、`PASS single instance`、`PASS tray` 四行。确认进程结束后，在测试用户下运行已安装的 `unins*.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，检查退出码为 `0` 且 App 和助手文件均已移除。
 
 CI 在安装和哈希核验后、模拟运行互斥体之前调用 `./tests/acceptance/probe-desktop.ps1 -AllowNoDesktop`。系统登记了通知图标时验证关闭隐藏、同一实例唤回。若 Explorer 有任务栏但未登记该图标，自动模式要求关闭后原窗口与进程仍可用，记录 `PASS window fallback`。自动模式在窗口和实例检查后清理测试进程。`-ExerciseTray` 验证托盘命令和进程正常退出。无交互桌面时输出 `SKIP desktop`。
+
+## 用量页原生截图
+
+在已登录桌面的 Windows 会话中，从 `apps/windows` 目录使用 PowerShell 7 运行以下脚本。脚本按当前架构生成独立的 `UsageCapture=true` 构建，使用合成数据和真实 WinUI 控件。x64 构建可在 21H1 测试机上运行。Windows 工作流把 x64 截图随测试结果上传。
+
+```powershell
+./tests/acceptance/capture-usage.ps1 -OutputDirectory "$PWD/TestResults/Usage"
+```
+
+宿主在专用窗口渲染 `UsageDashboard` 与合成 `UsageReport`，以首个参数指定 PNG 目录，成功退出 `0`。每次生成 12 张基准 PNG。以下尺寸同时是布局 DIP 和 PNG 像素数，出图期间保持截图窗口可见。页面可纵向滚动时另存 `-bottom.png`，用于检查下方图表及模型列表。
+
+| 文件名前缀 | 验收内容 |
+| --- | --- |
+| `hourly-` | 浅色默认页，近 24 小时和近 30 天热图。覆盖 390×720、720×720、940×760、1292×873、1920×1080、2560×1440。小时桶跨闰日和上海午夜，首尾小时裁齐。 |
+| `hourly-dark-` | 1292×873 深色默认页。 |
+| `unknown-`、`zero-` | 1292×873 全未知和全零。比对摘要、日期格、趋势以及模型空态。 |
+| `daily-partial-` | 1920×1080 近 30 天逐日趋势，包含缺失日期、已知零、消费尖峰、大数、缓存采样提示和长模型名。 |
+| `annual-` | 390×720、1920×1080 近一年热图，主窗口保持近 24 小时。核对月份、跨年、闰日和最新一周。 |
+
+在交互验收中另测悬停、点击锁定、键盘、读屏和高对比度。核对月历及年度的方向键和 Home / End、移开指针后恢复选中项，以及最后一个小时桶的极小金额 `<$0.000001`。分别在 Windows 100%、125%、150%、200% 缩放下检查真实窗口的换行与裁切。

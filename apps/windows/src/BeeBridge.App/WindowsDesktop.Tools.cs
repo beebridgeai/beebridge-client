@@ -21,7 +21,7 @@ internal sealed partial class WindowsDesktop
     private static BeeBridge.Platform.CodexContext PlatformContext(CodexContext context) =>
         new(context.ConfigDirectory, context.ProjectDirectory, context.Profile);
 
-    private async Task<ToolCard> ReadCardAsync(DesktopTool tool)
+    public async Task<ToolCard> ReadCardAsync(DesktopTool tool)
     {
         var installation = await applications.DetectAsync(tool);
         try

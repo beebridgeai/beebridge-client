@@ -3,6 +3,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Xml;
 using System.Xml.Linq;
+using Windows.Management.Deployment;
 
 namespace BeeBridge.Platform;
 
@@ -23,9 +24,33 @@ public sealed partial class DesktopApplications
         DownloadInstallerAsync(tool, progress, token, RuntimeInformation.OSArchitecture, InstallerClient, Authenticode.IsTrusted,
             GetInstallerDownloadsDirectory);
 
-    /// <summary>Verifies a local MSIX for the requested tool and the native Windows architecture.</summary>
-    public static void ValidateInstaller(DesktopTool tool, string path) =>
-        ValidateInstaller(tool, path, RuntimeInformation.OSArchitecture, Authenticode.IsTrusted);
+    /// <summary>Installs a confirmed MSIX for the current user, even without a shell file association.</summary>
+    public static async Task InstallAsync(DesktopTool tool, string path)
+    {
+        path = Path.GetFullPath(path);
+        var uri = new Uri(path);
+        if (!uri.IsFile || uri.IsUnc || !string.Equals(path, uri.LocalPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("请先将安装包复制到本机，再选择该文件。");
+
+        // Keep the package read-only from validation through the end of deployment.
+        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        ValidateInstaller(tool, file, RuntimeInformation.OSArchitecture, Authenticode.IsTrusted);
+        try
+        {
+            var result = await new PackageManager().AddPackageAsync(uri, Array.Empty<Uri>(), DeploymentOptions.None);
+            if (result.ExtendedErrorCode is { HResult: < 0 } failure) throw failure;
+        }
+        catch (Exception error)
+        {
+            string hint = error.HResult switch
+            {
+                unchecked((int)0x80073D02) => "请退出正在运行的应用后重试。",
+                unchecked((int)0x80073D06) => "已安装更新版本，请刷新工具状态。",
+                _ => "请检查系统版本、磁盘空间和应用安装权限。"
+            };
+            throw new InvalidOperationException($"Windows 安装失败（0x{error.HResult:X8}）。{hint}", error);
+        }
+    }
 
     internal static async Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token,
         Architecture architecture, HttpClient client, Func<string, bool> isTrusted, Func<string> getDownloadsDirectory)
@@ -197,6 +222,12 @@ public sealed partial class DesktopApplications
 
     internal static void ValidateInstaller(DesktopTool tool, string path, Architecture architecture, Func<string, bool> isTrusted)
     {
+        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        ValidateInstaller(tool, file, architecture, isTrusted);
+    }
+
+    private static void ValidateInstaller(DesktopTool tool, FileStream file, Architecture architecture, Func<string, bool> isTrusted)
+    {
         string arch = InstallerArchitecture(architecture);
         var (name, publisher) = tool switch
         {
@@ -204,21 +235,19 @@ public sealed partial class DesktopApplications
             DesktopTool.Claude => ("Claude", ClaudePublisher),
             _ => throw new ArgumentOutOfRangeException(nameof(tool))
         };
-        path = Path.GetFullPath(path);
-        if (!string.Equals(Path.GetExtension(path), ".msix", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(Path.GetExtension(file.Name), ".msix", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("请选择 MSIX 安装包。");
-        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (file.Length is <= 0 or > InstallerLimit) throw new InvalidDataException("安装包大小超出允许范围。");
         Span<byte> header = stackalloc byte[4];
         if (file.ReadAtLeast(header, header.Length, false) != header.Length || !header.SequenceEqual("PK\u0003\u0004"u8))
             throw new InvalidDataException("文件不是有效的 MSIX 安装包。");
         file.Position = 0;
-        if (!isTrusted(path)) throw new InvalidDataException("Windows 未信任此安装包的签名。");
+        if (!isTrusted(file.Name)) throw new InvalidDataException("Windows 未信任此安装包的签名。");
 
         XElement? root;
         try
         {
-            using var zip = new ZipArchive(file, ZipArchiveMode.Read);
+            using var zip = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
             var manifests = zip.Entries.Where(entry => entry.FullName.Equals("AppxManifest.xml", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
             if (manifests is not [var manifest] || manifest.Length is <= 0 or > ManifestLimit)
                 throw new InvalidDataException("MSIX 安装包的清单缺失或无效。");

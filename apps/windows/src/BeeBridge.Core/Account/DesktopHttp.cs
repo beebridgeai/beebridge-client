@@ -58,7 +58,7 @@ internal sealed class DesktopHttp : IDisposable
                 var count = await stream.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, boundary - (int)body.Length + 1)),
                     deadline.Token).ConfigureAwait(false);
                 deadline.Token.ThrowIfCancellationRequested();
-                if (count == 0) return new Reply(status, media, body.ToArray(), advertisesExact, false);
+                if (count == 0) return new Reply(status, media, body.ToArray(), advertisesExact, false, response.Headers.Date);
                 if (body.Length + count > boundary) return Oversized();
                 body.Write(buffer, 0, count);
             }
@@ -76,7 +76,7 @@ internal sealed class DesktopHttp : IDisposable
         }
     }
 
-    internal sealed record Reply(int Status, string? Media, byte[] Body, bool AdvertisesExact, bool Oversized)
+    internal sealed record Reply(int Status, string? Media, byte[] Body, bool AdvertisesExact, bool Oversized, DateTimeOffset? ServerDate = null)
     {
         internal bool IsJson => string.Equals(Media, "application/json", StringComparison.OrdinalIgnoreCase);
     }

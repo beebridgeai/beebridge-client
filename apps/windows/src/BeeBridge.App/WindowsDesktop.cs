@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using BeeBridge.Core;
 using BeeBridge.Platform;
 
@@ -71,38 +69,33 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
 
     public async Task<UsageView> ReadUsageAsync(UsagePeriod period, CancellationToken token)
     {
+        if (period != UsagePeriod.Week) throw new ArgumentOutOfRangeException(nameof(period));
         long generation = Interlocked.Read(ref accountGeneration);
-        var report = period switch
-        {
-            UsagePeriod.Week => await account.GetOverviewAsync(token),
-            UsagePeriod.Today => await account.GetUsageAsync(UsageRange.Today, token),
-            UsagePeriod.Yesterday => await account.GetUsageAsync(UsageRange.Yesterday, token),
-            UsagePeriod.Last24Hours => await account.GetUsageAsync(UsageRange.Last24Hours, token),
-            UsagePeriod.Month => await account.GetUsageAsync(UsageRange.Last30Days, UsageCalendarSpan.Month, token),
-            UsagePeriod.Year => await account.GetUsageAsync(UsageRange.Last30Days, UsageCalendarSpan.Year, token),
-            _ => throw new ArgumentOutOfRangeException(nameof(period))
-        };
+        var report = await account.GetOverviewAsync(token);
         EnsureSession(generation, token);
-        return UsagePresentation.FromReport(report);
+
+        string? notice = report.Cost.HasValue && report.CostScope is (UsageMeasurementScope.Observed or UsageMeasurementScope.CompleteHours)
+            ? "已记录小计" : null;
+        if (report.IsStale)
+        {
+            var sync = $"上次同步 {UsagePresentation.Timestamp(report.UpdatedAt.ToUnixTimeSeconds())}";
+            notice = notice is null ? sync : $"{sync} · {notice}";
+        }
+        return new UsageView(UsagePresentation.Money(report.Cost), notice);
+    }
+
+    public async Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token)
+    {
+        long generation = Interlocked.Read(ref accountGeneration);
+        var report = await account.GetUsageAsync(range, span, token);
+        EnsureSession(generation, token);
+        return report;
     }
 
     public Task OpenAsync(DesktopTool tool) => applications.OpenAsync(tool);
     public Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) =>
         DesktopApplications.DownloadInstallerAsync(tool, progress, token);
-    public Task ValidateInstallerAsync(DesktopTool tool, string path, CancellationToken token) =>
-        Task.Run(() => DesktopApplications.ValidateInstaller(tool, path), token);
-
-    public void OpenInstaller(string path)
-    {
-        try
-        {
-            using var installer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-        }
-        catch (Win32Exception error)
-        {
-            throw new InvalidOperationException($"请确认 Windows 已安装“应用安装程序”，然后打开安装包 {path}。", error);
-        }
-    }
+    public Task InstallAsync(DesktopTool tool, string path) => Task.Run(() => DesktopApplications.InstallAsync(tool, path));
 
     public void OpenConsole() => DesktopApplications.OpenWeb(new Uri("https://beeaicloud.com/dashboard/overview"));
     public void SetStartAtLogin(bool enabled) => LoginStartup.Set(InstalledBuild.StartupName, Environment.ProcessPath!, enabled);

@@ -84,6 +84,10 @@ jobs:
             apps/windows/artifacts/preview-*-${{ matrix.arch }}/SHA256SUMS
             apps/windows/artifacts/preview-*-${{ matrix.arch }}/build-info.json
           if-no-files-found: error
+      - name: Capture native usage views with synthetic data
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.arch == 'x64' }}
+        timeout-minutes: 6
+        run: ./tests/acceptance/capture-usage.ps1 -OutputDirectory "$PWD/TestResults/Usage"
       - name: Upload test results and installer logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -91,5 +95,7 @@ jobs:
           name: BeeBridge-Windows-tests-${{ matrix.arch }}
           path: |
             apps/windows/TestResults/*.trx
+            apps/windows/TestResults/Usage/*.png
+            apps/windows/TestResults/Usage/*.log
             apps/windows/artifacts/preview-*-${{ matrix.arch }}/*-smoke.log
           if-no-files-found: ignore

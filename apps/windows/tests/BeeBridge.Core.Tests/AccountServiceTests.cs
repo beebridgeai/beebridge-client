@@ -74,7 +74,7 @@ public sealed class AccountServiceTests
     }
 
     [Fact]
-    public async Task CancellationTimeoutDenialAndInvalidScopeDoNotSaveAnAccount()
+    public async Task CancellationTimeoutDenialAndTokenScopeMismatchDoNotSaveAnAccount()
     {
         using var fixture = new AccountFixture();
         using var service = fixture.Open();
@@ -104,6 +104,42 @@ public sealed class AccountServiceTests
         Assert.Equal("/oauth/token", Assert.Single(fixture.Requests).Path);
         Assert.Null(service.Current);
         Assert.Empty(fixture.Secrets.Values);
+    }
+
+    [Theory]
+    [InlineData("invalid_scope", AccountErrorCode.AuthorizationScopeRejected,
+        "蜂桥的授权配置与 Windows 客户端所需权限不匹配，请联系蜂桥支持。")]
+    [InlineData("access_denied", AccountErrorCode.AuthorizationDenied, "本次授权已拒绝。")]
+    [InlineData("INVALID_SCOPE", AccountErrorCode.AuthorizationRejected, "蜂桥无法完成本次授权。")]
+    public async Task BrowserOAuthMapsValidatedErrorCallbacksToFixedMessages(string oauthError, AccountErrorCode expectedCode,
+        string expectedMessage)
+    {
+        using var fixture = new AccountFixture();
+        using var service = fixture.Open();
+        var login = service.ConnectAsync();
+        var (_, auth) = await fixture.BrowserAsync();
+        var state = auth["state"];
+        var issuer = Uri.EscapeDataString(AccountFixture.Issuer);
+        const string detail = "synthetic-oauth-secret";
+        var errorUri = Uri.EscapeDataString($"https://example.invalid/{detail}");
+        var errorQuery = $"error={oauthError}&error_description={detail}&error_uri={errorUri}";
+        Assert.StartsWith("HTTP/1.1 400", await AccountFixture.CallbackAsync(auth,
+            $"state={AccountFixture.Code}&iss={issuer}&{errorQuery}"));
+        Assert.StartsWith("HTTP/1.1 400", await AccountFixture.CallbackAsync(auth,
+            $"state={state}&iss={Uri.EscapeDataString("https://example.invalid")}&{errorQuery}"));
+
+        var response = await AccountFixture.CallbackAsync(auth, $"state={state}&iss={issuer}&{errorQuery}");
+        Assert.StartsWith("HTTP/1.1 200", response);
+        Assert.DoesNotContain(state, response);
+        Assert.DoesNotContain(oauthError, response);
+        Assert.DoesNotContain(detail, response);
+        var error = await Assert.ThrowsAsync<AccountException>(() => login.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Equal(expectedMessage, error.Message);
+        Assert.Empty(fixture.Requests);
+        Assert.Null(service.Current);
+        Assert.Empty(fixture.Secrets.Values);
+        Assert.False(File.Exists(Path.Combine(fixture.DirectoryPath, "account.json")));
     }
 
     [Fact]
