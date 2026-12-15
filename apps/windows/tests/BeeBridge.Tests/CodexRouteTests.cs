@@ -2,6 +2,8 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using BeeBridge.Core;
 using BeeBridge.Platform;
@@ -13,6 +15,7 @@ public sealed class CodexRouteTests : IDisposable
 {
     private const string Key = "sk-synthetic-windows-codex-fixture";
     private const string NextKey = "sk-synthetic-windows-second-fixture";
+    private const AccessControlSections OwnerAndDacl = AccessControlSections.Owner | AccessControlSections.Access;
     private readonly string Root = StorageTestDirectory.Create("BeeBridge-CodexFixture-");
     private readonly Dictionary<string, string> environment = new(StringComparer.OrdinalIgnoreCase);
     private readonly MemorySecrets secrets = new();
@@ -267,6 +270,73 @@ public sealed class CodexRouteTests : IDisposable
     });
 
     [WindowsFact]
+    public void FreshConfigCanConnectRotateAndRestoreWithTheDefaultTokenOwner()
+    {
+        var manager = Manager();
+        var preview = manager.PreviewConnect(new());
+        Assert.False(Directory.Exists(DefaultHome));
+        manager.ConfirmConnect(preview, Key);
+
+        var createdSecurity = ReadRouteOwnerAndDacl();
+        RotateAndAssertOnlyBindingChanges(manager);
+        Assert.Equal(createdSecurity, ReadRouteOwnerAndDacl());
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(Assert.Single(offline.ActiveScopes())));
+        Assert.False(File.Exists(Config));
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    }
+
+    [WindowsFact]
+    public void DefaultTokenOwnerStillRejectsPublicWrite()
+    {
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllText(Config, "# local config");
+        var file = new FileInfo(Config);
+        var acl = file.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.WriteData, AccessControlType.Allow));
+        file.SetAccessControl(acl);
+        var manager = Manager();
+        var preview = manager.PreviewConnect(new());
+        Assert.Throws<UnauthorizedAccessException>(() => manager.ConfirmConnect(preview, Key));
+        Assert.Equal("# local config", File.ReadAllText(Config));
+        Assert.Empty(secrets.Values);
+    }
+
+    [WindowsFact]
+    public void ExistingConfigPreservesItsDefaultTokenOwnerDaclAndContents()
+    {
+        // Children of the LocalAppData fixture use the token's default owner, which can be Administrators.
+        using var identity = WindowsIdentity.GetCurrent();
+        var defaultOwner = Assert.IsType<SecurityIdentifier>(identity.Owner);
+        byte[] original = Bom("# 用户配置\r\nmodel = 'official-model' # retained\r\nreview_model = 'keep-review'\r\n");
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllBytes(Config, original);
+        Assert.Equal(defaultOwner, new DirectoryInfo(DefaultHome).GetAccessControl(AccessControlSections.Owner)
+            .GetOwner(typeof(SecurityIdentifier)));
+        Assert.Equal(defaultOwner, new FileInfo(Config).GetAccessControl(AccessControlSections.Owner)
+            .GetOwner(typeof(SecurityIdentifier)));
+        var originalSecurity = ReadRouteOwnerAndDacl();
+
+        var manager = Manager();
+        manager.ConfirmConnect(manager.PreviewConnect(new()), Key);
+        Assert.Equal(original, File.ReadAllBytes(Config)[..original.Length]);
+        Assert.Equal(originalSecurity, ReadRouteOwnerAndDacl());
+
+        RotateAndAssertOnlyBindingChanges(manager);
+        Assert.Equal(originalSecurity, ReadRouteOwnerAndDacl());
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(Assert.Single(offline.ActiveScopes())));
+        Assert.Equal(original, File.ReadAllBytes(Config));
+        Assert.Equal(originalSecurity, ReadRouteOwnerAndDacl());
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    }
+
+    [WindowsFact]
     public void ASecondChannelCannotTakeOverAnActiveOrDriftedScope() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var previewSecrets = new MemorySecrets();
@@ -349,6 +419,30 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(offline.ActiveScopes());
         Assert.Equal(1, helperLookups);
     });
+
+    private (string Home, string Config) ReadRouteOwnerAndDacl() => (
+        new DirectoryInfo(DefaultHome).GetAccessControl(OwnerAndDacl).GetSecurityDescriptorSddlForm(OwnerAndDacl),
+        new FileInfo(Config).GetAccessControl(OwnerAndDacl).GetSecurityDescriptorSddlForm(OwnerAndDacl));
+
+    private void RotateAndAssertOnlyBindingChanges(CodexRouteManager manager)
+    {
+        const string bindingPrefix = "route/";
+        var previous = Assert.Single(secrets.Values);
+        Assert.Equal(Key, previous.Value);
+        Assert.StartsWith(bindingPrefix, previous.Key);
+        string previousId = $"\"{previous.Key[bindingPrefix.Length..]}\"";
+        string connected = Encoding.UTF8.GetString(File.ReadAllBytes(Config));
+        Assert.Contains("model_provider = \"beebridge\"", connected);
+        Assert.Contains(previousId, connected);
+
+        manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
+        var rotated = Assert.Single(secrets.Values);
+        Assert.Equal(NextKey, rotated.Value);
+        Assert.NotEqual(previous.Key, rotated.Key);
+        Assert.StartsWith(bindingPrefix, rotated.Key);
+        string rotatedId = $"\"{rotated.Key[bindingPrefix.Length..]}\"";
+        Assert.Equal(Utf8(connected.Replace(previousId, rotatedId, StringComparison.Ordinal)), File.ReadAllBytes(Config));
+    }
 
     private CodexRouteManager Manager(string channel = "release", string? other = null, MemorySecrets? vault = null, RouteTransaction? transaction = null) =>
         new(transaction ?? Journal(channel), vault ?? secrets, () => { helperLookups++; return Helper(channel); }, Helper(channel), Paths,

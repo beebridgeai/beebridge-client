@@ -54,6 +54,7 @@ internal sealed class WindowsRouteFiles : IDisposable
 
     private readonly string root;
     private readonly SecurityIdentifier user;
+    private readonly string? administratorProfile;
     private readonly DirectoryChain? journalDirectory;
     private readonly SafeFileHandle? journalLock;
     internal byte[] PrivateSecurity { get; }
@@ -64,6 +65,10 @@ internal sealed class WindowsRouteFiles : IDisposable
         this.root = root;
         using var identity = WindowsIdentity.GetCurrent();
         user = identity.User ?? throw new UnauthorizedAccessException("无法确定当前 Windows 用户。");
+        // Windows can use the Administrators group as the default owner for an elevated account.
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (identity.Owner == AdministratorsSid && Path.IsPathFullyQualified(profile))
+            administratorProfile = Path.TrimEndingDirectorySeparator(profile) + Path.DirectorySeparatorChar;
         PrivateSecurity = Descriptor(new RawSecurityDescriptor($"O:{user}D:P(A;;FA;;;{user})"));
         journalDirectory = OpenDirectories(root, create: createRoot, journal: true);
         if (journalDirectory is null) return;
@@ -151,12 +156,18 @@ internal sealed class WindowsRouteFiles : IDisposable
             }
             else
             {
+                var privateStage = PrivateSecurity;
+                if (directory.AllowAdminOwner && new RawSecurityDescriptor(desired.Security!, 0).Owner == AdministratorsSid)
+                {
+                    // Preserve the original owner on replacement. Only the current user can read staged data.
+                    privateStage = Descriptor(new RawSecurityDescriptor($"O:{AdministratorsSid}D:P(A;;FA;;;{user})"));
+                }
                 using var stageFile = OpenRelative(directory.Handle, stage, FileAccess | GenericWrite | DeleteAccess | WriteDac,
-                    ShareRead | ShareWrite | ShareDelete, Create, FileOption | WriteThrough, PrivateSecurity)!;
+                    ShareRead | ShareWrite | ShareDelete, Create, FileOption | WriteThrough, privateStage)!;
                 bool moved = false;
                 try
                 {
-                    _ = CheckFile(stageFile, isJournal: true);
+                    _ = CheckFile(stageFile, isJournal: true, directory.AllowAdminOwner);
                     RandomAccess.Write(stageFile, desired.Bytes, 0);
                     RandomAccess.FlushToDisk(stageFile);
                     staged?.Invoke();
@@ -165,8 +176,8 @@ internal sealed class WindowsRouteFiles : IDisposable
                     {
                         Match(ReadHandle(directory, file, maximum, isJournal), expected);
                         // The staged file stays private until the version checks have passed.
-                        if (!SameSecurity(PrivateSecurity, desired.Security)) SetDacl(stageFile, desired.Security!);
-                        if (!SameSecurity(CheckFile(stageFile, isJournal).Security, desired.Security))
+                        if (!SameSecurity(privateStage, desired.Security)) SetDacl(stageFile, desired.Security!, directory.AllowAdminOwner);
+                        if (!SameSecurity(CheckFile(stageFile, isJournal, directory.AllowAdminOwner).Security, desired.Security))
                             throw new RouteConflictException("配置文件的访问权限已发生变化。");
                         publishedId = Id(GetInfo(stageFile));
                         CheckNamedTarget(directory, stage, publishedId, isStage: true);
@@ -202,7 +213,7 @@ internal sealed class WindowsRouteFiles : IDisposable
     {
         using var file = OpenTarget(directory, name, mutate: true);
         if (file is null) return;
-        _ = CheckFile(file, isJournal);
+        _ = CheckFile(file, isJournal, directory.AllowAdminOwner);
         CheckNamedTarget(directory, name, Id(GetInfo(file)));
         Delete(file);
     }
@@ -211,10 +222,13 @@ internal sealed class WindowsRouteFiles : IDisposable
     {
         if (isJournal) return journalDirectory;
         string parent = Path.GetDirectoryName(path)!;
-        return OpenDirectories(parent, create: false, journal: false, allowMissing);
+        bool allowAdminOwner = administratorProfile is not null &&
+            parent.StartsWith(administratorProfile, StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFileName(path).Equals("config.toml", StringComparison.OrdinalIgnoreCase);
+        return OpenDirectories(parent, create: false, journal: false, allowMissing, allowAdminOwner);
     }
 
-    private DirectoryChain? OpenDirectories(string path, bool create, bool journal, bool allowMissing = false)
+    private DirectoryChain? OpenDirectories(string path, bool create, bool journal, bool allowMissing = false, bool allowAdminOwner = false)
     {
         string volume = Path.GetPathRoot(path)!;
         if (GetDriveType(volume) != 3) throw UnsafePath(); // DRIVE_FIXED
@@ -225,7 +239,7 @@ internal sealed class WindowsRouteFiles : IDisposable
             drive.Dispose();
             throw Failure(error);
         }
-        var chain = new DirectoryChain(drive);
+        var chain = new DirectoryChain(drive, allowAdminOwner);
         try
         {
             _ = CheckDirectory(drive, requireOwner: false, strict: false, isAncestor: true, volumeRoot: true);
@@ -248,7 +262,8 @@ internal sealed class WindowsRouteFiles : IDisposable
                         ShareRead | ShareWrite, OpenIf, DirectoryOption, PrivateSecurity)!;
                 }
                 chain.Handles.Add(next);
-                var info = CheckDirectory(next, requireOwner: leaf, strict: leaf && journal, isAncestor: !leaf, volumeRoot: false);
+                var info = CheckDirectory(next, requireOwner: leaf, strict: leaf && journal, isAncestor: !leaf, volumeRoot: false,
+                    allowAdminOwner: leaf && allowAdminOwner);
                 chain.Id = Id(info);
             }
             return chain;
@@ -269,7 +284,7 @@ internal sealed class WindowsRouteFiles : IDisposable
     private Snapshot ReadHandle(DirectoryChain? directory, SafeFileHandle? file, int maximum, bool isJournal)
     {
         if (file is null) return new(directory?.Id ?? default, null, 0, 0, new(null, null));
-        var (info, security) = CheckFile(file, isJournal);
+        var (info, security) = CheckFile(file, isJournal, directory!.AllowAdminOwner);
         long size = RandomAccess.GetLength(file);
         if (size > maximum) throw new IOException("配置文件或恢复记录超过大小限制。");
         byte[] bytes = new byte[(int)size];
@@ -298,18 +313,19 @@ internal sealed class WindowsRouteFiles : IDisposable
         if (named is null ? expected is not null : Id(GetInfo(named)) != expected) throw new RouteConflictException();
     }
 
-    private (HandleInformation Info, byte[] Security) CheckFile(SafeFileHandle file, bool isJournal)
+    private (HandleInformation Info, byte[] Security) CheckFile(SafeFileHandle file, bool isJournal, bool allowAdminOwner = false)
     {
         var info = GetInfo(file);
         if ((info.Attributes & (DirectoryAttribute | DeviceAttribute | ReparseAttribute)) != 0 ||
             info.LinkCount != 1 || GetFileType(file) != 1) throw UnsafePath();
         if ((info.Attributes & ReadOnlyAttribute) != 0)
             throw new UnauthorizedAccessException("配置文件或恢复记录为只读。");
-        var security = CheckSecurity(file, requireOwner: true, strict: isJournal, isAncestor: false, volumeRoot: false);
+        var security = CheckSecurity(file, requireOwner: true, strict: isJournal, isAncestor: false, volumeRoot: false, allowAdminOwner);
         return (info, Descriptor(security));
     }
 
-    private HandleInformation CheckDirectory(SafeFileHandle directory, bool requireOwner, bool strict, bool isAncestor, bool volumeRoot)
+    private HandleInformation CheckDirectory(SafeFileHandle directory, bool requireOwner, bool strict, bool isAncestor, bool volumeRoot,
+        bool allowAdminOwner = false)
     {
         var info = GetInfo(directory);
         if ((info.Attributes & (DirectoryAttribute | ReparseAttribute)) != DirectoryAttribute || GetFileType(directory) != 1)
@@ -317,11 +333,12 @@ internal sealed class WindowsRouteFiles : IDisposable
         if (!GetFileInformationByHandleEx(directory, 23, out uint caseSensitive, sizeof(uint))) // FileCaseSensitiveInfo
             throw Failure(Marshal.GetLastPInvokeError());
         if (caseSensitive != 0) throw UnsafePath();
-        _ = CheckSecurity(directory, requireOwner, strict, isAncestor, volumeRoot);
+        _ = CheckSecurity(directory, requireOwner, strict, isAncestor, volumeRoot, allowAdminOwner);
         return info;
     }
 
-    private RawSecurityDescriptor CheckSecurity(SafeFileHandle file, bool requireOwner, bool strict, bool isAncestor, bool volumeRoot)
+    private RawSecurityDescriptor CheckSecurity(SafeFileHandle file, bool requireOwner, bool strict, bool isAncestor, bool volumeRoot,
+        bool allowAdminOwner)
     {
         uint result = GetSecurityInfo(file, 1, OwnerInformation | DaclInformation, out _, out _, out _, out _, out var descriptor);
         if (result != 0) throw Failure((int)result);
@@ -330,7 +347,7 @@ internal sealed class WindowsRouteFiles : IDisposable
             var bytes = new byte[GetSecurityDescriptorLength(descriptor)];
             Marshal.Copy(descriptor, bytes, 0, bytes.Length);
             var security = new RawSecurityDescriptor(bytes, 0);
-            if (requireOwner && security.Owner != user)
+            if (requireOwner && security.Owner != user && !(allowAdminOwner && security.Owner == AdministratorsSid))
                 throw new UnauthorizedAccessException("配置或恢复记录必须由当前 Windows 用户所有。");
             if (security.Owner is null || !Trusted(security.Owner))
                 throw new UnauthorizedAccessException("配置路径的上级目录所有者不受信任。");
@@ -384,7 +401,7 @@ internal sealed class WindowsRouteFiles : IDisposable
         return true;
     }
 
-    private void SetDacl(SafeFileHandle file, byte[] securityBytes)
+    private void SetDacl(SafeFileHandle file, byte[] securityBytes, bool allowAdminOwner)
     {
         var desired = new RawSecurityDescriptor(securityBytes, 0);
         var acl = desired.DiscretionaryAcl;
@@ -400,7 +417,7 @@ internal sealed class WindowsRouteFiles : IDisposable
             explicitRules.GetBinaryForm(bytes, 0);
             uint result = SetSecurityInfo(file, 1, DaclInformation | UnprotectDacl, IntPtr.Zero, IntPtr.Zero, bytes, IntPtr.Zero);
             if (result != 0) throw Failure((int)result);
-            var inherited = CheckFile(file, isJournal: false).Security;
+            var inherited = CheckFile(file, isJournal: false, allowAdminOwner).Security;
             if (SameSecurity(inherited, securityBytes)) return;
             if (!SameSecurity(inherited, securityBytes, allowExtraAutoInherited: true))
                 throw new RouteConflictException("上级目录当前继承的权限与配置恢复记录不符。");
@@ -510,8 +527,9 @@ internal sealed class WindowsRouteFiles : IDisposable
         journalDirectory?.Dispose();
     }
 
-    private sealed class DirectoryChain(SafeFileHandle volume) : IDisposable
+    private sealed class DirectoryChain(SafeFileHandle volume, bool allowAdminOwner) : IDisposable
     {
+        internal bool AllowAdminOwner => allowAdminOwner;
         internal List<SafeFileHandle> Handles { get; } = [volume];
         internal SafeFileHandle Handle => Handles[^1];
         internal FileId Id { get; set; }
