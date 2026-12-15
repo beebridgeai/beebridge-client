@@ -44,7 +44,7 @@ public sealed class ClaudeGatewayPlan
 
     public string Summary => Restoring
         ? "恢复接入前的 Claude 配置选择，并移除蜂桥创建的配置。请先完全退出 Claude Desktop。"
-        : $"新建并选择 Claude 的 BeeBridge 配置。模型为{Model ?? "自动发现"}。请先完全退出 Claude Desktop。";
+        : $"将新建并选中 BeeBridge 配置（{Model ?? "自动发现模型"}）。所选 Key 保存在 Windows 凭据管理器，由蜂桥助手提供给 Claude。\n\n配置位置\n{Path.GetDirectoryName(Edits[0].Path)}\n\n请先从系统托盘退出 Claude，再确认接入。";
 
     internal ClaudeDesktopInstallation? Installation { get; }
     internal Guid Id { get; }

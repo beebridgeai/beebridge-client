@@ -22,7 +22,6 @@ public sealed partial class MainWindow : Window
     private string? progress;
     private bool committing;
     private bool refreshAfterOperation;
-    private bool redetectOnActivation;
     private bool renderingSettings;
     private bool initialized;
     private bool stopping;
@@ -36,9 +35,9 @@ public sealed partial class MainWindow : Window
         Root.Loaded += (_, _) => loaded.TrySetResult();
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState == WindowActivationState.Deactivated || !redetectOnActivation) return;
-            redetectOnActivation = false;
-            Refresh(readHome: true);
+            if (args.WindowActivationState == WindowActivationState.Deactivated || stopping || home is null ||
+                operation is not null || refresh is not null) return;
+            TrackRefresh(RedetectToolsAsync(home));
         };
         Handle = WindowNative.GetWindowHandle(this);
         var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
@@ -49,7 +48,9 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height), display);
         Navigation.SelectedItem = HomeNav;
-        PeriodPicker.SelectedIndex = 0;
+        UsagePage.QueryChanged += () => Refresh();
+        UsagePage.CancelRequested += CancelRefresh;
+        UsagePage.ConnectRequested += ConnectClickedFromUsage;
     }
 
     internal nint Handle { get; }
@@ -142,10 +143,6 @@ public sealed partial class MainWindow : Window
 
     private void RefreshClicked(object sender, RoutedEventArgs args) => Refresh(readHome: true);
     private void ViewUsageClicked(object sender, RoutedEventArgs args) => Navigation.SelectedItem = UsageNav;
-    private void PeriodChanged(object sender, SelectionChangedEventArgs args)
-    {
-        if (initialized && Equals(Navigation.SelectedItem, UsageNav)) Refresh();
-    }
 
     private void Refresh(bool readHome = false)
     {
@@ -158,7 +155,11 @@ public sealed partial class MainWindow : Window
         CancelRefresh();
         var source = new CancellationTokenSource();
         refresh = source;
-        var task = ReadPageAsync(source, readHome);
+        TrackRefresh(ReadPageAsync(source, readHome));
+    }
+
+    private void TrackRefresh(Task task)
+    {
         if (!task.IsCompleted)
         {
             refreshes.Add(task);
@@ -172,6 +173,20 @@ public sealed partial class MainWindow : Window
         finally { refreshes.Remove(task); }
     }
 
+    private async Task RedetectToolsAsync(HomeView previous)
+    {
+        // Returning from an external installer should only read local tool state.
+        try
+        {
+            var cards = await Task.WhenAll(desktop.ReadCardAsync(DesktopTool.Codex), desktop.ReadCardAsync(DesktopTool.Claude));
+            if (stopping || operation is not null || !ReferenceEquals(home, previous)) return;
+            home = previous with { Codex = cards[0], Claude = cards[1] };
+            RenderTools(home);
+        }
+        catch (Exception) when (stopping || operation is not null || !ReferenceEquals(home, previous)) { }
+        catch (Exception error) { Notify(UserMessage(error), InfoBarSeverity.Error); }
+    }
+
     private async Task ReadPageAsync(CancellationTokenSource source, bool readHome)
     {
         var token = source.Token;
@@ -179,7 +194,7 @@ public sealed partial class MainWindow : Window
         bool needsWeek = Equals(Navigation.SelectedItem, HomeNav);
         try
         {
-            if (isUsage) ClearUsage("正在读取用量…");
+            if (isUsage) UsagePage.BeginLoad();
             UpdateActivity();
             if (readHome || home is null)
             {
@@ -191,30 +206,28 @@ public sealed partial class MainWindow : Window
             }
             if (!SignedIn)
             {
-                if (isUsage) ClearUsage("连接蜂桥账户后即可查看用量。");
+                if (isUsage) UsagePage.Reset(home?.Notice ?? "连接蜂桥账户后即可查看用量。");
                 return;
             }
             if (needsWeek)
             {
                 WeekAmount.Text = "—";
                 SetText(WeekNotice, "正在读取近七天消费…");
-                var result = await desktop.ReadUsageAsync(UsagePeriod.Week, token);
+                var result = await desktop.ReadOverviewAsync(token);
                 token.ThrowIfCancellationRequested();
                 WeekAmount.Text = result.Amount;
                 SetText(WeekNotice, result.Notice);
             }
             else if (isUsage)
             {
-                var result = await desktop.ReadUsageAsync(SelectedPeriod, token);
-                token.ThrowIfCancellationRequested();
-                RenderUsage(result);
+                await LoadUsageAsync(source);
             }
         }
         catch (OperationCanceledException)
         {
             if (ReferenceEquals(refresh, source) && !stopping)
             {
-                if (isUsage) ClearUsage("已停止读取。请选择时窗或点击刷新。");
+                if (isUsage) UsagePage.ShowError("已停止读取。", reconnect: false);
                 if (needsWeek) SetText(WeekNotice, "已停止读取近七天消费。");
                 if (home is null) AccountName.Text = "请刷新以读取账户状态。";
             }
@@ -222,8 +235,10 @@ public sealed partial class MainWindow : Window
         catch (Exception error) when (!token.IsCancellationRequested)
         {
             var message = UserMessage(error);
-            if (RequiresReconnect(error)) InvalidateAccount(message);
-            if (isUsage) ClearUsage(message);
+            bool reconnect = RequiresReconnect(error);
+            if (reconnect) InvalidateAccount(message);
+            else if (error is UsageException { Code: UsageErrorCode.Forbidden }) ClearAccountUsage();
+            if (isUsage) UsagePage.ShowError(message, reconnect);
             else if (needsWeek && home is not null) SetText(WeekNotice, message);
             else Notify(message, InfoBarSeverity.Error);
             if (home is null) AccountName.Text = "请刷新以读取账户状态。";
@@ -243,6 +258,14 @@ public sealed partial class MainWindow : Window
         AccountName.Text = view.Account ?? (view.Notice is null ? "尚未连接" : "账户未连接");
         Balance.Text = view.Account is null ? "—" : view.Balance;
         SetText(AccountNotice, view.Notice);
+        renderingSettings = true;
+        try { StartAtLogin.IsOn = view.StartAtLogin; }
+        finally { renderingSettings = false; }
+        RenderTools(view);
+    }
+
+    private void RenderTools(HomeView view)
+    {
         CodexStatus.Text = view.Codex.Current;
         ClaudeStatus.Text = view.Claude.Current;
         SetText(CodexNotice, view.Codex.Notice);
@@ -251,9 +274,6 @@ public sealed partial class MainWindow : Window
         ClaudeOpen.Content = ToolActionLabel(DesktopTool.Claude);
         CodexOffline.Visibility = VisibilityFor(!view.Codex.Installed);
         ClaudeOffline.Visibility = VisibilityFor(!view.Claude.Installed);
-        renderingSettings = true;
-        try { StartAtLogin.IsOn = view.StartAtLogin; }
-        finally { renderingSettings = false; }
         UpdateActivity();
     }
 
@@ -316,7 +336,8 @@ public sealed partial class MainWindow : Window
 
     private void UpdateActivity()
     {
-        var work = operation is not null ? progress : refresh is not null ? "正在同步…" : null;
+        var work = operation is not null ? progress : refresh is not null && !Equals(Navigation.SelectedItem, UsageNav)
+            ? "正在同步…" : null;
         WorkStatus.Visibility = VisibilityFor(work is not null);
         WorkText.Text = work ?? "";
         WorkSpinner.IsActive = work is not null;
@@ -341,7 +362,7 @@ public sealed partial class MainWindow : Window
         claudeImportKey = null;
         WeekAmount.Text = "—";
         SetText(WeekNotice, null);
-        ClearUsage("连接蜂桥账户后即可查看用量。");
+        UsagePage.Reset("连接蜂桥账户后即可查看用量。");
     }
 
     private void InvalidateAccount(string message)
@@ -352,7 +373,10 @@ public sealed partial class MainWindow : Window
         RenderHome();
     }
 
-    private async void ConnectClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(async token =>
+    private async void ConnectClicked(object sender, RoutedEventArgs args) => await ConnectAccountAsync();
+    private async void ConnectClickedFromUsage() => await ConnectAccountAsync();
+
+    private Task ConnectAccountAsync() => RunOperationAsync(async token =>
     {
         CancelRefresh();
         ClearAccountUsage();
@@ -377,8 +401,14 @@ public sealed partial class MainWindow : Window
     private Task LaunchToolAsync(DesktopTool tool) => RunOperationAsync(async token =>
     {
         if (ToolCardFor(tool)?.Installed == false) await InstallToolAsync(tool, token);
-        else await desktop.OpenAsync(tool);
+        else await OpenDesktopAsync(tool, token);
     });
+
+    private Task OpenDesktopAsync(DesktopTool tool, CancellationToken token) => desktop.OpenAsync(tool, () =>
+    {
+        ShowWindow();
+        return ConfirmAsync("重新启动 Codex", "Codex 在接入蜂桥前就已启动，可能仍显示 OpenAI 登录页。请先保存工作，蜂桥将请求关闭旧窗口并重新打开 Codex。", "重启 Codex", token);
+    }, token);
 
     private async void OfflineInstallerClicked(object sender, RoutedEventArgs args)
     {
@@ -395,6 +425,17 @@ public sealed partial class MainWindow : Window
     private async Task InstallToolAsync(DesktopTool tool, CancellationToken token, string? path = null)
     {
         string name = ToolName(tool);
+        // A home read started before deployment must not restore an obsolete download button.
+        if (refresh is not null)
+        {
+            CancelRefresh();
+            refreshAfterOperation = true;
+        }
+        if (await RefreshToolAsync(tool, token))
+        {
+            if (path is null) await OpenDesktopAsync(tool, token);
+            return;
+        }
         ShowWindow();
         Feedback.IsOpen = false;
         try
@@ -404,20 +445,37 @@ public sealed partial class MainWindow : Window
                 SetProgress($"正在下载 {name} 安装包…");
                 var percent = new Progress<int>(value =>
                 {
-                    if (operation?.Token == token && !token.IsCancellationRequested)
+                    if (operation?.Token == token && !token.IsCancellationRequested && path is null)
                         SetProgress($"正在下载 {name} 安装包… {value}%");
                 });
                 path = await desktop.DownloadInstallerAsync(tool, percent, token);
             }
+            SetProgress(null);
+            string description = $"蜂桥将校验安装包签名、发布者和架构，然后为当前 Windows 用户安装 {name}。\n\n{path}";
+            if (!await ConfirmAsync($"安装 {name}", description, "确认安装", token)) return;
+            committing = true;
+            SetProgress($"正在校验并安装 {name}…");
+            await desktop.InstallAsync(tool, path);
+            if (stopping) return;
+            bool installed = await RefreshToolAsync(tool, token);
+            if (stopping) return;
+            if (installed)
+                Notify($"{name} 安装完成。", InfoBarSeverity.Success);
             else
             {
-                SetProgress($"正在校验 {name} 安装包…");
-                await desktop.ValidateInstallerAsync(tool, path, token);
+                refreshAfterOperation = true;
+                Notify($"Windows 已完成安装，暂未检测到 {name} 的启动入口，请稍后刷新。", InfoBarSeverity.Warning);
             }
         }
         catch (Exception error) when (error is HttpRequestException or TimeoutException)
         {
-            throw new InvalidOperationException($"无法下载 {name}。请检查网络后重试，或点击“选择本地安装包”打开官方 MSIX 文件。", error);
+            string reason = error switch
+            {
+                TimeoutException => "连接超时",
+                HttpRequestException { StatusCode: { } code } => $"服务器返回 HTTP {(int)code}",
+                _ => "无法连接下载服务器"
+            };
+            throw new InvalidOperationException($"{name} 下载失败，{reason}。请重试，或点击“选择本地安装包”安装官方 MSIX 文件。", error);
         }
         catch (InvalidDataException error)
         {
@@ -427,10 +485,19 @@ public sealed partial class MainWindow : Window
         {
             throw new InvalidOperationException($"无法读写 {name} 安装包，请检查文件路径和可用磁盘空间。", error);
         }
+        finally { committing = false; }
+    }
+
+    private async Task<bool> RefreshToolAsync(DesktopTool tool, CancellationToken token)
+    {
+        var card = await desktop.ReadCardAsync(tool);
         token.ThrowIfCancellationRequested();
-        desktop.OpenInstaller(path);
-        redetectOnActivation = true;
-        Notify($"请在 Windows 安装程序中完成 {name} 安装，然后返回蜂桥刷新。", InfoBarSeverity.Informational);
+        if (!stopping && home is { } current)
+        {
+            home = tool == DesktopTool.Codex ? current with { Codex = card } : current with { Claude = card };
+            RenderTools(home);
+        }
+        return card.Installed;
     }
 
     private Task OpenTerminalAsync() => RunOperationAsync(_ =>

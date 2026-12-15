@@ -7,12 +7,12 @@ public sealed partial class ClaudeGatewayService
     public const string InstructionsUrl = "https://claude.com/docs/third-party/claude-desktop/in-app-configuration#setup-a-device-without-mdm";
 
     public const string ImportInstructions = """
-        先保存蜂桥生成的 JSON 文件，并记下 Claude 当前使用的配置名称或 Claude.ai 登录方式。
-        在 Claude 登录界面左上角菜单中选择 Help → Troubleshooting → Enable Developer Mode，再选 Developer → Configure Third-Party Inference…。
-        在右上角配置选择器中选择 Import configuration…，导入刚保存的 JSON。如果当前版本没有导入选项，在 Connection 中选择 Gateway，并将 Gateway base URL 填为 https://api.beeaicloud.com。
-        在 Connection 中选择 Static API key，把在蜂桥选中的 Key 填到 Gateway API key。保留 x-api-key 认证方式。如果 Claude 提示会以明文保存 Key，请先更新 Claude 或恢复 Windows 安全存储。
-        可在 Claude 中选择 Test connection。完成后点击 Apply Changes，再点击 Relaunch now（部分版本显示 Save & Restart）。
-        如果重启后进入登录选择页，选择使用刚配置的第三方服务。进入 Claude 后发一条消息，确认实际连接成功。
+        保存 JSON 后仍需导入。若打开 Claude 时提示地区不可用，请从左上角菜单进入第三方配置。
+
+        1. 在 Help → Troubleshooting 中启用 Developer Mode，选择 Developer → Configure Third-Party Inference…。
+        2. 记下原配置，在右上角选择 Import configuration… 并打开蜂桥导出的 JSON。也可手动选择 Gateway，地址填 https://api.beeaicloud.com。
+        3. 选择 Static API key，填写选定的 Key，保留 x-api-key 认证。若提示明文保存，请先更新 Claude 或恢复 Windows 安全存储。
+        4. 点击 Apply Changes，再点 Relaunch now 或 Save & Restart。重启后选择刚配置的第三方服务。
         """;
 
     public const string RestoreInstructions = """

@@ -36,7 +36,7 @@ public sealed partial class MainWindow
 
         CancelRefresh();
         Feedback.IsOpen = false;
-        bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide;
+        bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide(restore: false);
         string? hint = export ? ToolCardFor(tool)?.Notice : null;
         var selection = await ChooseConfigurationAsync(tool, export, hint, token);
         if (selection is not { } choice) return;
@@ -54,8 +54,13 @@ public sealed partial class MainWindow
         SetProgress(null);
         if (await ConfirmAsync($"接入 {ToolName(tool)}", preview.Description, "确认接入", token))
         {
-            await CommitAsync(preview, "正在写入配置…", "蜂桥配置已写入。", token);
-            if (tool == DesktopTool.Claude) await ShowClaudeGuideAsync(restore: false, token);
+            var success = tool == DesktopTool.Codex ? "蜂桥配置已写入。请点「打开 Codex」加载新配置。" : "蜂桥配置已写入。";
+            await CommitAsync(preview, "正在写入配置…", success, token);
+            if (tool == DesktopTool.Claude)
+            {
+                claudeImportKey = null;
+                await ShowClaudeGuideAsync(restore: false, token);
+            }
         }
     });
 
@@ -64,7 +69,7 @@ public sealed partial class MainWindow
         if (tool == DesktopTool.Claude) await EnsureHomeAsync(token);
         CancelRefresh();
         Feedback.IsOpen = false;
-        if (tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide)
+        if (tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide(restore: true))
         {
             await ShowClaudeGuideAsync(restore: true, token);
             return;
@@ -155,13 +160,11 @@ public sealed partial class MainWindow
         dialog.IsPrimaryButtonEnabled = false;
         using var dialogCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         CancellationTokenSource? modelRequest = null;
-        var pending = new List<Task>();
+        Task keyRead = Task.CompletedTask;
+        Task modelRead = Task.CompletedTask;
         bool changingKeys = false;
 
-        keyPicker.SelectionChanged += (_, _) =>
-        {
-            if (!changingKeys && keyPicker.SelectedItem is KeyChoice key) Track(ReadModelsAsync(key));
-        };
+        keyPicker.SelectionChanged += (_, _) => StartModelRead();
         modelPicker.SelectionChanged += (_, _) =>
         {
             var choice = modelPicker.SelectedItem as ModelOption;
@@ -179,12 +182,13 @@ public sealed partial class MainWindow
             manualModel.Focus(FocusState.Programmatic);
         };
         manualModel.TextChanged += (_, _) => SetText(modelError, null);
-        refreshKeys.Click += (_, _) => Track(ReadKeysAsync());
+        refreshKeys.Click += (_, _) => StartKeyRead();
         refreshModels.Click += (_, _) =>
         {
-            if (keyPicker.SelectedItem is KeyChoice key) Track(ReadModelsAsync(key));
+            if (modelRead.IsCompleted) StartModelRead();
         };
-        dialog.Opened += (_, _) => Track(ReadKeysAsync());
+        dialog.Opened += (_, _) => StartKeyRead();
+        dialog.Closing += (_, _) => dialogCancellation.Cancel();
 
         ContentDialogResult result;
         try { result = await ShowDialogAsync(dialog, token); }
@@ -192,22 +196,29 @@ public sealed partial class MainWindow
         {
             dialogCancellation.Cancel();
             // Drain reads after the dialog closes so old results cannot affect a new account or dialog.
-            await Task.WhenAll(pending.ToArray());
+            await Task.WhenAll(keyRead, modelRead);
         }
+        token.ThrowIfCancellationRequested();
         if (result == ContentDialogResult.Primary && keyPicker.SelectedItem is KeyChoice selected &&
             modelPicker.SelectedItem is ModelOption model) return (selected, model.IsManual ? manualModel.Text.Trim() : model.Id);
         return null;
 
-        void Track(Task task)
+        void StartKeyRead()
         {
-            pending.RemoveAll(item => item.IsCompletedSuccessfully);
-            pending.Add(task);
+            if (!dialogCancellation.IsCancellationRequested && keyRead.IsCompleted && modelRead.IsCompleted)
+                keyRead = ReadKeysAsync();
+        }
+
+        void StartModelRead()
+        {
+            if (changingKeys || dialogCancellation.IsCancellationRequested || keyPicker.SelectedItem is not KeyChoice key) return;
+            modelRequest?.Cancel();
+            modelRead = ReadModelsAsync(key, modelRead);
         }
 
         async Task ReadKeysAsync()
         {
             var ct = dialogCancellation.Token;
-            modelRequest?.Cancel();
             changingKeys = true;
             keyPicker.IsEnabled = false;
             keyPicker.ItemsSource = null;
@@ -222,7 +233,6 @@ public sealed partial class MainWindow
                 keyPicker.IsEnabled = keys.Count > 0;
                 refreshKeys.Visibility = VisibilityFor(keys.Count == 0);
                 message.Text = keys.Count == 0 ? "没有可用的 API Key。请在蜂桥控制台启用或创建后重试。" : "";
-                if (keys.Count > 0) keyPicker.Focus(FocusState.Programmatic);
             }
             catch (Exception error) when (!ct.IsCancellationRequested)
             {
@@ -232,17 +242,24 @@ public sealed partial class MainWindow
             }
             catch (Exception) when (ct.IsCancellationRequested) { }
             finally { changingKeys = false; }
+            if (!ct.IsCancellationRequested && keyPicker.IsEnabled)
+            {
+                keyPicker.SelectedIndex = 0;
+                keyPicker.Focus(FocusState.Programmatic);
+            }
         }
 
-        async Task ReadModelsAsync(KeyChoice key)
+        async Task ReadModelsAsync(KeyChoice key, Task previousRead)
         {
-            modelRequest?.Cancel();
             using var source = CancellationTokenSource.CreateLinkedTokenSource(dialogCancellation.Token);
             modelRequest = source;
             ResetModels();
             message.Text = "正在读取模型目录…";
             try
             {
+                // Let the superseded read exit before starting the new request.
+                await previousRead;
+                source.Token.ThrowIfCancellationRequested();
                 var choices = await desktop.ListModelsAsync(tool, key.Id, source.Token);
                 source.Token.ThrowIfCancellationRequested();
                 var items = new List<ModelOption>();
@@ -291,7 +308,9 @@ public sealed partial class MainWindow
         var picker = new FileSavePicker(AppWindow.Id)
         {
             SuggestedFileName = "BeeBridge-Claude-Desktop.json",
-            DefaultFileExtension = ".json"
+            DefaultFileExtension = ".json",
+            SuggestedStartLocation = PickerLocationId.Downloads,
+            SettingsIdentifier = "ClaudeProfileExport"
         };
         picker.FileTypeChoices.Add("JSON 配置文件", new List<string> { ".json" });
         var file = await picker.PickSaveFileAsync().AsTask(token);
@@ -303,7 +322,7 @@ public sealed partial class MainWindow
         token.ThrowIfCancellationRequested();
         claudeImportKey = key;
         SetProgress(null);
-        Notify("Claude 导入文件已保存。", InfoBarSeverity.Success);
+        Notify("Claude 导入文件已保存，请在 Claude 中导入并应用。", InfoBarSeverity.Informational);
         await ShowClaudeGuideAsync(restore: false, token, key);
     }
 
@@ -318,23 +337,39 @@ public sealed partial class MainWindow
         var instructions = DialogText("");
         instructions.IsTextSelectionEnabled = true;
         var link = new HyperlinkButton { Content = "查看 Claude 官方操作说明" };
-        var openClaude = new Button { Content = ToolActionLabel(DesktopTool.Claude) };
         var status = DialogText("");
         status.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
-        var advance = new Button { Visibility = Visibility.Collapsed };
         var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(instructions);
-        panel.Children.Add(link);
-        panel.Children.Add(openClaude);
-        panel.Children.Add(advance);
         panel.Children.Add(status);
 
-        var dialog = CreateDialog(restore ? "切回 Claude 原配置" : "Claude 配置步骤", panel);
-        var guide = desktop.GetClaudeGuide(restore);
-        RenderGuide();
-        advance.Click += (_, _) =>
+        string openLabel = ToolActionLabel(DesktopTool.Claude);
+        var dialog = CreateDialog(restore ? "切回 Claude 原配置" : "Claude 配置步骤", panel, openLabel);
+        dialog.CloseButtonText = "关闭";
+        var wrappingLabel = Navigation.Resources["WrappingButtonLabel"];
+        dialog.PrimaryButtonStyle = new Style(typeof(Button))
         {
+            BasedOn = dialog.PrimaryButtonStyle,
+            Setters = { new Setter(ContentControl.ContentTemplateProperty, wrappingLabel) }
+        };
+        dialog.SecondaryButtonStyle = new Style(typeof(Button))
+        {
+            Setters = { new Setter(ContentControl.ContentTemplateProperty, wrappingLabel) }
+        };
+
+        var guide = desktop.GetClaudeGuide(restore);
+        Task openTask = Task.CompletedTask;
+        bool hasAdvance = false;
+        RenderGuide();
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            if (!hasAdvance)
+            {
+                OpenClicked(args);
+                return;
+            }
+
+            args.Cancel = true;
             if (token.IsCancellationRequested) return;
             try
             {
@@ -344,10 +379,9 @@ public sealed partial class MainWindow
                 RenderGuide();
                 SetText(status, null);
             }
-            catch (Exception error) { SetText(status, UserMessage(error)); }
+            catch (Exception error) { ShowGuideError(error); }
         };
-        Task openTask = Task.CompletedTask;
-        openClaude.Click += (_, _) => openTask = OpenClaudeAsync();
+        dialog.SecondaryButtonClick += (_, args) => OpenClicked(args);
 
         bool revealRequested = false;
         if (canReveal)
@@ -358,34 +392,60 @@ public sealed partial class MainWindow
                 revealRequested = true;
                 dialog.Hide();
             };
-            panel.Children.Insert(3, reveal);
+            panel.Children.Add(reveal);
         }
-        await ShowDialogAsync(dialog, token);
-        await openTask;
+        panel.Children.Add(instructions);
+        panel.Children.Add(link);
+
+        ContentDialogResult result;
+        try { result = await ShowDialogAsync(dialog, token); }
+        finally { await openTask; }
         token.ThrowIfCancellationRequested();
+        // The install action closes the guide before the installer can show its confirmation.
+        if (result is ContentDialogResult.Primary or ContentDialogResult.Secondary)
+            await InstallToolAsync(DesktopTool.Claude, token);
         return revealRequested;
 
         void RenderGuide()
         {
             instructions.Text = guide.Instructions;
             link.NavigateUri = guide.OfficialInstructions;
-            advance.Content = guide.ActionLabel;
-            advance.Visibility = VisibilityFor(guide.Advance is not null && !string.IsNullOrWhiteSpace(guide.ActionLabel));
+            hasAdvance = guide.Advance is not null && !string.IsNullOrWhiteSpace(guide.ActionLabel);
+            dialog.PrimaryButtonText = hasAdvance ? guide.ActionLabel! : openLabel;
+            dialog.SecondaryButtonText = hasAdvance ? openLabel : "";
+            SetOpenEnabled(openTask.IsCompleted);
+        }
+
+        void OpenClicked(ContentDialogButtonClickEventArgs args)
+        {
+            args.Cancel = token.IsCancellationRequested || !openTask.IsCompleted;
+            if (args.Cancel || ToolCardFor(DesktopTool.Claude)?.Installed == false) return;
+            args.Cancel = true;
+            openTask = OpenClaudeAsync();
         }
 
         async Task OpenClaudeAsync()
         {
-            openClaude.IsEnabled = false;
-            if (ToolCardFor(DesktopTool.Claude)?.Installed == false)
+            SetText(status, null);
+            SetOpenEnabled(false);
+            try { await desktop.OpenAsync(DesktopTool.Claude, token: token); }
+            catch (Exception error)
             {
-                dialog.Hide();
-                await InstallToolAsync(DesktopTool.Claude, token);
-                return;
+                if (!stopping && !token.IsCancellationRequested && ReferenceEquals(activeDialog, dialog)) ShowGuideError(error);
             }
-            try { await desktop.OpenAsync(DesktopTool.Claude); }
-            catch (Exception error) when (!stopping) { SetText(status, UserMessage(error)); }
-            catch (Exception) when (stopping) { }
-            finally { openClaude.IsEnabled = true; }
+            finally { SetOpenEnabled(true); }
+        }
+
+        void SetOpenEnabled(bool enabled)
+        {
+            dialog.IsPrimaryButtonEnabled = hasAdvance || enabled;
+            dialog.IsSecondaryButtonEnabled = enabled;
+        }
+
+        void ShowGuideError(Exception error)
+        {
+            SetText(status, UserMessage(error));
+            status.StartBringIntoView();
         }
     }
 
@@ -503,18 +563,34 @@ public sealed partial class MainWindow
 
     private static TextBlock DialogText(string content) => new() { Text = content, TextWrapping = TextWrapping.Wrap };
 
-    private static ContentDialog CreateDialog(string title, UIElement content, string? primary = null) => new()
+    private static ContentDialog CreateDialog(string title, UIElement content, string? primary = null)
     {
-        Title = title,
-        Content = new ScrollViewer
+        var scroll = new ScrollViewer
         {
             Content = content, MaxHeight = 390, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-        },
-        PrimaryButtonText = primary ?? "",
-        CloseButtonText = primary is null ? "关闭" : "取消",
-        DefaultButton = ContentDialogButton.Close
-    };
+        };
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = scroll,
+            PrimaryButtonText = primary ?? "",
+            CloseButtonText = primary is null ? "关闭" : "取消",
+            // WinUI applies AccentButtonStyle to the default button through a visual state.
+            DefaultButton = primary is null ? ContentDialogButton.Close : ContentDialogButton.None
+        };
+        if (primary is not null)
+        {
+            dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"];
+            if (content is TextBlock)
+            {
+                // Give text-only confirmations a focus target before their buttons.
+                scroll.IsTabStop = true;
+                dialog.Opened += (_, _) => scroll.Focus(FocusState.Programmatic);
+            }
+        }
+        return dialog;
+    }
 
     private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog, CancellationToken token)
     {

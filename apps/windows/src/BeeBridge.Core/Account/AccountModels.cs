@@ -14,7 +14,7 @@ public enum AccountErrorCode
     NotConnected, InvalidPat, AccountMismatch, ScopeDenied, InvalidKeySelection, ModelKeyRejected,
     NoResponsesModels, NoMessagesModels, ModelCompatibilityPending, Unavailable, RequestRejected, InvalidResponse,
     AlreadyConnecting, CallbackUnavailable, BrowserUnavailable, AuthorizationDenied, AuthorizationTimedOut,
-    AuthorizationRejected, ExchangeUncertain, LocalStorage
+    AuthorizationRejected, ExchangeUncertain, LocalStorage, AuthorizationScopeRejected
 }
 
 public sealed class AccountException(AccountErrorCode code) : Exception(MessageFor(code))
@@ -43,6 +43,7 @@ public sealed class AccountException(AccountErrorCode code) : Exception(MessageF
         AccountErrorCode.AuthorizationDenied => "本次授权已拒绝。",
         AccountErrorCode.AuthorizationTimedOut => "等待蜂桥授权超时，请重新连接。",
         AccountErrorCode.AuthorizationRejected => "蜂桥无法完成本次授权。",
+        AccountErrorCode.AuthorizationScopeRejected => "蜂桥的授权配置与 Windows 客户端所需权限不匹配，请联系蜂桥支持。",
         AccountErrorCode.ExchangeUncertain => "无法确认授权结果，请在蜂桥「安全与访问」核对访问令牌。",
         AccountErrorCode.LocalStorage => "无法读取或保存本机账户信息。",
         _ => "无法操作蜂桥账户。"

@@ -2,7 +2,10 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
+using System.Text.Json.Nodes;
 using BeeBridge.Core;
 using BeeBridge.Platform;
 using Xunit;
@@ -13,6 +16,7 @@ public sealed class CodexRouteTests : IDisposable
 {
     private const string Key = "sk-synthetic-windows-codex-fixture";
     private const string NextKey = "sk-synthetic-windows-second-fixture";
+    private const AccessControlSections OwnerAndDacl = AccessControlSections.Owner | AccessControlSections.Access;
     private readonly string Root = StorageTestDirectory.Create("BeeBridge-CodexFixture-");
     private readonly Dictionary<string, string> environment = new(StringComparer.OrdinalIgnoreCase);
     private readonly MemorySecrets secrets = new();
@@ -204,6 +208,7 @@ public sealed class CodexRouteTests : IDisposable
         File.WriteAllText(auth, "{\"fixture\":\"existing signed-in account\"}");
         var manager = Manager();
         Assert.Equal(CodexRouteSource.Other, manager.Inspect(new()).Source);
+        Assert.Null(manager.Inspect(new()).ManagedConfig);
         var preview = manager.PreviewConnect(new(), "chosen-model");
         Assert.Contains(preview.Changes, change => change is { Field: "model", Before: "original-model", After: "chosen-model" });
         Assert.Contains(preview.Changes, change => change.Field.EndsWith(".auth.command", StringComparison.Ordinal) && change.After == Helper("release"));
@@ -224,6 +229,7 @@ public sealed class CodexRouteTests : IDisposable
             "env_key = 'THIRD_PARTY_KEY'\r\nunknown_setting = { flag = true }\r\n", patched);
         Assert.DoesNotContain(Key, patched);
         Assert.Equal(CodexRouteSource.BeeBridge, manager.Inspect(new()).Source);
+        Assert.Equal(Config, manager.Inspect(new()).ManagedConfig);
         manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
         Assert.Null(secrets.Read(previous.Key));
         Assert.Equal(NextKey, Assert.Single(secrets.Values).Value);
@@ -239,6 +245,181 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(offline.ActiveScopes());
         Assert.Empty(secrets.Values);
         Assert.Equal(2, helperLookups);
+    });
+
+    [WindowsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InspectAndRestorePreserveDesktopChangesToAnExistingConfig(bool legacyJournal) => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(DefaultHome);
+        const string original = "# 用户配置\r\nmodel = 'original-model'\r\nmodel_provider = 'openai'  # provider note\r\n";
+        File.WriteAllBytes(Config, Bom(original));
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        if (legacyJournal)
+        {
+            string path = Assert.Single(Directory.GetFiles(Path.Combine(Root, "release", "routes"), "*.journal"));
+            string context = path.ToUpperInvariant();
+            var journal = JsonNode.Parse(RouteDpapi.Unprotect(File.ReadAllBytes(path), context))!.AsObject();
+            journal["Schema"] = 1;
+            File.WriteAllBytes(path, RouteDpapi.Protect(Utf8(journal.ToJsonString()), context));
+        }
+
+        const string rootSettings = "model_reasoning_effort = 'high'\r\n";
+        const string desktopSettings = "[features]\r\nnew_feature = true # keep this\r\n" +
+            "[projects.'C:\\Example']\r\ntrust_level = 'trusted'\r\n";
+        string edited = rootSettings + File.ReadAllText(Config)
+            .Replace("'original-model'", "'desktop-model'", StringComparison.Ordinal)
+            .Replace("model_provider = \"beebridge\"", "'model_provider' = 'beebridge'", StringComparison.Ordinal)
+            .Replace("timeout_ms = 5000", "timeout_ms = 5_000", StringComparison.Ordinal) + desktopSettings;
+        File.WriteAllBytes(Config, Bom(edited));
+
+        Assert.Throws<RouteConflictException>(() => Journal("release").PreviewRestore(connect.Scope));
+        var status = manager.Inspect(new());
+        Assert.True(status.CanRestore, status.Notice);
+        Assert.Equal(CodexRouteSource.BeeBridge, status.Source);
+        Assert.Equal(Config, status.ManagedConfig);
+        var offline = Manager();
+        var restore = offline.PreviewRestore(connect.Scope);
+        Assert.DoesNotContain(restore.Changes, change => change.Field == "model");
+        offline.ConfirmRestore(restore);
+        string restored = File.ReadAllText(Config);
+        Assert.Contains(rootSettings + "# 用户配置\r\nmodel = 'desktop-model'\r\n'model_provider' = 'openai'  # provider note\r\n", restored);
+        Assert.EndsWith(desktopSettings, restored);
+        Assert.Equal(Bom(restored), File.ReadAllBytes(Config));
+        Assert.Null(new CodexToml(File.ReadAllBytes(Config)).Get("model_providers", "beebridge"));
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    });
+
+    [WindowsFact]
+    public void RotateAndRestoreFromAnOriginallyMissingConfigKeepTheNewModel() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        var manager = Manager();
+        var first = manager.PreviewConnect(new());
+        manager.ConfirmConnect(first, Key);
+        const string desktopModel = "model = 'desktop-model' # added by Codex\n";
+        const string desktopSettings = "[windows]\nsandbox = 'elevated'\n";
+        File.WriteAllText(Config, desktopModel + File.ReadAllText(Config) + desktopSettings);
+        var previous = Assert.Single(secrets.Values);
+
+        manager.ConfirmConnect(manager.PreviewConnect(new(), "pinned-model"), NextKey);
+        Assert.Null(secrets.Read(previous.Key));
+        Assert.Equal(NextKey, Assert.Single(secrets.Values).Value);
+        Assert.Contains("model = \"pinned-model\" # added by Codex\n", File.ReadAllText(Config));
+
+        var offline = Manager();
+        var restore = offline.PreviewRestore(first.Scope);
+        Assert.Contains(restore.Changes, change => change is { Field: "model", Before: "pinned-model", After: "desktop-model" });
+        offline.ConfirmRestore(restore);
+        var preserved = File.ReadAllBytes(Config);
+        Assert.StartsWith(desktopModel, File.ReadAllText(Config));
+        Assert.EndsWith(desktopSettings, File.ReadAllText(Config));
+
+        offline.ConfirmConnect(offline.PreviewConnect(new()), Key);
+        offline.ConfirmRestore(offline.PreviewRestore(first.Scope));
+        Assert.Equal(preserved, File.ReadAllBytes(Config));
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    });
+
+    [WindowsFact]
+    public void RestoreRemovesAnInlineProviderWhileKeepingOtherEntriesVerbatim() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllText(Config, "model_providers = { first = { base_url = 'https://first.example/v1' } }\n");
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+
+        var connected = new CodexToml(File.ReadAllBytes(Config));
+        var provider = connected.Get("model_providers", "beebridge")!;
+        const string retained = "first = { base_url = 'https://first.example/v1' }, 'second.provider' = { x = 1_000 }";
+        File.WriteAllText(Config, "model_provider = 'beebridge'\nmodel_providers = { " + retained +
+            ", 'beebridge' = " + connected.Raw(provider) + " } # keep\n");
+
+        manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
+        Assert.Equal("model_providers = { " + retained + " } # keep\n", File.ReadAllText(Config));
+    });
+
+    [WindowsTheory]
+    [InlineData("model_provider = \"beebridge\"", "model_provider = 'openai'")]
+    [InlineData("model = \"pinned-model\"", "model = 'different-model'")]
+    [InlineData("name = \"BeeBridge\"", "name = 'Modified'")]
+    [InlineData("base_url = \"https://api.beeaicloud.com/v1\"", "base_url = 'https://proxy.example/v1'")]
+    [InlineData("wire_api = \"responses\"", "wire_api = 'chat'")]
+    [InlineData("timeout_ms = 5000", "timeout_ms = 5000.0")]
+    [InlineData("refresh_interval_ms = 0", "refresh_interval_ms = 0\nenv_key = 'FOREIGN_KEY'")]
+    [InlineData("\"--id\"", "\"--other-id\"")]
+    public void ManagedValueChangesStillBlockRestoreAndReconnect(string oldSetting, string changedSetting) => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new(), "pinned-model");
+        manager.ConfirmConnect(connect, Key);
+        string bytes = File.ReadAllText(Config);
+        Assert.Contains(oldSetting, bytes);
+        string changed = bytes.Replace(oldSetting, changedSetting, StringComparison.Ordinal);
+        File.WriteAllText(Config, changed);
+
+        Assert.False(manager.Inspect(new()).CanRestore);
+        Assert.Throws<RouteConflictException>(() => manager.PreviewRestore(connect.Scope));
+        Assert.Throws<RouteConflictException>(() => manager.PreviewConnect(new()));
+        Assert.Equal(changed, File.ReadAllText(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+        Assert.Equal(connect.Scope, Assert.Single(manager.ActiveScopes()));
+    });
+
+    [WindowsFact]
+    public void AnOtherwiseValidBindingIdFromAnotherRouteIsRejected() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        var binding = Assert.Single(secrets.Values);
+        string changed = File.ReadAllText(Config).Replace(binding.Key["route/".Length..], Guid.NewGuid().ToString("D"), StringComparison.Ordinal);
+        File.WriteAllText(Config, changed);
+
+        Assert.False(manager.Inspect(new()).CanRestore);
+        Assert.Throws<RouteConflictException>(() => manager.PreviewRestore(connect.Scope));
+        Assert.Throws<RouteConflictException>(() => manager.PreviewConnect(new()));
+        Assert.Equal(changed, File.ReadAllText(Config));
+        Assert.Equal(binding, Assert.Single(secrets.Values));
+    });
+
+    [WindowsTheory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void UnmanagedChangesCannotBypassParentOrAclChecks(bool replaceParent, bool newConfig) => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(DefaultHome);
+        if (!newConfig) File.WriteAllText(Config, "model = 'existing'\n");
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        var edited = File.ReadAllBytes(Config);
+        if (replaceParent)
+        {
+            Directory.Move(DefaultHome, DefaultHome + "-previous");
+            Directory.CreateDirectory(DefaultHome);
+            File.WriteAllBytes(Config, edited);
+        }
+        else
+        {
+            var config = new FileInfo(Config);
+            var acl = config.GetAccessControl();
+            acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
+            config.SetAccessControl(acl);
+        }
+
+        Assert.False(manager.Inspect(new()).CanRestore);
+        Assert.Throws<RouteConflictException>(() => manager.PreviewRestore(connect.Scope));
+        Assert.Throws<RouteConflictException>(() => manager.PreviewConnect(new()));
+        Assert.Equal(edited, File.ReadAllBytes(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
     });
 
     [WindowsFact]
@@ -263,6 +444,223 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(secrets.Values);
         Assert.Equal(1, helperLookups);
     });
+
+    [WindowsFact]
+    public void FreshConfigCanConnectRotateAndRestoreWithTheDefaultTokenOwner()
+    {
+        var manager = Manager();
+        var preview = manager.PreviewConnect(new());
+        Assert.False(Directory.Exists(DefaultHome));
+        manager.ConfirmConnect(preview, Key);
+
+        var createdSecurity = ReadRouteOwnerAndDacl();
+        RotateAndAssertOnlyBindingChanges(manager);
+        Assert.Equal(createdSecurity, ReadRouteOwnerAndDacl());
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(Assert.Single(offline.ActiveScopes())));
+        Assert.False(File.Exists(Config));
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    }
+
+    [WindowsTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DesktopReplacementPreservesRestrictedSecurityForACreatedConfig(bool inherited)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = Assert.IsType<SecurityIdentifier>(identity.User);
+        var defaultOwner = Assert.IsType<SecurityIdentifier>(identity.Owner);
+        var home = Directory.CreateDirectory(DefaultHome);
+        var security = home.GetAccessControl(AccessControlSections.Access);
+        foreach (var trustee in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(trustee, null), FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        home.SetAccessControl(security);
+
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        Assert.Equal(user, new FileInfo(Config).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)));
+        var privateSecurity = ReadRouteOwnerAndDacl();
+        const string desktopModel = "model = 'desktop-model' # retained\n";
+        const string desktopSettings = "[windows]\nsandbox = 'elevated'\n";
+        if (!inherited)
+        {
+            // Rebase before the ACL changes so the journal has a nonempty baseline and a private DACL.
+            File.AppendAllText(Config, desktopSettings);
+            manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
+        }
+
+        string edited = desktopModel + File.ReadAllText(Config) + (inherited ? desktopSettings : "");
+        ReplaceConfig(edited, inherited ? null : $"D:P(A;;FA;;;{user})(A;;FR;;;SY)(A;;FA;;;BA)");
+        var replacementSecurity = ReadRouteOwnerAndDacl();
+        Assert.NotEqual(privateSecurity.Config, replacementSecurity.Config);
+        var replacement = new FileInfo(Config).GetAccessControl(OwnerAndDacl);
+        Assert.Equal(defaultOwner, replacement.GetOwner(typeof(SecurityIdentifier)));
+        Assert.Equal(!inherited, replacement.AreAccessRulesProtected);
+        Assert.Throws<RouteConflictException>(() => Journal("release").PreviewRestore(connect.Scope));
+        var status = manager.Inspect(new());
+        Assert.True(status.CanRestore, status.Notice);
+
+        if (!inherited)
+        {
+            manager.ConfirmConnect(manager.PreviewConnect(new(), "pinned-model"), Key);
+            Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+            Assert.Equal(replacementSecurity, ReadRouteOwnerAndDacl());
+        }
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(connect.Scope));
+        Assert.StartsWith(desktopModel, File.ReadAllText(Config));
+        Assert.EndsWith(desktopSettings, File.ReadAllText(Config));
+        Assert.Null(new CodexToml(File.ReadAllBytes(Config)).Get("model_providers", "beebridge"));
+        Assert.Equal(replacementSecurity, ReadRouteOwnerAndDacl());
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    }
+
+    [WindowsTheory]
+    [InlineData(FileSystemRights.ReadData)]
+    [InlineData(FileSystemRights.WriteData)]
+    public void DesktopReplacementForACreatedConfigRejectsGrantsToEveryone(FileSystemRights grant)
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        var file = new FileInfo(Config);
+        var acl = file.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), grant, AccessControlType.Allow));
+        file.SetAccessControl(acl);
+        byte[] edited = File.ReadAllBytes(Config);
+        var error = grant == FileSystemRights.ReadData ? typeof(RouteConflictException) : typeof(UnauthorizedAccessException);
+
+        Assert.False(manager.Inspect(new()).CanRestore);
+        Assert.Throws(error, () => manager.PreviewRestore(connect.Scope));
+        Assert.Throws(error, () => manager.PreviewConnect(new()));
+        Assert.Equal(edited, File.ReadAllBytes(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+        Assert.Equal(connect.Scope, Assert.Single(manager.ActiveScopes()));
+    }
+
+    [WindowsFact]
+    public void DesktopReplacementCanInheritReadAndExecuteFromTheProfile()
+    {
+        var home = Directory.CreateDirectory(DefaultHome);
+        var security = home.GetAccessControl(AccessControlSections.Access);
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier("S-1-5-21-11-22-33-1001"),
+            FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        home.SetAccessControl(security);
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        ReplaceConfig(File.ReadAllText(Config) + "[windows]\nsandbox = 'elevated'\n");
+        var expected = ReadRouteOwnerAndDacl();
+        manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
+        Assert.Equal(expected, ReadRouteOwnerAndDacl());
+        Assert.Contains("[windows]", File.ReadAllText(Config));
+        Assert.Empty(manager.ActiveScopes());
+    }
+
+    [WindowsFact]
+    public void APreexistingPrivateConfigStillRejectsRestrictedAclChanges()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = Assert.IsType<SecurityIdentifier>(identity.User);
+        var security = new FileSecurity();
+        security.SetSecurityDescriptorSddlForm($"O:{user}D:P(A;;FA;;;{user})", OwnerAndDacl);
+        Directory.CreateDirectory(DefaultHome);
+        using (var file = new FileInfo(Config).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096,
+            FileOptions.None, security))
+            file.Write(Utf8("model = 'existing'\n"));
+        var privateSecurity = ReadRouteOwnerAndDacl();
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        Assert.Equal(privateSecurity, ReadRouteOwnerAndDacl());
+        string edited = File.ReadAllText(Config) + "[features]\nnew_feature = true\n";
+        ReplaceConfig(edited);
+        Assert.NotEqual(privateSecurity, ReadRouteOwnerAndDacl());
+
+        Assert.False(manager.Inspect(new()).CanRestore);
+        Assert.Throws<RouteConflictException>(() => manager.PreviewRestore(connect.Scope));
+        Assert.Throws<RouteConflictException>(() => manager.PreviewConnect(new()));
+        Assert.Equal(edited, File.ReadAllText(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+    }
+
+    [WindowsFact]
+    public void SameBytesWithARestrictedReplacementInvalidateReviewedPreviews()
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        var reconnect = manager.PreviewConnect(new());
+        var restore = manager.PreviewRestore(connect.Scope);
+        string edited = File.ReadAllText(Config);
+        ReplaceConfig(edited);
+
+        Assert.True(manager.Inspect(new()).CanRestore);
+        Assert.Throws<RouteConflictException>(() => manager.ConfirmConnect(reconnect, NextKey));
+        Assert.Throws<RouteConflictException>(() => manager.ConfirmRestore(restore));
+        Assert.Equal(edited, File.ReadAllText(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+        Assert.Equal(1, helperLookups);
+        manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
+        Assert.EndsWith("[features]\nnew_feature = true\n", File.ReadAllText(Config));
+    }
+
+    [WindowsFact]
+    public void DefaultTokenOwnerStillRejectsPublicWrite()
+    {
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllText(Config, "# local config");
+        var file = new FileInfo(Config);
+        var acl = file.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.WriteData, AccessControlType.Allow));
+        file.SetAccessControl(acl);
+        var manager = Manager();
+        var preview = manager.PreviewConnect(new());
+        Assert.Throws<UnauthorizedAccessException>(() => manager.ConfirmConnect(preview, Key));
+        Assert.Equal("# local config", File.ReadAllText(Config));
+        Assert.Empty(secrets.Values);
+    }
+
+    [WindowsFact]
+    public void ExistingConfigPreservesItsDefaultTokenOwnerDaclAndContents()
+    {
+        // Children of the LocalAppData fixture use the token's default owner, which can be Administrators.
+        using var identity = WindowsIdentity.GetCurrent();
+        var defaultOwner = Assert.IsType<SecurityIdentifier>(identity.Owner);
+        byte[] original = Bom("# 用户配置\r\nmodel = 'official-model' # retained\r\nreview_model = 'keep-review'\r\n");
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllBytes(Config, original);
+        Assert.Equal(defaultOwner, new DirectoryInfo(DefaultHome).GetAccessControl(AccessControlSections.Owner)
+            .GetOwner(typeof(SecurityIdentifier)));
+        Assert.Equal(defaultOwner, new FileInfo(Config).GetAccessControl(AccessControlSections.Owner)
+            .GetOwner(typeof(SecurityIdentifier)));
+        var originalSecurity = ReadRouteOwnerAndDacl();
+
+        var manager = Manager();
+        manager.ConfirmConnect(manager.PreviewConnect(new()), Key);
+        Assert.Equal(original, File.ReadAllBytes(Config)[..original.Length]);
+        Assert.Equal(originalSecurity, ReadRouteOwnerAndDacl());
+
+        RotateAndAssertOnlyBindingChanges(manager);
+        Assert.Equal(originalSecurity, ReadRouteOwnerAndDacl());
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(Assert.Single(offline.ActiveScopes())));
+        Assert.Equal(original, File.ReadAllBytes(Config));
+        Assert.Equal(originalSecurity, ReadRouteOwnerAndDacl());
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    }
 
     [WindowsFact]
     public void ASecondChannelCannotTakeOverAnActiveOrDriftedScope() => StorageTestDirectory.WithUserAsFileOwner(() =>
@@ -317,14 +715,90 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(secrets.Values);
         Assert.Equal(0, helperLookups);
         manager.ConfirmConnect(second, Key);
-        var applied = File.ReadAllBytes(Config);
         var restore = manager.PreviewRestore(second.Scope);
         File.AppendAllText(Config, "# edited after preview\n");
+        Assert.Equal(Config, manager.Inspect(new()).ManagedConfig);
         Assert.ThrowsAny<IOException>(() => manager.ConfirmRestore(restore));
         Assert.Single(secrets.Values);
-        File.WriteAllBytes(Config, applied);
         manager.ConfirmRestore(manager.PreviewRestore(second.Scope));
-        Assert.Equal("model = 'x'\n# another editor\n", File.ReadAllText(Config));
+        Assert.StartsWith("model = 'x'\n# another editor\n", File.ReadAllText(Config));
+        Assert.EndsWith("# edited after preview\n", File.ReadAllText(Config));
+    });
+
+    [WindowsFact]
+    public void RetryInterruptedRestorePreservesAnAdditionalConcurrentEdit() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        File.AppendAllText(Config, "\n[features]\nnew_feature = true\n");
+
+        var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
+        {
+            if (checkpoint == RouteCheckpoint.Staged) File.AppendAllText(Config, "another_feature = true\n");
+        });
+        var interrupted = Manager(transaction: journal);
+        var restore = interrupted.PreviewRestore(connect.Scope);
+        Assert.Throws<RouteConflictException>(() => interrupted.ConfirmRestore(restore));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+        Assert.Contains("model_provider = \"beebridge\"", File.ReadAllText(Config));
+
+        manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
+        Assert.Equal("[features]\nnew_feature = true\nanother_feature = true\n", File.ReadAllText(Config).TrimStart('\n'));
+        Assert.Empty(manager.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    });
+
+    [WindowsFact]
+    public void InterruptedRotationRecoversTheAclObservedBeforePublication()
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        var binding = Assert.Single(secrets.Values);
+        const string desktopSettings = "[windows]\nsandbox = 'elevated'\n";
+        ReplaceConfig(File.ReadAllText(Config) + desktopSettings);
+        var replacementSecurity = ReadRouteOwnerAndDacl();
+        const string concurrentEdit = "[features]\nnew_feature = true\n";
+        var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
+        {
+            if (checkpoint == RouteCheckpoint.Staged) File.AppendAllText(Config, concurrentEdit);
+        });
+        var interrupted = Manager(transaction: journal);
+        var rotate = interrupted.PreviewConnect(new());
+        Assert.Throws<RouteConflictException>(() => interrupted.ConfirmConnect(rotate, NextKey));
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(connect.Scope));
+        Assert.EndsWith(desktopSettings + concurrentEdit, File.ReadAllText(Config));
+        Assert.Equal(replacementSecurity, ReadRouteOwnerAndDacl());
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Null(secrets.Read(binding.Key));
+    }
+
+    [WindowsFact]
+    public void InterruptedRotationUsesItsRebasedModelWhenRecoveryStartsAfterFurtherEdits() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        File.WriteAllText(Config, "model = 'desktop-model'\n" + File.ReadAllText(Config));
+        var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
+        {
+            if (checkpoint == RouteCheckpoint.Published) throw new IOException("Synthetic interruption after publish.");
+        });
+        var interrupted = Manager(transaction: journal);
+        var next = interrupted.PreviewConnect(new(), "pinned-model");
+        Assert.Throws<IOException>(() => interrupted.ConfirmConnect(next, NextKey));
+        Assert.Contains("model = \"pinned-model\"", File.ReadAllText(Config));
+        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        Assert.Contains("尚未完成", Assert.Throws<RouteConflictException>(() => manager.PreviewConnect(new())).Message);
+
+        manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
+        Assert.StartsWith("model = 'desktop-model'\n", File.ReadAllText(Config));
+        Assert.EndsWith("[features]\nnew_feature = true\n", File.ReadAllText(Config));
+        Assert.Empty(manager.ActiveScopes());
+        Assert.DoesNotContain(NextKey, secrets.Values.Values);
     });
 
     [WindowsFact]
@@ -346,6 +820,43 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(offline.ActiveScopes());
         Assert.Equal(1, helperLookups);
     });
+
+    private (string Home, string Config) ReadRouteOwnerAndDacl() => (
+        new DirectoryInfo(DefaultHome).GetAccessControl(OwnerAndDacl).GetSecurityDescriptorSddlForm(OwnerAndDacl),
+        new FileInfo(Config).GetAccessControl(OwnerAndDacl).GetSecurityDescriptorSddlForm(OwnerAndDacl));
+
+    private void ReplaceConfig(string contents, string? dacl = null)
+    {
+        string replacement = Path.Combine(DefaultHome, "desktop-config.tmp");
+        File.WriteAllText(replacement, contents);
+        if (dacl is not null)
+        {
+            var security = new FileSecurity();
+            security.SetSecurityDescriptorSddlForm(dacl, AccessControlSections.Access);
+            new FileInfo(replacement).SetAccessControl(security);
+        }
+        File.Move(replacement, Config, overwrite: true);
+    }
+
+    private void RotateAndAssertOnlyBindingChanges(CodexRouteManager manager)
+    {
+        const string bindingPrefix = "route/";
+        var previous = Assert.Single(secrets.Values);
+        Assert.Equal(Key, previous.Value);
+        Assert.StartsWith(bindingPrefix, previous.Key);
+        string previousId = $"\"{previous.Key[bindingPrefix.Length..]}\"";
+        string connected = Encoding.UTF8.GetString(File.ReadAllBytes(Config));
+        Assert.Contains("model_provider = \"beebridge\"", connected);
+        Assert.Contains(previousId, connected);
+
+        manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
+        var rotated = Assert.Single(secrets.Values);
+        Assert.Equal(NextKey, rotated.Value);
+        Assert.NotEqual(previous.Key, rotated.Key);
+        Assert.StartsWith(bindingPrefix, rotated.Key);
+        string rotatedId = $"\"{rotated.Key[bindingPrefix.Length..]}\"";
+        Assert.Equal(Utf8(connected.Replace(previousId, rotatedId, StringComparison.Ordinal)), File.ReadAllBytes(Config));
+    }
 
     private CodexRouteManager Manager(string channel = "release", string? other = null, MemorySecrets? vault = null, RouteTransaction? transaction = null) =>
         new(transaction ?? Journal(channel), vault ?? secrets, () => { helperLookups++; return Helper(channel); }, Helper(channel), Paths,

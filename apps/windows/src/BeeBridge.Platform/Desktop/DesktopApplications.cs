@@ -15,10 +15,10 @@ public sealed record DesktopInstallation(bool Installed, string Label, string? V
 public sealed partial class DesktopApplications
 {
     private const string CodexFamily = "OpenAI.Codex_2p2nqsd0c76g0";
-    private const string ChatGptFamily = "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0";
     private const string ClaudeFamily = "Claude_pzs8sxrjxfjjc";
 
-    private sealed record Target(AppListEntry? PackageEntry, string? Executable, string Version, string Label, string Channel, Architecture? Architecture);
+    private sealed record Target(AppListEntry? PackageEntry, string? Executable, string Version, string Label, string Channel,
+        Architecture? Architecture, string? CodexDirectory = null);
 
     public async Task<DesktopInstallation> DetectAsync(DesktopTool tool)
     {
@@ -26,11 +26,26 @@ public sealed partial class DesktopApplications
         return new DesktopInstallation(target != null, target?.Label ?? (tool == DesktopTool.Codex ? "Codex" : "Claude"), target?.Version, target?.Channel, target?.Architecture);
     }
 
-    public async Task OpenAsync(DesktopTool tool)
+    public async Task OpenAsync(DesktopTool tool, string? managedConfig = null,
+        Func<Task<bool>>? confirmRestart = null, CancellationToken token = default)
     {
         var target = await FindAsync(tool) ?? throw new InvalidOperationException("还没有找到桌面应用，请先安装，然后刷新。");
+        token.ThrowIfCancellationRequested();
         if (target.PackageEntry is { } entry)
         {
+            if (target.CodexDirectory is { } appDirectory && managedConfig is not null)
+            {
+                if (!await PrepareCodexAsync(appDirectory, managedConfig, confirmRestart, token)) return;
+                token.ThrowIfCancellationRequested();
+                var home = Path.GetDirectoryName(managedConfig)!;
+                var defaultHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+                if (!CodexPaths.SamePath(home, defaultHome) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CODEX_HOME")))
+                {
+                    using var process = Process.Start(CodexStartInfo(appDirectory, home))
+                        ?? throw new InvalidOperationException("无法使用所选配置目录打开 Codex。");
+                    return;
+                }
+            }
             if (!await entry.LaunchAsync()) throw new InvalidOperationException("Windows 未能打开桌面应用，请从开始菜单确认安装状态。");
             return;
         }
@@ -43,31 +58,28 @@ public sealed partial class DesktopApplications
         Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
     }
 
-    internal static string MainAppUserModelId(string family) => family + (family == ClaudeFamily ? "!Claude" : "!App");
+    internal static string MainAppUserModelId(DesktopTool tool) => tool == DesktopTool.Codex ? CodexFamily + "!App" : ClaudeFamily + "!Claude";
 
     private static async Task<Target?> FindAsync(DesktopTool tool)
     {
-        string[] families = tool == DesktopTool.Codex ? [CodexFamily, ChatGptFamily] : [ClaudeFamily];
+        string family = tool == DesktopTool.Codex ? CodexFamily : ClaudeFamily;
         var manager = new PackageManager();
-        // Only the current user's registered packages. A family includes the publisher identity.
-        foreach (string family in families)
+        // The current Codex package can display as ChatGPT. The legacy ChatGPT-only package is a different application.
+        foreach (var package in manager.FindPackagesForUser(string.Empty, family))
         {
-            foreach (var package in manager.FindPackagesForUser(string.Empty, family))
+            if (package.IsFramework || package.IsResourcePackage || !package.Status.VerifyIsOK()) continue;
+            var entries = await package.GetAppListEntriesAsync();
+            var entry = tool == DesktopTool.Claude && entries.Count == 1 ? entries[0] : entries.FirstOrDefault(e =>
+                string.Equals(e.AppUserModelId, MainAppUserModelId(tool), StringComparison.OrdinalIgnoreCase));
+            if (entry == null) continue;
+            var v = package.Id.Version;
+            string label = tool == DesktopTool.Codex ? "Codex" : "Claude";
+            return new Target(entry, null, $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}", label, "msix", package.Id.Architecture switch
             {
-                if (package.IsFramework || package.IsResourcePackage || !package.Status.VerifyIsOK()) continue;
-                var entries = await package.GetAppListEntriesAsync();
-                var entry = entries.Count == 1 ? entries[0] : entries.FirstOrDefault(e =>
-                    string.Equals(e.AppUserModelId, MainAppUserModelId(family), StringComparison.OrdinalIgnoreCase));
-                if (entry == null) continue;
-                var v = package.Id.Version;
-                string label = family == ChatGptFamily ? "ChatGPT" : tool == DesktopTool.Codex ? "Codex" : "Claude";
-                return new Target(entry, null, $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}", label, "msix", package.Id.Architecture switch
-                {
-                    Windows.System.ProcessorArchitecture.X64 => Architecture.X64,
-                    Windows.System.ProcessorArchitecture.Arm64 => Architecture.Arm64,
-                    _ => null
-                });
-            }
+                Windows.System.ProcessorArchitecture.X64 => Architecture.X64,
+                Windows.System.ProcessorArchitecture.Arm64 => Architecture.Arm64,
+                _ => null
+            }, tool == DesktopTool.Codex ? Path.Combine(package.InstalledPath, "app") : null);
         }
         if (tool == DesktopTool.Codex) return null;
         // Older Claude installations register an App Path or install the launcher in the user's LocalAppData.

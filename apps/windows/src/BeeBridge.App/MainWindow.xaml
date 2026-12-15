@@ -54,8 +54,8 @@
             <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalContentAlignment="Stretch"
                           HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
                           VerticalScrollBarVisibility="Auto">
-                <Grid Padding="24,22,24,30">
-                    <StackPanel x:Name="HomePage" Spacing="16">
+                <Grid>
+                    <StackPanel x:Name="HomePage" Margin="24,22,24,30" Spacing="16">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                             <TextBlock Text="连接中心" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap"
                                        AutomationProperties.HeadingLevel="Level1" />
@@ -145,120 +145,8 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
-                    <StackPanel x:Name="UsagePage" Visibility="Collapsed" Spacing="16">
-                        <StackPanel.Resources>
-                            <Style x:Key="HeatmapDayStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-                                <Setter Property="Width" Value="27" />
-                                <Setter Property="Height" Value="27" />
-                                <Setter Property="MinWidth" Value="0" />
-                                <Setter Property="MinHeight" Value="0" />
-                                <Setter Property="Padding" Value="0" />
-                                <Setter Property="FontSize" Value="12" />
-                                <Setter Property="CornerRadius" Value="4" />
-                            </Style>
-                            <Style x:Key="HeatmapLowStyle" TargetType="Button" BasedOn="{StaticResource HeatmapDayStyle}">
-                                <Setter Property="Background" Value="{ThemeResource AccentAAFillColorTertiaryBrush}" />
-                                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentAAFillColorPrimaryBrush}" />
-                            </Style>
-                            <Style x:Key="HeatmapMediumStyle" TargetType="Button" BasedOn="{StaticResource HeatmapLowStyle}">
-                                <Setter Property="Background" Value="{ThemeResource AccentAAFillColorDefaultBrush}" />
-                            </Style>
-                            <Style x:Key="HeatmapHighStyle" TargetType="Button" BasedOn="{StaticResource HeatmapLowStyle}">
-                                <Setter Property="Background" Value="{ThemeResource AccentAAFillColorSecondaryBrush}" />
-                            </Style>
-                        </StackPanel.Resources>
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="账户用量" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap"
-                                           AutomationProperties.HeadingLevel="Level1" />
-                                <TextBlock Text="日期按北京时间统计" Style="{StaticResource SecondaryTextStyle}" />
-                            </StackPanel>
-                            <Button Grid.Column="1" Content="刷新" Click="RefreshClicked"
-                                    AutomationProperties.Name="刷新账户用量" VerticalAlignment="Center" />
-                        </Grid>
-                        <TextBlock x:Name="UsageStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                        <StackPanel x:Name="UsageContent" Spacing="16" Visibility="Collapsed">
-                            <ComboBox x:Name="PeriodPicker" Header="用量时窗" HorizontalAlignment="Left"
-                                      SelectionChanged="PeriodChanged">
-                                <ComboBoxItem Content="今天" />
-                                <ComboBoxItem Content="昨天" />
-                                <ComboBoxItem Content="滚动 24 小时" />
-                                <ComboBoxItem Content="近 30 天" />
-                                <ComboBoxItem Content="近 30 天 · 年度热图" />
-                            </ComboBox>
-                            <Border Style="{StaticResource PanelStyle}">
-                                <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" RowSpacing="12" ColumnSpacing="16">
-                                    <StackPanel>
-                                        <TextBlock Text="消费金额" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
-                                                   TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1">
-                                        <TextBlock Text="请求数" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageRequests" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
-                                                   TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="1">
-                                        <TextBlock Text="Token 数" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageTokens" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
-                                                   TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="1" Grid.Column="1">
-                                        <TextBlock Text="缓存命中率" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="UsageCacheRate" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
-                                                   TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                            <Border Style="{StaticResource PanelStyle}">
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="模型明细" Style="{StaticResource SectionTitleStyle}" />
-                                    <TextBlock x:Name="EmptyModels" Style="{StaticResource SecondaryTextStyle}" />
-                                    <ListView x:Name="UsageModels" SelectionMode="None" MaxHeight="368" Visibility="Collapsed"
-                                              AutomationProperties.Name="模型明细">
-                                        <ListView.Header>
-                                            <Grid ColumnDefinitions="2.4*,*,*,*" ColumnSpacing="6" Padding="8,0,8,8">
-                                                <TextBlock Text="模型" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                <TextBlock Grid.Column="1" Text="金额" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                <TextBlock Grid.Column="2" Text="请求数" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                <TextBlock Grid.Column="3" Text="Token 数" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                            </Grid>
-                                        </ListView.Header>
-                                        <ListView.ItemContainerStyle>
-                                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                                <Setter Property="Padding" Value="0" />
-                                            </Style>
-                                        </ListView.ItemContainerStyle>
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate x:DataType="local:ModelUsageRow">
-                                                <Grid ColumnDefinitions="2.4*,*,*,*" ColumnSpacing="6" Padding="8,6">
-                                                    <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind Amount}" TextWrapping="Wrap" />
-                                                    <TextBlock Grid.Column="2" Text="{x:Bind Requests}" TextWrapping="Wrap" />
-                                                    <TextBlock Grid.Column="3" Text="{x:Bind Tokens}" TextWrapping="Wrap" />
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
-                                </StackPanel>
-                            </Border>
-                            <Border Style="{StaticResource PanelStyle}">
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="每日消费热力图" Style="{StaticResource SectionTitleStyle}" />
-                                    <TextBlock x:Name="HeatmapLegend" Style="{StaticResource SecondaryTextStyle}" />
-                                    <TextBlock x:Name="HeatmapDetail" Style="{StaticResource SecondaryTextStyle}"
-                                               AutomationProperties.LiveSetting="Polite" />
-                                    <ScrollViewer x:Name="HeatmapScroll" HorizontalScrollBarVisibility="Auto"
-                                                  HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled"
-                                                  VerticalScrollMode="Disabled" IsTabStop="False"
-                                                  UseSystemFocusVisuals="True"
-                                                  AutomationProperties.Name="每日消费热力图" />
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </StackPanel>
-                    <StackPanel x:Name="SettingsPage" Visibility="Collapsed" Spacing="16">
+                    <local:UsageDashboard x:Name="UsagePage" Visibility="Collapsed" />
+                    <StackPanel x:Name="SettingsPage" Margin="24,22,24,30" Visibility="Collapsed" Spacing="16">
                         <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}"
                                    AutomationProperties.HeadingLevel="Level1" />
                         <Border Style="{StaticResource PanelStyle}">

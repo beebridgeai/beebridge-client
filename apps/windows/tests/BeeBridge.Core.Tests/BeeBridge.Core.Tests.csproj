@@ -10,4 +10,9 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../src/BeeBridge.App/UsagePresentation.cs" Link="Usage/UsagePresentation.cs" />
+    <Compile Include="../../src/BeeBridge.App/Usage/UsageHeatmapData.cs" Link="Usage/UsageHeatmapData.cs" />
+    <Compile Include="../../src/BeeBridge.App/Usage/UsageTrendData.cs" Link="Usage/UsageTrendData.cs" />
+  </ItemGroup>
 </Project>

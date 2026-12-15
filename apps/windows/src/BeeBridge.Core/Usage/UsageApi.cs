@@ -11,15 +11,18 @@ internal sealed partial class UsageApi(DesktopHttp http, AccountApi accounts)
     internal async Task<UsageFetch> FetchAsync(long accountId, string pat, UsageRange range, UsageCalendarSpan? span, long now,
         decimal? conversionRate, Action checkSession, CancellationToken ct)
     {
-        var selected = UsageTime.ForRange(range, now);
-        var calendar = span is UsageCalendarSpan requestedSpan ? UsageTime.ForCalendar(requestedSpan, now) : (UsageWindow?)null;
-        var shortWindow = range is UsageRange.Today or UsageRange.Yesterday or UsageRange.Last24Hours;
         var query = new UsageRequest(http, pat, checkSession, ct);
         try
         {
             var profile = await accounts.ReadProfileAsync(pat, ct, forUsage: true).ConfigureAwait(false);
             checkSession();
             if (profile.Id != accountId) throw new UsageException(UsageErrorCode.AccountMismatch);
+            // The server rejects future end times. Anchor every window to the same second, even across Shanghai midnight.
+            if (profile.ServerDate is { Year: >= 2000 and <= 2100 } serverDate)
+                now = Math.Min(now, serverDate.ToUnixTimeSeconds());
+            var selected = UsageTime.ForRange(range, now);
+            var calendar = span is UsageCalendarSpan requestedSpan ? UsageTime.ForCalendar(requestedSpan, now) : (UsageWindow?)null;
+            var shortWindow = range is UsageRange.Today or UsageRange.Yesterday or UsageRange.Last24Hours;
             var broadWindow = calendar is UsageWindow heatmap && heatmap.Start < selected.Start ? heatmap : selected;
             // In a short range, use aligned calendar evidence separately from clipped intervals.
             if (shortWindow && calendar is null) broadWindow = UsageTime.FromDays(now, 2);

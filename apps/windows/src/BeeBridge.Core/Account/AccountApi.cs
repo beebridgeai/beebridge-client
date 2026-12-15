@@ -15,14 +15,14 @@ internal sealed partial class AccountApi(DesktopHttp http)
 
     internal async Task<Profile> ReadProfileAsync(string pat, CancellationToken ct, bool forUsage = false)
     {
-        var profile = await ReadAsync<Profile>("/api/user/self", pat, ct, limit: 65_536, forUsage: forUsage).ConfigureAwait(false);
+        var (profile, serverDate) = await ReadAsync<Profile>("/api/user/self", pat, ct, limit: 65_536, forUsage: forUsage).ConfigureAwait(false);
         if (profile.Id <= 0 || profile.Username is null) throw new AccountException(AccountErrorCode.InvalidResponse);
-        return profile;
+        return profile with { ServerDate = serverDate };
     }
 
     internal async Task<decimal?> ReadQuotaPerUsdAsync(CancellationToken ct)
     {
-        var status = await ReadAsync<Status>("/api/status", null, ct, limit: 131_072).ConfigureAwait(false);
+        var (status, _) = await ReadAsync<Status>("/api/status", null, ct, limit: 131_072).ConfigureAwait(false);
         var value = status.QuotaPerUnit;
         if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number) && number > 0) return number;
         if (value.ValueKind == JsonValueKind.String && value.GetString() is { Length: <= 128 } text &&
@@ -39,7 +39,7 @@ internal sealed partial class AccountApi(DesktopHttp http)
         {
             checkSession();
             var path = FormattableString.Invariant($"/api/token/?p={page}&page_size={PageSize}");
-            var result = await ReadAsync<KeyPage>(path, pat, ct).ConfigureAwait(false);
+            var (result, _) = await ReadAsync<KeyPage>(path, pat, ct).ConfigureAwait(false);
             checkSession();
             var items = result.Items ?? [];
             if (result.Page != page || result.PageSize != PageSize || result.Total < 0 || items.Length > PageSize)
@@ -67,7 +67,7 @@ internal sealed partial class AccountApi(DesktopHttp http)
     internal async Task<string> RevealKeyAsync(string pat, long id, CancellationToken ct)
     {
         if (id <= 0) throw new AccountException(AccountErrorCode.InvalidKeySelection);
-        var response = await ReadAsync<RevealedKey>(FormattableString.Invariant($"/api/token/{id}/key"), pat, ct, HttpMethod.Post)
+        var (response, _) = await ReadAsync<RevealedKey>(FormattableString.Invariant($"/api/token/{id}/key"), pat, ct, HttpMethod.Post)
             .ConfigureAwait(false);
         return AccountCredentialFormat.ModelKey(response.Key) ?? throw new AccountException(AccountErrorCode.InvalidResponse);
     }
@@ -107,7 +107,7 @@ internal sealed partial class AccountApi(DesktopHttp http)
         return AccountModelCatalog.Read(response.Body, key);
     }
 
-    private async Task<T> ReadAsync<T>(string path, string? pat, CancellationToken ct, HttpMethod? method = null,
+    private async Task<(T Data, DateTimeOffset? ServerDate)> ReadAsync<T>(string path, string? pat, CancellationToken ct, HttpMethod? method = null,
         int limit = DesktopHttp.AccountLimit, bool forUsage = false)
     {
         if (pat is not null && !AccountCredentialFormat.IsPat(pat)) throw new AccountException(AccountErrorCode.InvalidPat);
@@ -137,7 +137,7 @@ internal sealed partial class AccountApi(DesktopHttp http)
         {
             var body = DesktopHttp.Wire<DesktopHttp.Envelope<T>>(reply.Body);
             if (!body.Success) throw new AccountException(AccountErrorCode.RequestRejected);
-            return body.Data ?? throw new JsonException();
+            return (body.Data ?? throw new JsonException(), reply.ServerDate);
         }
         catch (JsonException) { throw new AccountException(AccountErrorCode.InvalidResponse); }
     }
@@ -152,6 +152,8 @@ internal sealed partial class AccountApi(DesktopHttp http)
     internal sealed record Profile([property: JsonRequired] long Id, [property: JsonRequired] string? Username,
         string? DisplayName, [property: JsonRequired] long Quota)
     {
+        internal DateTimeOffset? ServerDate { get; init; }
+
         internal string Label(string pat) => SafeLabel(
             string.IsNullOrWhiteSpace(DisplayName) || DisplayName.Contains(pat, StringComparison.Ordinal) || DisplayName.Any(char.IsControl)
                 ? Username : DisplayName, Id, pat);

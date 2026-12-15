@@ -15,13 +15,13 @@ internal sealed partial class WindowsDesktop
         var other = InstalledBuild.Channel == "preview" ? "release" : "preview";
         var otherRoutes = new RouteTransaction(Path.Combine(InstalledBuild.RootFor(other), "Routes"));
         codex = new CodexRouteManager(routes, vault, InstalledBuild.VerifiedHelper, otherChannelTransactions: otherRoutes);
-        claude = new ClaudeGatewayService(routes, vault, InstalledBuild.VerifiedHelper);
+        claude = new ClaudeGatewayService(routes, vault, InstalledBuild.VerifiedHelper, preview: InstalledBuild.Channel == "preview");
     }
 
     private static BeeBridge.Platform.CodexContext PlatformContext(CodexContext context) =>
         new(context.ConfigDirectory, context.ProjectDirectory, context.Profile);
 
-    private async Task<ToolCard> ReadCardAsync(DesktopTool tool)
+    public async Task<ToolCard> ReadCardAsync(DesktopTool tool)
     {
         var installation = await applications.DetectAsync(tool);
         try
@@ -29,8 +29,7 @@ internal sealed partial class WindowsDesktop
             if (tool == DesktopTool.Codex)
             {
                 var status = codex.Inspect(PlatformContext(preferences.Read()));
-                string? tip = installation.Label == "ChatGPT" ? "可从 ChatGPT 应用内选择 Codex。" : null;
-                return new(installation.Installed, status.Label, status.Notice ?? tip);
+                return new(installation.Installed, status.Label, status.Notice);
             }
             detectedClaude = installation.Installed ? new ClaudeDesktopInstallation(
                 Version.TryParse(installation.Version, out var version) ? version : null, installation.Channel ?? "unknown", installation.Architecture) : null;

@@ -7,13 +7,14 @@ namespace BeeBridge.Platform;
 
 internal enum ClaudeLibraryLocation { Local, Roaming, PackagedLocal, PackagedRoaming }
 
-internal sealed record ClaudeGatewaySupport(ClaudeDesktopInstallation Installation, ClaudeLibraryLocation LibraryLocation);
+internal sealed record ClaudeGatewaySupport(ClaudeDesktopInstallation Installation, ClaudeLibraryLocation LibraryLocation,
+    bool AllowFirstRun = false);
 
 internal sealed class ClaudeGatewayFiles(string localAppData, string roamingAppData)
 {
     internal const string MetadataName = "_meta.json";
     private const int MaxMetadataBytes = 1024 * 1024;
-    private const string ClaudePackage = "Claude_pzs8sxrjxfjjc";
+    internal const string ClaudePackage = "Claude_pzs8sxrjxfjjc";
     private static readonly byte[] Bom = [0xef, 0xbb, 0xbf];
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly Regex SecretLike = new(@"(?:sk-|nap_)[A-Za-z0-9_-]{8,}", RegexOptions.CultureInvariant);
@@ -26,6 +27,28 @@ internal sealed class ClaudeGatewayFiles(string localAppData, string roamingAppD
         ClaudeLibraryLocation.PackagedRoaming => Path.Combine(localAppData, "Packages", ClaudePackage, "LocalCache", "Roaming"),
         _ => throw new ArgumentOutOfRangeException(nameof(location))
     }, "Claude-3p", "configLibrary");
+
+    // https://claude.com/docs/third-party/claude-desktop/data-storage
+    // Windows 10 can retain the virtualized MSIX directory across Desktop upgrades.
+    internal ClaudeLibraryLocation? ResolveMsixLibrary(int build)
+    {
+        bool HasData(ClaudeLibraryLocation location) => Exists(Path.GetDirectoryName(Library(location))!);
+        if (HasData(ClaudeLibraryLocation.Roaming) || HasData(ClaudeLibraryLocation.PackagedRoaming)) return null;
+        bool local = HasData(ClaudeLibraryLocation.Local);
+        if (HasData(ClaudeLibraryLocation.PackagedLocal))
+            return local || build >= 22000 ? null : ClaudeLibraryLocation.PackagedLocal;
+        if (local || build >= 19044) return ClaudeLibraryLocation.Local;
+        return ClaudeLibraryLocation.PackagedLocal;
+    }
+
+    internal ClaudeProfileIndex IndexForApply(ClaudeGatewaySupport support)
+    {
+        var library = Library(support.LibraryLocation);
+        string path = Path.Combine(library, MetadataName);
+        if (!support.AllowFirstRun || Exists(path)) return ReadIndex(path);
+        if (Exists(library) && Directory.EnumerateFileSystemEntries(library).Any()) throw InvalidIndex();
+        return ParseIndex("""{"appliedId":"","entries":[]}"""u8.ToArray()) with { Bytes = null };
+    }
 
     public void CheckExportPath(string path)
     {
@@ -157,7 +180,7 @@ internal sealed class ClaudeGatewayFiles(string localAppData, string roamingAppD
         return value.EnumerateObject().Any(property => !keys.Add(property.Name));
     }
 
-    internal sealed record ClaudeProfileIndex(byte[] Bytes, JsonObject Document, string? AppliedId, HashSet<string> Ids)
+    internal sealed record ClaudeProfileIndex(byte[]? Bytes, JsonObject Document, string? AppliedId, HashSet<string> Ids)
     {
         public byte[] Adding(Guid id)
         {

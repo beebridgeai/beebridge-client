@@ -324,6 +324,8 @@ public sealed class DesktopAccountService : IDisposable
         {
             result = await usage.FetchAsync(key.AccountId, context.Session.Pat, range, span, now,
                 rate, CheckUsage, ct).ConfigureAwait(false);
+            now = result.Report.UpdatedAt.ToUnixTimeSeconds();
+            requested = new UsageWindow(result.Report.StartTimestamp, result.Report.EndTimestamp);
         }
         catch (UsageException e)
         {

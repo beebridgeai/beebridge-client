@@ -1,0 +1,62 @@
+<UserControl
+    x:Class="BeeBridge.App.UsageSummary"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Language="zh-CN" IsTabStop="False" HorizontalContentAlignment="Stretch"
+    AutomationProperties.Name="用量摘要">
+    <UserControl.Resources>
+        <Style x:Key="UsageSummaryTileStyle" TargetType="Border">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{ThemeResource UsageRuleBrush}" />
+        </Style>
+        <Style x:Key="UsageSummaryLabelStyle" TargetType="TextBlock" BasedOn="{StaticResource UsageMutedStyle}">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+        </Style>
+        <Style x:Key="UsageSummaryValueStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource UsageInkBrush}" />
+            <Setter Property="FontSize" Value="28" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+            <Setter Property="AutomationProperties.AccessibilityView" Value="Content" />
+        </Style>
+        <Style x:Key="UsageSummaryFootnoteStyle" TargetType="TextBlock" BasedOn="{StaticResource UsageMutedStyle}">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+        </Style>
+    </UserControl.Resources>
+    <Border Style="{StaticResource UsageCardStyle}">
+        <Grid x:Name="MetricsGrid" ColumnDefinitions="*,*,*,*" RowDefinitions="Auto,Auto,Auto,Auto">
+            <Border x:Name="CostTile" Style="{StaticResource UsageSummaryTileStyle}">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="CostLabel" Text="消费金额" Style="{StaticResource UsageSummaryLabelStyle}" />
+                    <TextBlock x:Name="CostValue" Style="{StaticResource UsageSummaryValueStyle}" />
+                    <TextBlock x:Name="CostFootnote" Style="{StaticResource UsageSummaryFootnoteStyle}" />
+                </StackPanel>
+            </Border>
+            <Border x:Name="RequestsTile" Style="{StaticResource UsageSummaryTileStyle}">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="RequestsLabel" Text="请求数" Style="{StaticResource UsageSummaryLabelStyle}" />
+                    <TextBlock x:Name="RequestsValue" Style="{StaticResource UsageSummaryValueStyle}" />
+                    <TextBlock x:Name="RequestsFootnote" Style="{StaticResource UsageSummaryFootnoteStyle}" />
+                </StackPanel>
+            </Border>
+            <Border x:Name="TokensTile" Style="{StaticResource UsageSummaryTileStyle}">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="TokensLabel" Text="Tokens" Style="{StaticResource UsageSummaryLabelStyle}" />
+                    <TextBlock x:Name="TokensValue" Style="{StaticResource UsageSummaryValueStyle}" />
+                    <TextBlock x:Name="TokensFootnote" Style="{StaticResource UsageSummaryFootnoteStyle}" />
+                </StackPanel>
+            </Border>
+            <Border x:Name="CacheTile" Style="{StaticResource UsageSummaryTileStyle}">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="CacheLabel" Text="缓存命中率" Style="{StaticResource UsageSummaryLabelStyle}" />
+                    <TextBlock x:Name="CacheValue" Style="{StaticResource UsageSummaryValueStyle}" />
+                    <TextBlock x:Name="CacheFootnote" Style="{StaticResource UsageSummaryFootnoteStyle}" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

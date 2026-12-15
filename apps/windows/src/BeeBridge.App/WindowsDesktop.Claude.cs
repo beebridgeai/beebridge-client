@@ -15,13 +15,10 @@ internal sealed partial class WindowsDesktop
         return detectedClaude;
     }
 
-    public bool ClaudeNeedsGuide
+    public bool ClaudeNeedsGuide(bool restore)
     {
-        get
-        {
-            var state = claude.Inspect(detectedClaude);
-            return !state.CanApplyAutomatically && !state.CanRestoreAutomatically;
-        }
+        var state = claude.Inspect(detectedClaude);
+        return restore ? !state.CanRestoreAutomatically : !state.CanApplyAutomatically && !state.CanRestoreAutomatically;
     }
 
     public ClaudeGuide GetClaudeGuide(bool restore)
@@ -30,16 +27,29 @@ internal sealed partial class WindowsDesktop
         var uri = new Uri(ClaudeGatewayService.InstructionsUrl);
         if (current.Stage is ClaudeGatewayStage.Managed or ClaudeGatewayStage.Unavailable)
             return new(current.Detail, uri);
-        var instructions = restore ? ClaudeGatewayService.RestoreInstructions : ClaudeGatewayService.ImportInstructions;
+        if (current.IsAutomatic && current.OperationId is Guid automaticId)
+        {
+            if (current.Stage == ClaudeGatewayStage.RestoreRestartRequired)
+                return new(current.Detail, uri, "已重新打开", () => claude.MarkRelaunched(automaticId));
+            const string launch = "打开 Claude，选择 BeeBridge 第三方配置。若看到地区提示，请在左上角菜单的 Developer → Configure Third-Party Inference… 中核对已选配置。";
+            return current.Stage == ClaudeGatewayStage.RestartRequired
+                ? new(launch, uri, "已重新打开", () => claude.MarkRelaunched(automaticId))
+                : new(current.Detail + "\n\n" + launch, uri);
+        }
+        if (current.Stage == ClaudeGatewayStage.Idle && current.CanApplyAutomatically)
+            return new(restore ? "当前没有蜂桥可恢复的 Claude 配置。" : "从系统托盘退出 Claude，点击「接入蜂桥」，确认后再打开 Claude。", uri);
+        var instructions = restore || current.Stage == ClaudeGatewayStage.ManualRestore
+            ? ClaudeGatewayService.RestoreInstructions : ClaudeGatewayService.ImportInstructions;
         if (current.OperationId is not Guid id) return new(instructions, uri);
-        string detail = current.Detail + "\n\n" + instructions;
-        if (restore && !current.IsAutomatic)
+        if (restore || current.Stage == ClaudeGatewayStage.ManualRestore)
             return current.Stage == ClaudeGatewayStage.ManualRestore
-                ? new(detail, uri, "我已切回原配置并重启", () => claude.MarkRestored(id))
-                : new(detail, uri, "开始切回原配置", () => claude.BeginManualRestore(id));
+                ? new(instructions, uri, "已切回并重启", () => claude.MarkRestored(id))
+                : new(instructions, uri, "开始切回原配置", () => claude.BeginManualRestore(id));
+        string detail = current.Stage == ClaudeGatewayStage.ManualImport
+            ? $"待导入文件\n{current.ImportPath}\n\n{instructions}" : current.Detail;
         return current.Stage switch
         {
-            ClaudeGatewayStage.ManualImport => new(detail, uri, "我已在 Claude 中应用", () => claude.MarkApplied(id)),
+            ClaudeGatewayStage.ManualImport => new(detail, uri, "已应用配置", () => claude.MarkApplied(id)),
             ClaudeGatewayStage.RestartRequired or ClaudeGatewayStage.RestoreRestartRequired =>
                 new(detail, uri, "我已重启 Claude", () => claude.MarkRelaunched(id)),
             _ => new(detail, uri)

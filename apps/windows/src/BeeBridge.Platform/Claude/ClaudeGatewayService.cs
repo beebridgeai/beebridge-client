@@ -1,5 +1,6 @@
 using BeeBridge.Core;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text.Json;
 
@@ -18,6 +19,8 @@ public sealed partial class ClaudeGatewayService
     // The official configuration reference documents the storage paths and helper contract,
     // but does not define the version-specific JSON index shape used by the picker.
     internal static IReadOnlyList<ClaudeGatewaySupport> SupportedInstallations { get; } = [];
+    private static readonly ClaudeDesktopInstallation PreviewMsix = new(new Version(19, 9903, 1, 0), "msix", Architecture.X64);
+    private readonly int? previewBuild;
 
     private readonly Func<RouteTransaction> routeJournal;
     private readonly ISecretStore secrets;
@@ -28,15 +31,16 @@ public sealed partial class ClaudeGatewayService
     private readonly Func<bool> isClaudeRunning;
     private static readonly object Gate = new();
 
-    public ClaudeGatewayService(RouteTransaction routes, ISecretStore secrets, Func<string>? verifiedHelperPath = null)
+    public ClaudeGatewayService(RouteTransaction routes, ISecretStore secrets, Func<string>? verifiedHelperPath = null,
+        bool preview = false)
         : this(() => routes, secrets, verifiedHelperPath,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            SupportedInstallations, ClaudeGatewayPolicy.Read, IsClaudeRunning) { }
+            SupportedInstallations, ClaudeGatewayPolicy.Read, IsClaudeRunning, preview ? Environment.OSVersion.Version.Build : null) { }
 
     internal ClaudeGatewayService(Func<RouteTransaction> routeJournal, ISecretStore secrets, Func<string>? verifiedHelperPath,
         string localAppData, string roamingAppData, IReadOnlyList<ClaudeGatewaySupport> supports,
-        Func<ClaudePolicySource> policy, Func<bool> isClaudeRunning)
+        Func<ClaudePolicySource> policy, Func<bool> isClaudeRunning, int? previewBuild = null)
     {
         this.routeJournal = routeJournal;
         this.secrets = secrets;
@@ -45,6 +49,7 @@ public sealed partial class ClaudeGatewayService
         this.supports = supports;
         this.policy = policy;
         this.isClaudeRunning = isClaudeRunning;
+        this.previewBuild = previewBuild;
     }
 
     public ClaudeGatewayState Inspect(ClaudeDesktopInstallation? installation = null)
@@ -190,7 +195,7 @@ public sealed partial class ClaudeGatewayService
             if (verifiedHelperPath is null) throw new InvalidOperationException("凭据助手不可用，请使用 Claude 的导入向导。");
             var library = files.Library(support.LibraryLocation);
             var indexPath = Path.Combine(library, ClaudeGatewayFiles.MetadataName);
-            var index = ClaudeGatewayFiles.ReadIndex(indexPath);
+            var index = files.IndexForApply(support);
             var originalPath = ProfilePath(library, index.AppliedId);
             using var original = OpenOriginal(originalPath);
             Guid id = Guid.NewGuid();
@@ -206,10 +211,14 @@ public sealed partial class ClaudeGatewayService
         lock (Gate)
         {
             EnsureLocalChangesAllowed();
-            RequireSupport(installation);
+            var support = RequireSupport(installation);
             EnsureNoAutomaticRoute();
             CheckPlan(plan, installation, restoring: false);
             EnsureClaudeExited();
+            var index = files.IndexForApply(support);
+            if (!SamePath(Path.GetDirectoryName(plan.Edits[1].Path), files.Library(support.LibraryLocation)) ||
+                !RouteTransaction.Equal(plan.Edits[1].Expected, index.Bytes))
+                throw new InvalidOperationException(Conflict);
             ClaudeGatewayFiles.ValidateModel(plan.Model, selectedKey);
             if (selectedKey.Length is < 8 or > 2560 || selectedKey.Any(character => character is < '!' or > '~'))
                 throw new InvalidOperationException("请选择有效的蜂桥 API Key。");
@@ -225,7 +234,9 @@ public sealed partial class ClaudeGatewayService
                 secrets.Write(Binding(plan.Id), selectedKey);
                 EnsureLocalChangesAllowed();
                 EnsureClaudeExited();
-                routeJournal().Apply(TransactionScope, [profile, plan.Edits[1]]);
+                var journal = routeJournal();
+                if (index.Bytes is null) journal.CreateConfigDirectory(files.Library(support.LibraryLocation));
+                journal.Apply(TransactionScope, [profile, plan.Edits[1]]);
             }
             catch
             {
@@ -284,17 +295,17 @@ public sealed partial class ClaudeGatewayService
         var index = edits.FirstOrDefault(edit => SamePath(Path.GetFileName(edit.Path), ClaudeGatewayFiles.MetadataName));
         var library = index is null ? null : Path.GetDirectoryName(index.Path);
         var profile = edits.FirstOrDefault(edit => edit != index);
-        if (edits.Count != 2 || index?.Desired is null || index.Expected is null || library is null ||
+        if (edits.Count != 2 || index is null || library is null ||
             !Enum.GetValues<ClaudeLibraryLocation>().Any(location => SamePath(library, files.Library(location))) ||
             profile is null || profile.Desired is not null ||
             !Guid.TryParseExact(Path.GetFileNameWithoutExtension(profile.Path), "D", out var id) ||
             !SamePath(profile.Path, ProfilePath(library, id.ToString("D"))))
             throw new InvalidOperationException(Conflict);
-        var oldIndex = ClaudeGatewayFiles.ParseIndex(index.Desired);
-        var currentIndex = ClaudeGatewayFiles.ReadIndex(index.Path);
-        if (!currentIndex.Bytes.AsSpan().SequenceEqual(index.Expected) || oldIndex.Ids.Contains(id.ToString("D")))
+        var oldIndex = index.Desired is null ? null : ClaudeGatewayFiles.ParseIndex(index.Desired);
+        var currentIndex = ClaudeGatewayFiles.Exists(index.Path) ? ClaudeGatewayFiles.ReadIndex(index.Path) : null;
+        if (!RouteTransaction.Equal(currentIndex?.Bytes, index.Expected) || oldIndex?.Ids.Contains(id.ToString("D")) == true)
             throw new InvalidOperationException(Conflict);
-        bool selected = currentIndex.AppliedId == id.ToString("D");
+        bool selected = currentIndex?.AppliedId == id.ToString("D");
         if (selected && profile.Expected is null) throw new InvalidOperationException(Conflict);
         if (profile.Expected is null)
         {
@@ -305,7 +316,7 @@ public sealed partial class ClaudeGatewayService
             using var savedProfile = ClaudeGatewayFiles.OpenExisting(profile.Path);
             if (!ClaudeGatewayFiles.Matches(savedProfile, profile.Expected)) throw new InvalidOperationException(Conflict);
         }
-        var originalPath = ProfilePath(library, oldIndex.AppliedId);
+        var originalPath = ProfilePath(library, oldIndex?.AppliedId);
         using var original = OpenOriginal(originalPath);
         return new(installation, id, null, [index, profile], true, originalPath, selected);
     }
@@ -322,7 +333,7 @@ public sealed partial class ClaudeGatewayService
         {
             RequireHelperPath();
             var library = files.Library(support.LibraryLocation);
-            var index = ClaudeGatewayFiles.ReadIndex(Path.Combine(library, ClaudeGatewayFiles.MetadataName));
+            var index = files.IndexForApply(support);
             using var original = OpenOriginal(ProfilePath(library, index.AppliedId));
             return true;
         }
@@ -333,10 +344,21 @@ public sealed partial class ClaudeGatewayService
     private static bool SupportsSecureImport(ClaudeDesktopInstallation? installation) =>
         installation?.Version is not { } version || version >= SecureStorageVersion;
 
-    private ClaudeGatewaySupport? FindSupport(ClaudeDesktopInstallation? installation) =>
-        installation is { Version: not null, Architecture: not null } && !string.IsNullOrWhiteSpace(installation.Channel)
-            ? supports.FirstOrDefault(support => support.Installation == installation)
-            : null;
+    private ClaudeGatewaySupport? FindSupport(ClaudeDesktopInstallation? installation)
+    {
+        if (installation is not { Version: not null, Architecture: not null } || string.IsNullOrWhiteSpace(installation.Channel))
+            return null;
+        if (previewBuild is int build && installation == PreviewMsix)
+        {
+            try
+            {
+                if (files.ResolveMsixLibrary(build) is { } location)
+                    return new(installation, location, AllowFirstRun: true);
+            }
+            catch (Exception error) when (IsInspectionFailure(error)) { return null; }
+        }
+        return supports.FirstOrDefault(support => support.Installation == installation);
+    }
 
     private ClaudeGatewaySupport RequireSupport(ClaudeDesktopInstallation? installation) => FindSupport(installation) ??
         throw new InvalidOperationException("尚未验证当前 Claude 版本和安装渠道，请使用 Claude 的导入向导。");
@@ -386,7 +408,7 @@ public sealed partial class ClaudeGatewayService
 
     private void EnsureClaudeExited()
     {
-        if (isClaudeRunning()) throw new InvalidOperationException("请完全退出 Claude Desktop 后重试。");
+        if (isClaudeRunning()) throw new InvalidOperationException("Claude 仍在运行。请在系统托盘右键点击 Claude，选择「Exit」后重试。");
     }
 
     private static bool IsClaudeRunning()

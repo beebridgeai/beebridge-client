@@ -20,7 +20,12 @@ internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowse
         var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var callback = await WaitAsync(state, challenge, ct).ConfigureAwait(false);
         if (callback.Result.Error is string error)
-            throw new AccountException(error == "access_denied" ? AccountErrorCode.AuthorizationDenied : AccountErrorCode.AuthorizationRejected);
+            throw new AccountException(error switch
+            {
+                "access_denied" => AccountErrorCode.AuthorizationDenied,
+                "invalid_scope" => AccountErrorCode.AuthorizationScopeRejected,
+                _ => AccountErrorCode.AuthorizationRejected
+            });
 
         var sentAt = clock.GetUtcNow();
         using var form = new FormUrlEncodedContent(new Dictionary<string, string>

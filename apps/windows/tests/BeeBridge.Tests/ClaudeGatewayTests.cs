@@ -40,6 +40,68 @@ public sealed class ClaudeGatewayTests : IDisposable
             service.SaveImport(path, installation: Fixture with { Version = new Version(4, 4212, 0) }).Stage);
     }
 
+    [Theory]
+    [InlineData(19043, (int)ClaudeLibraryLocation.PackagedLocal)]
+    [InlineData(19044, (int)ClaudeLibraryLocation.Local)]
+    [InlineData(22621, (int)ClaudeLibraryLocation.Local)]
+    public void PreviewSelectsTheMsixLibraryWithoutCreatingIt(int build, int expected)
+    {
+        var files = new ClaudeGatewayFiles(Path.Combine(root, "local"), Path.Combine(root, "roaming"));
+        Assert.Equal((ClaudeLibraryLocation)expected, files.ResolveMsixLibrary(build));
+        Assert.False(Directory.Exists(Path.Combine(root, "local")));
+        SeedLibrary(ClaudeLibraryLocation.PackagedLocal);
+        if (build < 22000) Assert.Equal(ClaudeLibraryLocation.PackagedLocal, files.ResolveMsixLibrary(build));
+        else Assert.Null(files.ResolveMsixLibrary(build));
+        SeedLibrary(ClaudeLibraryLocation.Local);
+        Assert.Null(files.ResolveMsixLibrary(build));
+    }
+
+    [WindowsFact]
+    public void TheClaudePackageSidAppliesOnlyWithinItsOwnMsixCache()
+    {
+        string library = FixtureLibrary(ClaudeLibraryLocation.PackagedLocal);
+        var sid = WindowsRouteFiles.ClaudeCacheWriter(library, root + "\\local", 3);
+        Assert.NotNull(sid);
+        Assert.StartsWith("S-1-15-2-", sid.Value);
+        Assert.Null(WindowsRouteFiles.ClaudeCacheWriter(library, root + "\\local", 4));
+        Assert.Null(WindowsRouteFiles.ClaudeCacheWriter(library, root + "\\another", 3));
+        Assert.Null(WindowsRouteFiles.ClaudeCacheWriter(library + "-other", root + "\\local", 3));
+    }
+
+    [WindowsFact]
+    public void FirstLaunchPublishesAHelperProfileAndRestoresAnAbsentIndex() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(HelperPath)!);
+        File.WriteAllText(HelperPath, "fixture helper is never executed");
+        var installation = new ClaudeDesktopInstallation(new Version(19, 9903, 1, 0), "msix", Architecture.X64);
+        var service = new ClaudeGatewayService(NewJournal, secrets, () => HelperPath, Path.Combine(root, "local"),
+            Path.Combine(root, "roaming"), [], () => policy, () => running, previewBuild: 19043);
+        var library = FixtureLibrary(ClaudeLibraryLocation.PackagedLocal);
+        Assert.False(service.Inspect(installation with { Architecture = Architecture.Arm64 }).CanApplyAutomatically);
+        Assert.False(service.Inspect(installation with { Channel = "win32" }).CanApplyAutomatically);
+        Assert.False(service.Inspect(installation with { Version = new Version(19, 9903, 2, 0) }).CanApplyAutomatically);
+        Assert.True(service.Inspect(installation).CanApplyAutomatically);
+        var plan = service.PreviewApply(installation);
+        Assert.Contains(library, plan.Summary);
+        Assert.False(Directory.Exists(library));
+        running = true;
+        Assert.Throws<InvalidOperationException>(() => service.Apply(plan, installation, Key));
+        Assert.False(Directory.Exists(library));
+        running = false;
+        var state = service.Apply(plan, installation, Key);
+        Assert.Equal(ClaudeGatewayStage.RestartRequired, state.Stage);
+        var index = ClaudeGatewayFiles.ReadIndex(Path.Combine(library, "_meta.json"));
+        Assert.Equal(plan.Id.ToString("D"), index.AppliedId);
+        var profile = Path.Combine(library, $"{plan.Id:D}.json");
+        Assert.DoesNotContain(Key, File.ReadAllText(profile));
+        Assert.Equal(Key, secrets.Read($"route/{plan.Id:D}"));
+        Assert.True(service.Inspect(installation).CanRestoreAutomatically);
+        service.Restore(service.PreviewRestore(installation), installation);
+        Assert.Empty(Directory.GetFiles(library));
+        Assert.Equal(ClaudeGatewayStage.Idle, service.MarkRelaunched(plan.Id).Stage);
+        Assert.Empty(secrets.Values);
+    });
+
     [Fact]
     public void ExportWritesImportableJsonAndNeverPersistsTheSelectedKey()
     {
@@ -110,7 +172,7 @@ public sealed class ClaudeGatewayTests : IDisposable
         Assert.Equal(id.ToString("D"), applied.AppliedId);
         Assert.Equal("value", applied.Document["keep"]!.GetValue<string>());
         Assert.Equal(4, applied.Document["entries"]![0]!["other"]!.GetValue<int>());
-        Assert.Equal(fixture.IndexBytes[..3], applied.Bytes[..3]);
+        Assert.Equal(fixture.IndexBytes[..3], applied.Bytes![..3]);
         Assert.Throws<InvalidOperationException>(() => ClaudeGatewayFiles.ParseIndex(
             """{"appliedId":"","appliedId":"other","entries":[]}"""u8.ToArray()));
         Assert.Throws<InvalidOperationException>(() => ClaudeGatewayFiles.ParseIndex(

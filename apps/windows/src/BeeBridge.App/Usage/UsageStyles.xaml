@@ -1,0 +1,50 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="UsagePageBrush" Color="#FAFAF8" />
+            <SolidColorBrush x:Key="UsageCardBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="UsageInkBrush" Color="#262925" />
+            <SolidColorBrush x:Key="UsageMutedBrush" Color="#686F66" />
+            <SolidColorBrush x:Key="UsageRuleBrush" Color="#E4E6DD" />
+            <SolidColorBrush x:Key="UsageTableHeaderBrush" Color="#F1F2EC" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Default">
+            <SolidColorBrush x:Key="UsagePageBrush" Color="#1B1D1A" />
+            <SolidColorBrush x:Key="UsageCardBrush" Color="#242723" />
+            <SolidColorBrush x:Key="UsageInkBrush" Color="#F1F3EE" />
+            <SolidColorBrush x:Key="UsageMutedBrush" Color="#BBC1B7" />
+            <SolidColorBrush x:Key="UsageRuleBrush" Color="#42483F" />
+            <SolidColorBrush x:Key="UsageTableHeaderBrush" Color="#2D312B" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="UsagePageBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="UsageCardBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="UsageInkBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="UsageMutedBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="UsageRuleBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="UsageTableHeaderBrush" Color="{ThemeResource SystemColorWindowColor}" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <Style x:Key="UsageCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource UsageCardBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource UsageRuleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Padding" Value="16" />
+    </Style>
+    <Style x:Key="UsageHeadingStyle" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{ThemeResource UsageInkBrush}" />
+        <Setter Property="FontSize" Value="17" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+    </Style>
+    <Style x:Key="UsageMutedStyle" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{ThemeResource UsageMutedBrush}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+</ResourceDictionary>
