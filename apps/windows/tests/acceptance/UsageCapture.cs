@@ -328,7 +328,8 @@ public sealed partial class MainWindow
             await App.WaitForFramesAsync();
             InvokeButton(CommandButton(dialog, "PrimaryButton"));
             await window.operationTask.WaitAsync(timeout);
-            if (fixture.CenterHome is not { Account: null } || window.Balance.Text != "—" || window.WeekAmount.Text != "—")
+            if (fixture.CenterHome is not { Account: null } || window.Balance.Text != "—" || window.WeekAmount.Text != "—" ||
+                window.SpendBars.Children.Count != 0 || window.TodayAmount.Text.Length != 0 || window.SyncText.Text.Length != 0)
                 throw new InvalidOperationException("断开账户后应清除钱包余额和近七天消费。");
             await CaptureAsync("connection-center-disconnected", 390, 720);
 
@@ -336,6 +337,7 @@ public sealed partial class MainWindow
             window.home = await fixture.ReadHomeAsync(CancellationToken.None);
             window.RenderHome();
             await CaptureAsync("connection-center-not-installed", 940, 760);
+            await CaptureAsync("connection-center-not-installed", 390, 720);
         }
         finally
         {
@@ -364,13 +366,13 @@ public sealed partial class MainWindow
                 var claude = await VerifyActionAsync(window.ClaudeOpen, viewport);
                 if (codex.Bottom > claude.Top + tolerance)
                     throw new InvalidOperationException("两个工具行应按 Codex、Claude 的顺序布局。");
+                VerifyToolRow(await VerifyActionAsync(window.CodexManage, viewport), codex);
+                VerifyToolRow(await VerifyActionAsync(window.ClaudeManage, viewport), claude);
 
                 if (window.SignedIn)
                 {
                     if (window.Balance.Text != fixture.CenterHome!.Balance || window.WeekAmount.Text != fixture.CenterOverview!.Amount)
                         throw new InvalidOperationException("连接中心未显示合成账户的金额。");
-                    VerifyToolRow(await VerifyActionAsync(window.CodexManage, viewport), codex, width >= 1292);
-                    VerifyToolRow(await VerifyActionAsync(window.ClaudeManage, viewport), claude, width >= 1292);
                     VerifyAccountCards(viewport.Width, width);
                     await VerifyActionAsync(window.ViewUsageButton, viewport, allowScroll: true);
                 }
@@ -416,11 +418,9 @@ public sealed partial class MainWindow
             return bounds;
         }
 
-        void VerifyToolRow(Rect manage, Rect open, bool wide)
+        void VerifyToolRow(Rect manage, Rect open)
         {
-            bool sameRow = manage.Top < open.Bottom - tolerance && open.Top < manage.Bottom - tolerance;
-            bool manageOnLeft = manage.Right <= open.Left + tolerance;
-            if ((sameRow && !manageOnLeft && open.Right > manage.Left + tolerance) || (wide && (!sameRow || !manageOnLeft)))
+            if (manage.Right > open.Left + tolerance || manage.Bottom <= open.Top || open.Bottom <= manage.Top)
                 throw new InvalidOperationException("工具行的配置与打开入口相互遮挡或排列错误。");
         }
 

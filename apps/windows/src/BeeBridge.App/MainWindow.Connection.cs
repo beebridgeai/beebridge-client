@@ -26,7 +26,7 @@ public sealed partial class MainWindow
             Grid.SetRow(actions, stacked ? 1 : 0);
             Grid.SetColumn(actions, stacked ? 0 : 1);
             actions.Margin = new Thickness(0, stacked ? 10 : 0, 0, 0);
-            actions.Orientation = width < 304 ? Orientation.Vertical : Orientation.Horizontal;
+            actions.Orientation = width < 288 ? Orientation.Vertical : Orientation.Horizontal;
         }
         Grid.SetRow(CodexContextButton, width < 344 ? 1 : 0);
         Grid.SetColumn(CodexContextButton, width < 344 ? 0 : 2);
@@ -82,15 +82,18 @@ public sealed partial class MainWindow
         bool connected = card.Installed && card.UsingBeeBridge;
         badge.Style = (Style)Application.Current.Resources[connected ? "ConnectedBadge" : "ToolBadge"];
         status.Style = (Style)Application.Current.Resources[connected ? "ConnectedStatus" : "ToolStatus"];
-        status.Text = !card.Installed ? "桌面应用未安装" : connected ? "✓  当前配置 · 蜂桥" : $"当前配置 · {card.Current}";
-        SetText(notice, card.Notice);
+        status.Text = card.Installed ? $"当前配置 · {card.Current}" : "桌面应用未安装";
+        if (connected) status.Text = "✓  " + status.Text;
+        ToolTipService.SetToolTip(badge, card.Notice);
+        SetText(notice, connected ? null : card.Notice);
     }
 
     private void RenderOverview(UsageView overview)
     {
         WeekAmount.Text = overview.Amount;
         SetText(WeekNotice, overview.Notice);
-        SetText(SyncText, overview.Sync);
+        SyncLine.Visibility = VisibilityFor(overview.Sync is not null);
+        SyncText.Text = overview.Sync ?? "";
         SpendBars.Children.Clear();
         var days = overview.Daily;
         SetText(TodayAmount, days is { Count: > 0 } ? $"今日 {UsagePresentation.Money(days[^1].Cost)}" : null);

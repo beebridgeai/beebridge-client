@@ -41,8 +41,7 @@ internal sealed partial class WindowsDesktop
                 ClaudeGatewayStage.RestartRequired or ClaudeGatewayStage.RestoreRestartRequired => "等待重启",
                 ClaudeGatewayStage.AwaitingVerification => "等待验证",
                 ClaudeGatewayStage.ManualImport or ClaudeGatewayStage.ManualRestore => "等待用户操作",
-                ClaudeGatewayStage.Idle => "待配置",
-                _ => "配置未确认"
+                _ => "待核对"
             };
             return new(installation.Installed, label, gateway.Detail, gateway.Stage == ClaudeGatewayStage.Verified);
         }

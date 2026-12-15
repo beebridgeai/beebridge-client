@@ -64,9 +64,9 @@
                             </MenuFlyout>
                         </Button.Flyout>
                         <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Background="{ThemeResource UsageTableHeaderBrush}" CornerRadius="16" Width="32" Height="32">
+                            <Border Background="#D4DFCE" BorderBrush="#A9BAA5" BorderThickness="1" CornerRadius="16" Width="32" Height="32">
                                 <TextBlock x:Name="Avatar" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           Foreground="{ThemeResource UsageInkBrush}" Text="蜂" />
+                                           Foreground="#455440" Text="蜂" />
                             </Border>
                             <StackPanel Grid.Column="1" x:Name="AccountInfo" Margin="8,0,4,0">
                                 <TextBlock x:Name="AccountName" Text="正在读取账户…" TextTrimming="CharacterEllipsis"
@@ -80,14 +80,14 @@
             </NavigationView.PaneFooter>
             <Grid x:Name="Root" RowDefinitions="Auto,Auto,Auto,*" Background="{ThemeResource UsagePageBrush}"
                   BorderBrush="{ThemeResource UsageRuleBrush}" BorderThickness="1,0,0,0">
-                <InfoBar x:Name="TrayUnavailableNotice" Grid.Row="0" Margin="24,12,24,0" Severity="Warning"
+                <InfoBar x:Name="TrayUnavailableNotice" Grid.Row="0" Margin="24,0" Severity="Warning"
                          IsClosable="False" Title="通知区域暂不可用" AutomationProperties.AutomationId="TrayUnavailableNotice"
                          Message="蜂桥已保留窗口。稍后可再次关闭窗口以收起到托盘。">
                     <InfoBar.ActionButton>
                         <Button Content="退出蜂桥" AutomationProperties.AutomationId="TrayUnavailableExit" Click="ExitClicked" />
                     </InfoBar.ActionButton>
                 </InfoBar>
-                <InfoBar x:Name="Feedback" Grid.Row="1" Margin="24,12,24,0" IsClosable="True" />
+                <InfoBar x:Name="Feedback" Grid.Row="1" Margin="24,0" IsClosable="True" />
                 <Grid x:Name="WorkStatus" Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
                       Margin="24,12,24,0" Visibility="Collapsed">
                     <ProgressRing x:Name="WorkSpinner" Width="18" Height="18" VerticalAlignment="Center"
@@ -280,7 +280,10 @@
                                         </Grid>
                                     </Border>
                                 </Grid>
-                                <TextBlock x:Name="SyncText" Style="{StaticResource UsageMutedStyle}" HorizontalAlignment="Right" Visibility="Collapsed" />
+                                <Grid x:Name="SyncLine" ColumnDefinitions="Auto,*" ColumnSpacing="7" HorizontalAlignment="Right" Visibility="Collapsed">
+                                    <FontIcon Glyph="&#xE895;" FontSize="12" Foreground="{ThemeResource UsageMutedBrush}" AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SyncText" Grid.Column="1" Style="{StaticResource UsageMutedStyle}" />
+                                </Grid>
                                 <TextBlock x:Name="AccountNotice" Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
                             </StackPanel>
                         </StackPanel>
