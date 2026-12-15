@@ -156,12 +156,45 @@ public sealed class DesktopInstallerTests : IDisposable
     }
 
     [Theory]
-    [InlineData("OpenAI.Codex_2p2nqsd0c76g0", "App")]
-    [InlineData("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0", "App")]
-    [InlineData("Claude_pzs8sxrjxfjjc", "Claude")]
-    public void UsesTheMainApplicationIdForEachFamily(string family, string id)
+    [InlineData(DesktopTool.Codex, "OpenAI.Codex_2p2nqsd0c76g0!App")]
+    [InlineData(DesktopTool.Claude, "Claude_pzs8sxrjxfjjc!Claude")]
+    public void UsesTheMainApplicationIdForEachFamily(DesktopTool tool, string id)
     {
-        Assert.Equal(family + "!" + id, DesktopApplications.MainAppUserModelId(family));
+        Assert.Equal(id, DesktopApplications.MainAppUserModelId(tool));
+    }
+
+    [Fact]
+    public void OnlyAnOlderInstanceOfTheInstalledCodexDesktopNeedsRestart()
+    {
+        string app = Path.Combine(downloads.FullName, "OpenAI.Codex", "app");
+        var written = DateTime.UtcNow;
+        var older = written.AddMinutes(-2);
+        Assert.True(DesktopApplications.NeedsRestart(app, Path.Combine(app, "ChatGPT.exe"), older, written));
+        Assert.True(DesktopApplications.NeedsRestart(app, Path.Combine(app, "Codex.exe"), older, written));
+        Assert.False(DesktopApplications.NeedsRestart(app, Path.Combine(app, "resources", "codex.exe"), older, written));
+        Assert.False(DesktopApplications.NeedsRestart(app, Path.Combine(downloads.FullName, "ChatGPT.exe"), older, written));
+        Assert.False(DesktopApplications.NeedsRestart(app, Path.Combine(app, "ChatGPT.exe"), written.AddSeconds(1), written));
+    }
+
+    [Fact]
+    public void CodexLaunchUsesTheDesktopEntryAndOnlySetsHomeForTheChild()
+    {
+        var app = downloads.CreateSubdirectory("OpenAI.Codex package");
+        string home = Path.Combine(downloads.FullName, "蜂桥 config");
+        string? parent = Environment.GetEnvironmentVariable("CODEX_HOME");
+        var codex = Path.Combine(app.FullName, "Codex.exe");
+        var chat = Path.Combine(app.FullName, "ChatGPT.exe");
+        File.WriteAllText(Path.Combine(app.CreateSubdirectory("resources").FullName, "codex.exe"), "cli");
+        Assert.Throws<InvalidOperationException>(() => DesktopApplications.CodexStartInfo(app.FullName, home));
+        File.WriteAllText(codex, "old desktop entry");
+        Assert.Equal(codex, DesktopApplications.CodexStartInfo(app.FullName, home).FileName);
+        File.WriteAllText(chat, "current desktop entry");
+        var launch = DesktopApplications.CodexStartInfo(app.FullName, home);
+        Assert.Equal(chat, launch.FileName);
+        Assert.Equal(home, launch.Environment["CODEX_HOME"]);
+        Assert.Equal(parent, Environment.GetEnvironmentVariable("CODEX_HOME"));
+        Assert.Empty(launch.Arguments);
+        Assert.False(launch.UseShellExecute);
     }
 
     private static byte[] Package(DesktopTool tool, string arch, string? publisher = null)

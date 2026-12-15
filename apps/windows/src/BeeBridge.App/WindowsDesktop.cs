@@ -91,7 +91,25 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
         return report;
     }
 
-    public Task OpenAsync(DesktopTool tool) => applications.OpenAsync(tool);
+    public Task OpenAsync(DesktopTool tool, Func<Task<bool>>? confirmRestart = null, CancellationToken token = default)
+    {
+        string? config = null;
+        if (tool == DesktopTool.Codex)
+        {
+            try
+            {
+                var context = PlatformContext(preferences.Read());
+                config = codex.Inspect(context).ManagedConfig;
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
+                or System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
+            {
+                // An unreadable preference or recovery journal must not prevent an ordinary desktop launch.
+            }
+        }
+        return applications.OpenAsync(tool, config, confirmRestart, token);
+    }
+
     public Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) =>
         DesktopApplications.DownloadInstallerAsync(tool, progress, token);
     public Task InstallAsync(DesktopTool tool, string path) => Task.Run(() => DesktopApplications.InstallAsync(tool, path));

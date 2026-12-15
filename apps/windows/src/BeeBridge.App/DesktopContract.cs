@@ -22,7 +22,7 @@ public interface IWindowsDesktop
     void Disconnect();
     Task<UsageView> ReadOverviewAsync(CancellationToken token);
     Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token);
-    Task OpenAsync(DesktopTool tool);
+    Task OpenAsync(DesktopTool tool, Func<Task<bool>>? confirmRestart = null, CancellationToken token = default);
     Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token);
     Task InstallAsync(DesktopTool tool, string path);
     void OpenConsole();

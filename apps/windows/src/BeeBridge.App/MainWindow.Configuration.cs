@@ -54,7 +54,8 @@ public sealed partial class MainWindow
         SetProgress(null);
         if (await ConfirmAsync($"接入 {ToolName(tool)}", preview.Description, "确认接入", token))
         {
-            await CommitAsync(preview, "正在写入配置…", "蜂桥配置已写入。", token);
+            var success = tool == DesktopTool.Codex ? "蜂桥配置已写入。请点「打开 Codex」加载新配置。" : "蜂桥配置已写入。";
+            await CommitAsync(preview, "正在写入配置…", success, token);
             if (tool == DesktopTool.Claude) await ShowClaudeGuideAsync(restore: false, token);
         }
     });
@@ -155,13 +156,11 @@ public sealed partial class MainWindow
         dialog.IsPrimaryButtonEnabled = false;
         using var dialogCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         CancellationTokenSource? modelRequest = null;
-        var pending = new List<Task>();
+        Task keyRead = Task.CompletedTask;
+        Task modelRead = Task.CompletedTask;
         bool changingKeys = false;
 
-        keyPicker.SelectionChanged += (_, _) =>
-        {
-            if (!changingKeys && keyPicker.SelectedItem is KeyChoice key) Track(ReadModelsAsync(key));
-        };
+        keyPicker.SelectionChanged += (_, _) => StartModelRead();
         modelPicker.SelectionChanged += (_, _) =>
         {
             var choice = modelPicker.SelectedItem as ModelOption;
@@ -179,12 +178,13 @@ public sealed partial class MainWindow
             manualModel.Focus(FocusState.Programmatic);
         };
         manualModel.TextChanged += (_, _) => SetText(modelError, null);
-        refreshKeys.Click += (_, _) => Track(ReadKeysAsync());
+        refreshKeys.Click += (_, _) => StartKeyRead();
         refreshModels.Click += (_, _) =>
         {
-            if (keyPicker.SelectedItem is KeyChoice key) Track(ReadModelsAsync(key));
+            if (modelRead.IsCompleted) StartModelRead();
         };
-        dialog.Opened += (_, _) => Track(ReadKeysAsync());
+        dialog.Opened += (_, _) => StartKeyRead();
+        dialog.Closing += (_, _) => dialogCancellation.Cancel();
 
         ContentDialogResult result;
         try { result = await ShowDialogAsync(dialog, token); }
@@ -192,22 +192,29 @@ public sealed partial class MainWindow
         {
             dialogCancellation.Cancel();
             // Drain reads after the dialog closes so old results cannot affect a new account or dialog.
-            await Task.WhenAll(pending.ToArray());
+            await Task.WhenAll(keyRead, modelRead);
         }
+        token.ThrowIfCancellationRequested();
         if (result == ContentDialogResult.Primary && keyPicker.SelectedItem is KeyChoice selected &&
             modelPicker.SelectedItem is ModelOption model) return (selected, model.IsManual ? manualModel.Text.Trim() : model.Id);
         return null;
 
-        void Track(Task task)
+        void StartKeyRead()
         {
-            pending.RemoveAll(item => item.IsCompletedSuccessfully);
-            pending.Add(task);
+            if (!dialogCancellation.IsCancellationRequested && keyRead.IsCompleted && modelRead.IsCompleted)
+                keyRead = ReadKeysAsync();
+        }
+
+        void StartModelRead()
+        {
+            if (changingKeys || dialogCancellation.IsCancellationRequested || keyPicker.SelectedItem is not KeyChoice key) return;
+            modelRequest?.Cancel();
+            modelRead = ReadModelsAsync(key, modelRead);
         }
 
         async Task ReadKeysAsync()
         {
             var ct = dialogCancellation.Token;
-            modelRequest?.Cancel();
             changingKeys = true;
             keyPicker.IsEnabled = false;
             keyPicker.ItemsSource = null;
@@ -222,7 +229,6 @@ public sealed partial class MainWindow
                 keyPicker.IsEnabled = keys.Count > 0;
                 refreshKeys.Visibility = VisibilityFor(keys.Count == 0);
                 message.Text = keys.Count == 0 ? "没有可用的 API Key。请在蜂桥控制台启用或创建后重试。" : "";
-                if (keys.Count > 0) keyPicker.Focus(FocusState.Programmatic);
             }
             catch (Exception error) when (!ct.IsCancellationRequested)
             {
@@ -232,17 +238,24 @@ public sealed partial class MainWindow
             }
             catch (Exception) when (ct.IsCancellationRequested) { }
             finally { changingKeys = false; }
+            if (!ct.IsCancellationRequested && keyPicker.IsEnabled)
+            {
+                keyPicker.SelectedIndex = 0;
+                keyPicker.Focus(FocusState.Programmatic);
+            }
         }
 
-        async Task ReadModelsAsync(KeyChoice key)
+        async Task ReadModelsAsync(KeyChoice key, Task previousRead)
         {
-            modelRequest?.Cancel();
             using var source = CancellationTokenSource.CreateLinkedTokenSource(dialogCancellation.Token);
             modelRequest = source;
             ResetModels();
             message.Text = "正在读取模型目录…";
             try
             {
+                // Let the superseded read exit before starting the new request.
+                await previousRead;
+                source.Token.ThrowIfCancellationRequested();
                 var choices = await desktop.ListModelsAsync(tool, key.Id, source.Token);
                 source.Token.ThrowIfCancellationRequested();
                 var items = new List<ModelOption>();
@@ -503,18 +516,34 @@ public sealed partial class MainWindow
 
     private static TextBlock DialogText(string content) => new() { Text = content, TextWrapping = TextWrapping.Wrap };
 
-    private static ContentDialog CreateDialog(string title, UIElement content, string? primary = null) => new()
+    private static ContentDialog CreateDialog(string title, UIElement content, string? primary = null)
     {
-        Title = title,
-        Content = new ScrollViewer
+        var scroll = new ScrollViewer
         {
             Content = content, MaxHeight = 390, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-        },
-        PrimaryButtonText = primary ?? "",
-        CloseButtonText = primary is null ? "关闭" : "取消",
-        DefaultButton = ContentDialogButton.Close
-    };
+        };
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = scroll,
+            PrimaryButtonText = primary ?? "",
+            CloseButtonText = primary is null ? "关闭" : "取消",
+            // WinUI applies AccentButtonStyle to the default button through a visual state.
+            DefaultButton = primary is null ? ContentDialogButton.Close : ContentDialogButton.None
+        };
+        if (primary is not null)
+        {
+            dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"];
+            if (content is TextBlock)
+            {
+                // Give text-only confirmations a focus target before their buttons.
+                scroll.IsTabStop = true;
+                dialog.Opened += (_, _) => scroll.Focus(FocusState.Programmatic);
+            }
+        }
+        return dialog;
+    }
 
     private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog, CancellationToken token)
     {

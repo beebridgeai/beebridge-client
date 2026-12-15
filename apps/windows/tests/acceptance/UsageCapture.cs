@@ -1,7 +1,10 @@
 using System.Runtime.InteropServices;
 using BeeBridge.Core;
+using BeeBridge.Platform;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -73,6 +76,7 @@ public partial class App : Application
             await CaptureAsync(host, output, "daily-partial", 1920, 1080, range: UsageRange.Last30Days, fixture: Fixture.Partial);
             await CaptureAsync(host, output, "annual", 390, 720, span: UsageCalendarSpan.Year);
             await CaptureAsync(host, output, "annual", 1920, 1080, span: UsageCalendarSpan.Year);
+            await MainWindow.VerifyConfigurationAsync();
             CaptureExitCode = 0;
         }
         catch (Exception error)
@@ -152,7 +156,7 @@ public partial class App : Application
         }
     }
 
-    private static async Task WaitForFramesAsync()
+    internal static async Task WaitForFramesAsync()
     {
         var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int frames = 0;
@@ -270,5 +274,115 @@ public partial class App : Application
             Hourly: hours, Models: models, UpdatedAt: now, IsStale: partial, SummaryIsPartial: partial,
             CostScope: scope, CallsScope: scope, TokensScope: scope, ModelScope: models.Length > 0 ? scope : null,
             CacheIsSampled: partial);
+    }
+}
+
+public sealed partial class MainWindow
+{
+    internal static async Task VerifyConfigurationAsync()
+    {
+        var fixture = new ConfigurationDesktop();
+        var window = new MainWindow(fixture, () => { });
+        var timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            window.Activate();
+            await window.loaded.Task.WaitAsync(timeout);
+            var selection = window.ChooseConfigurationAsync(DesktopTool.Codex, false, null, CancellationToken.None);
+            var dialog = window.activeDialog ?? throw new InvalidOperationException("配置弹窗未打开。");
+            var panel = (StackPanel)((ScrollViewer)dialog.Content).Content;
+            var keys = panel.Children.OfType<ComboBox>().Single(box => Equals(box.Header, "API Key"));
+            var models = panel.Children.OfType<ComboBox>().Single(box => Equals(box.Header, "模型"));
+            await VerifySelectionAsync(0, 42);
+
+            // Inspect the live template after WinUI has applied its default-button visual state.
+            DependencyObject parent = panel;
+            while (parent is not Grid { Name: "DialogSpace" })
+                parent = VisualTreeHelper.GetParent(parent) ?? throw new InvalidOperationException("找不到弹窗模板。");
+            var commands = ((Grid)parent).Children.OfType<Grid>().Single(grid => grid.Name == "CommandSpace");
+            var primary = commands.Children.OfType<Button>().Single(button => button.Name == "PrimaryButton");
+            var cancel = commands.Children.OfType<Button>().Single(button => button.Name == "CloseButton");
+            if (dialog.DefaultButton != ContentDialogButton.None || !Equals(cancel.Content, "取消") ||
+                !MatchesBackground(primary, "AccentButtonBackground") || !MatchesBackground(cancel, "ButtonBackground"))
+                throw new InvalidOperationException("确认应使用强调色，取消应使用普通色，回车无默认操作。");
+
+            models.SelectedIndex = 1;
+            if (models.SelectedItem is not ModelOption { Id: "fixture-42" })
+                throw new InvalidOperationException("无法手动选择模型。");
+            keys.SelectedIndex = 1;
+            await VerifySelectionAsync(1, 17);
+            if (!fixture.Requests.SequenceEqual([42L, 17L]))
+                throw new InvalidOperationException("每次选中 API Key 应只读取一次对应目录。");
+
+            var peer = new ButtonAutomationPeer(cancel);
+            ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+            if (await selection.WaitAsync(timeout) is not null || window.activeDialog is not null)
+                throw new InvalidOperationException("取消后应关闭弹窗并放弃配置。");
+
+            async Task VerifySelectionAsync(int index, long id)
+            {
+                using var deadline = new CancellationTokenSource(timeout);
+                do
+                {
+                    if (deadline.IsCancellationRequested) throw new TimeoutException($"未加载 API Key {id} 的模型目录。");
+                    await App.WaitForFramesAsync();
+                } while (!models.IsEnabled || models.Items.Count != 2 ||
+                    models.Items[1] is not ModelOption item || item.Id != $"fixture-{id}");
+                if (!keys.IsEnabled || keys.SelectedIndex != index || keys.SelectedItem is not KeyChoice key || key.Id != id ||
+                    models.SelectedIndex != 0 || models.SelectedItem is not ModelOption { Id: null, IsManual: false } ||
+                    !dialog.IsPrimaryButtonEnabled)
+                    throw new InvalidOperationException($"API Key {id} 或默认模型选择错误。");
+            }
+        }
+        finally
+        {
+            window.activeDialog?.Hide();
+            window.Close();
+        }
+
+        static bool MatchesBackground(Button button, string resource) =>
+            button.IsEnabled && button.ActualWidth > 0 && button.Background is SolidColorBrush actual &&
+            Application.Current.Resources[resource] is SolidColorBrush expected && actual.Color.Equals(expected.Color);
+    }
+
+    private sealed class ConfigurationDesktop : IWindowsDesktop
+    {
+        public List<long> Requests { get; } = [];
+
+        public async Task<IReadOnlyList<KeyChoice>> ListKeysAsync(CancellationToken token)
+        {
+            await Task.Yield();
+            return [new(42, "合成 A"), new(17, "合成 B")];
+        }
+
+        public async Task<ModelChoices> ListModelsAsync(DesktopTool tool, long keyId, CancellationToken token)
+        {
+            Requests.Add(keyId);
+            await Task.Yield();
+            token.ThrowIfCancellationRequested();
+            return new([$"fixture-{keyId}"], true);
+        }
+
+        public Task<HomeView> ReadHomeAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<ToolCard> ReadCardAsync(DesktopTool tool) => throw new NotSupportedException();
+        public Task ConnectAsync(CancellationToken token) => throw new NotSupportedException();
+        public void Disconnect() => throw new NotSupportedException();
+        public Task<UsageView> ReadOverviewAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token) => throw new NotSupportedException();
+        public Task OpenAsync(DesktopTool tool, Func<Task<bool>>? confirmRestart = null, CancellationToken token = default) =>
+            throw new NotSupportedException();
+        public Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) => throw new NotSupportedException();
+        public Task InstallAsync(DesktopTool tool, string path) => throw new NotSupportedException();
+        public void OpenConsole() => throw new NotSupportedException();
+        public void SetStartAtLogin(bool enabled) => throw new NotSupportedException();
+        public CodexContext ReadCodexContext() => throw new NotSupportedException();
+        public void SaveCodexContext(CodexContext context) => throw new NotSupportedException();
+        public void OpenCodexTerminal(CodexContext context) => throw new NotSupportedException();
+        public bool ClaudeNeedsGuide => throw new NotSupportedException();
+        public ClaudeGuide GetClaudeGuide(bool restore) => throw new NotSupportedException();
+        public Task ExportClaudeProfileAsync(string destination, long keyId, string? model, CancellationToken token) => throw new NotSupportedException();
+        public Task<string> RevealSelectedKeyAsync(long keyId, CancellationToken token) => throw new NotSupportedException();
+        public Task<ChangePreview> PreviewAsync(ChangeRequest request, CancellationToken token) => throw new NotSupportedException();
+        public Task<ChangePreview> PreviewRestoreAsync(DesktopTool tool, CancellationToken token) => throw new NotSupportedException();
     }
 }

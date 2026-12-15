@@ -10,6 +10,8 @@ public enum CodexRouteSource { Unknown, Official, Other, BeeBridge, OtherBeeBrid
 
 public sealed record CodexRouteStatus(CodexRouteSource Source, bool CanRestore = false, string? Notice = null)
 {
+    public string? ManagedConfig { get; init; }
+
     public string Label => Source switch
     {
         CodexRouteSource.Official => "OpenAI 官方",
@@ -99,7 +101,10 @@ public sealed class CodexRouteManager
                 if (active) _ = BuildRestore(scope, target);
                 else if (document.Get(ProviderPath) is not null || source == CodexRouteSource.BeeBridge)
                     return new(CodexRouteSource.Unknown, Notice: MissingHistory);
-                return new(source, CanRestore: active);
+                return new(source, CanRestore: active)
+                {
+                    ManagedConfig = active && source == CodexRouteSource.BeeBridge ? target.Config : null
+                };
             }
             catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
             {

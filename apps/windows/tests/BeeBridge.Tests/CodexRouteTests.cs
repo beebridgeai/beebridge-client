@@ -204,6 +204,7 @@ public sealed class CodexRouteTests : IDisposable
         File.WriteAllText(auth, "{\"fixture\":\"existing signed-in account\"}");
         var manager = Manager();
         Assert.Equal(CodexRouteSource.Other, manager.Inspect(new()).Source);
+        Assert.Null(manager.Inspect(new()).ManagedConfig);
         var preview = manager.PreviewConnect(new(), "chosen-model");
         Assert.Contains(preview.Changes, change => change is { Field: "model", Before: "original-model", After: "chosen-model" });
         Assert.Contains(preview.Changes, change => change.Field.EndsWith(".auth.command", StringComparison.Ordinal) && change.After == Helper("release"));
@@ -224,6 +225,7 @@ public sealed class CodexRouteTests : IDisposable
             "env_key = 'THIRD_PARTY_KEY'\r\nunknown_setting = { flag = true }\r\n", patched);
         Assert.DoesNotContain(Key, patched);
         Assert.Equal(CodexRouteSource.BeeBridge, manager.Inspect(new()).Source);
+        Assert.Equal(Config, manager.Inspect(new()).ManagedConfig);
         manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
         Assert.Null(secrets.Read(previous.Key));
         Assert.Equal(NextKey, Assert.Single(secrets.Values).Value);
@@ -320,6 +322,7 @@ public sealed class CodexRouteTests : IDisposable
         var applied = File.ReadAllBytes(Config);
         var restore = manager.PreviewRestore(second.Scope);
         File.AppendAllText(Config, "# edited after preview\n");
+        Assert.Null(manager.Inspect(new()).ManagedConfig);
         Assert.ThrowsAny<IOException>(() => manager.ConfirmRestore(restore));
         Assert.Single(secrets.Values);
         File.WriteAllBytes(Config, applied);

@@ -401,8 +401,14 @@ public sealed partial class MainWindow : Window
     private Task LaunchToolAsync(DesktopTool tool) => RunOperationAsync(async token =>
     {
         if (ToolCardFor(tool)?.Installed == false) await InstallToolAsync(tool, token);
-        else await desktop.OpenAsync(tool);
+        else await OpenDesktopAsync(tool, token);
     });
+
+    private Task OpenDesktopAsync(DesktopTool tool, CancellationToken token) => desktop.OpenAsync(tool, () =>
+    {
+        ShowWindow();
+        return ConfirmAsync("重新启动 Codex", "Codex 在接入蜂桥前就已启动，可能仍显示 OpenAI 登录页。请先保存工作，蜂桥将请求关闭旧窗口并重新打开 Codex。", "重启 Codex", token);
+    }, token);
 
     private async void OfflineInstallerClicked(object sender, RoutedEventArgs args)
     {
@@ -427,7 +433,7 @@ public sealed partial class MainWindow : Window
         }
         if (await RefreshToolAsync(tool, token))
         {
-            if (path is null) await desktop.OpenAsync(tool);
+            if (path is null) await OpenDesktopAsync(tool, token);
             return;
         }
         ShowWindow();
