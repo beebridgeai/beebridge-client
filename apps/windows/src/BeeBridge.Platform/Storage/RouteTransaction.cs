@@ -7,7 +7,10 @@ using System.Text.Json.Serialization;
 namespace BeeBridge.Platform;
 
 /// <summary>A byte-for-byte edit. Null represents an absent file.</summary>
-public sealed record RouteFileEdit(string Path, byte[]? Expected, byte[]? Desired);
+public sealed record RouteFileEdit(string Path, byte[]? Expected, byte[]? Desired)
+{
+    internal RouteTransaction.Snapshot? ExpectedSnapshot { get; init; }
+}
 
 /// <summary>The files or preview differ from the authenticated transaction state.</summary>
 public sealed class RouteConflictException : IOException
@@ -71,17 +74,19 @@ public sealed class RouteTransaction
             var change = next[i];
             var current = observed[change.Path];
             if (current.Parent == change.Parent && SameVersion(current.Version, change.After, legacy)) continue;
-            if (merge is null || !requested.Any(edit => Paths.Equals(edit.Path, change.Path)) ||
-                !TryMergeVersion(current, change, change.Before, legacy, merge, out var baseline))
+            if (merge is null || !requested.Any(edit => Paths.Equals(edit.Path, change.Path))) throw new RouteConflictException();
+            bool createdCodexConfig = change.WasCreated && CodexRouteManager.IsRoutePath(scope, change.Path);
+            if (!TryMergeVersion(files, current, change, change.Before, legacy, createdCodexConfig, merge, out var baseline))
                 throw new RouteConflictException();
             // A replacement must keep the current unmanaged settings in its recovery baseline.
-            next[i] = change with { Before = baseline, After = current.Version };
+            next[i] = change with { Before = baseline, After = current.Version, CreatedByBeeBridge = createdCodexConfig };
         }
         var plan = new List<Change>(requested.Count);
         foreach (var edit in requested)
         {
             if (!observed.TryGetValue(edit.Path, out var current))
                 observed.Add(edit.Path, current = ReadTarget(files, edit.Path));
+            if (edit.ExpectedSnapshot is { } reviewed) WindowsRouteFiles.Match(current, reviewed);
             if (!Equal(current.Version.Bytes, edit.Expected)) throw new RouteConflictException();
             var desired = new FileVersion(edit.Desired, edit.Desired is null ? null : current.Version.Security ?? files.PrivateSecurity);
             if (SameVersion(current.Version, desired)) continue;
@@ -89,7 +94,7 @@ public sealed class RouteTransaction
             plan.Add(entry);
             int index = next.FindIndex(change => Paths.Equals(change.Path, edit.Path));
             if (index < 0) next.Add(entry);
-            else next[index] = entry with { Before = next[index].Before };
+            else next[index] = entry with { Before = next[index].Before, CreatedByBeeBridge = next[index].CreatedByBeeBridge };
         }
         next.RemoveAll(change => SameVersion(change.Before, change.After));
         Commit(files, name, state, [.. plan], [.. next], observed);
@@ -103,9 +108,12 @@ public sealed class RouteTransaction
         using var files = new WindowsRouteFiles(root, createRoot: false);
         var journal = Load(files, name, scope).Journal;
         if (requireSettled && journal.Pending is not null) throw new RouteConflictException(PendingConflict);
-        var plan = PlanRestore(files, journal, merge).Edits;
+        var (plan, observed) = PlanRestore(files, journal, merge);
         return Array.AsReadOnly(plan.Select(change => new RouteFileEdit(
-            change.Path, change.Before.Bytes?.ToArray(), change.After.Bytes?.ToArray())).ToArray());
+            change.Path, change.Before.Bytes?.ToArray(), change.After.Bytes?.ToArray())
+        {
+            ExpectedSnapshot = merge is null ? null : observed[change.Path]
+        }).ToArray());
     }
 
     public void Restore(string scope, IReadOnlyList<RouteFileEdit> edits) => Restore(scope, edits, merge: null);
@@ -120,6 +128,8 @@ public sealed class RouteTransaction
         if (plan.Length != requested.Count || plan.Any(change => !requested.TryGetValue(change.Path, out var edit) ||
             !Equal(change.Before.Bytes, edit.Expected) || !Equal(change.After.Bytes, edit.Desired)))
             throw new RouteConflictException("恢复预览已失效，请重新预览。");
+        foreach (var edit in requested.Values)
+            if (edit.ExpectedSnapshot is { } reviewed) WindowsRouteFiles.Match(observed[edit.Path], reviewed);
         Commit(files, name, state, plan, [], observed, restoring: true);
     }
 
@@ -156,6 +166,9 @@ public sealed class RouteTransaction
             active.TryGetValue(path, out var original);
             Change? incomplete = pending?.GetValueOrDefault(path);
             var recorded = incomplete ?? original!;
+            // An interrupted restore's Before describes the live file, not its creation.
+            bool wasCreated = original?.WasCreated ?? (journal.Pending?.Restoring == true ? recorded.CreatedByBeeBridge : recorded.WasCreated);
+            bool createdCodexConfig = merge is not null && wasCreated && CodexRouteManager.IsRoutePath(journal.Scope, path);
             // A pending restore already records its destination, including the baseline of a partial first apply.
             var baseline = journal.Pending?.Restoring == true ? recorded.After : original?.Before ?? recorded.Before;
             bool exact = SameVersion(current.Version, recorded.After, legacy) ||
@@ -163,39 +176,49 @@ public sealed class RouteTransaction
             if (current.Parent != recorded.Parent)
                 throw new RouteConflictException("配置目录已被替换，请核对配置位置。恢复记录仍保留。");
             if (!exact &&
-                (merge is null || !TryMergeRecovery(current, journal.Pending, original, recorded, legacy, merge, out baseline)))
+                (merge is null || !TryMergeRecovery(files, current, journal.Pending, original, recorded, legacy, createdCodexConfig, merge, out baseline)))
             {
                 if (merge is not null && current.Version.Bytes is not null &&
-                    !WindowsRouteFiles.SameSecurity(current.Version.Security, recorded.After.Security, legacy))
+                    !MatchesMergeSecurity(files, current.Version, recorded.After, legacy, createdCodexConfig))
                     throw new RouteConflictException("Codex 配置文件的所有者或访问权限已变更。请核对文件权限后重试，恢复记录仍保留。");
                 throw new RouteConflictException("配置与恢复记录冲突，恢复记录仍保留。");
             }
-            edits.Add(new(path, recorded.Parent, current.Version, baseline));
+            edits.Add(new(path, recorded.Parent, current.Version, baseline, createdCodexConfig));
         }
         return ([.. edits], observed);
     }
 
-    private static bool TryMergeRecovery(Snapshot current, Pending? pending, Change? active, Change recorded,
-        bool legacy, MergeRestore merge, out FileVersion baseline)
+    private static bool TryMergeRecovery(WindowsRouteFiles files, Snapshot current, Pending? pending, Change? active,
+        Change recorded, bool legacy, bool createdCodexConfig, MergeRestore merge, out FileVersion baseline)
     {
         if (pending?.Restoring == true)
-            return TryMergeVersion(current, recorded with { After = recorded.Before }, recorded.After, legacy, merge, out baseline);
+            return TryMergeVersion(files, current, recorded with { After = recorded.Before }, recorded.After,
+                legacy, createdCodexConfig, merge, out baseline);
 
-        // A published rotation has its own rebased destination. Its prior binding may still be live if publication failed.
         var next = pending?.Next.FirstOrDefault(change => Paths.Equals(change.Path, recorded.Path));
-        return TryMergeVersion(current, recorded, next?.Before ?? active?.Before ?? recorded.Before, legacy, merge, out baseline) ||
-            active is not null && active != recorded && TryMergeVersion(current, active, active.Before, legacy, merge, out baseline);
+        var destination = next?.Before ?? active?.Before ?? recorded.Before;
+        // Before publication, the previous binding uses the file and ACL observed while preparing the rotation.
+        return TryMergeVersion(files, current, recorded, destination, legacy, createdCodexConfig, merge, out baseline) ||
+            active is not null && pending is not null && TryMergeVersion(files, current, recorded with { After = recorded.Before },
+                destination, legacy, createdCodexConfig, merge, out baseline);
     }
 
-    private static bool TryMergeVersion(Snapshot current, Change applied, FileVersion baseline, bool legacy,
-        MergeRestore merge, out FileVersion restored)
+    private static bool MatchesMergeSecurity(WindowsRouteFiles files, FileVersion current, FileVersion recorded,
+        bool legacy, bool createdCodexConfig) =>
+        WindowsRouteFiles.SameSecurity(current.Security, recorded.Security, legacy) ||
+        createdCodexConfig && files.CanAdoptCreatedCodexSecurity(current.Security, recorded.Security, legacy);
+
+    private static bool TryMergeVersion(WindowsRouteFiles files, Snapshot current, Change applied, FileVersion baseline,
+        bool legacy, bool createdCodexConfig, MergeRestore merge, out FileVersion restored)
     {
         restored = baseline;
         if (current.Parent != applied.Parent ||
-            !WindowsRouteFiles.SameSecurity(current.Version.Security, applied.After.Security, legacy) ||
+            !MatchesMergeSecurity(files, current.Version, applied.After, legacy, createdCodexConfig) ||
             !merge(applied.Path, baseline.Bytes, applied.After.Bytes, current.Version.Bytes, out var merged))
             return false;
-        restored = new(merged, merged is null ? null : baseline.Security ?? current.Version.Security);
+        var security = WindowsRouteFiles.SameSecurity(current.Version.Security, applied.After.Security, legacy)
+            ? baseline.Security ?? current.Version.Security : current.Version.Security;
+        restored = new(merged, merged is null ? null : security);
         return true;
     }
 
@@ -362,7 +385,7 @@ public sealed class RouteTransaction
             if (!paths.Add(path)) throw new ArgumentException("配置路径重复。", nameof(edits));
             if (edit.Expected?.Length > MaximumFile || edit.Desired?.Length > MaximumFile)
                 throw new ArgumentException("配置文件超过大小限制。", nameof(edits));
-            normalized.Add(new(path, edit.Expected?.ToArray(), edit.Desired?.ToArray()));
+            normalized.Add(edit with { Path = path, Expected = edit.Expected?.ToArray(), Desired = edit.Desired?.ToArray() });
         }
         return normalized;
     }
@@ -396,7 +419,11 @@ public sealed class RouteTransaction
     internal sealed record FileVersion(byte[]? Bytes, byte[]? Security);
     internal readonly record struct FileId(uint Volume, ulong Index);
     internal sealed record Snapshot(FileId Parent, FileId? File, ulong WriteTime, uint Attributes, FileVersion Version);
-    private sealed record Change(string Path, FileId Parent, FileVersion Before, FileVersion After);
+    private sealed record Change(string Path, FileId Parent, FileVersion Before, FileVersion After,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CreatedByBeeBridge = false)
+    {
+        internal bool WasCreated => CreatedByBeeBridge || Before.Bytes is null;
+    }
     private sealed record Pending(Guid Id, bool Restoring, Change[] Edits, Change[] Next);
     private sealed record Journal([property: JsonRequired] int Schema, [property: JsonRequired] string Scope,
         [property: JsonRequired] Change[] Active, [property: JsonRequired] Pending? Pending);

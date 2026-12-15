@@ -194,7 +194,7 @@ public sealed class CodexRouteManager
             try
             {
                 paths.ValidateManagement(preview.Context);
-                transactions.Apply(preview.Scope, [new(preview.Target, current.Snapshot.Expected, after)], MergeFor(preview.Scope));
+                transactions.Apply(preview.Scope, [current.Snapshot with { Desired = after }], MergeFor(preview.Scope));
             }
             catch
             {
@@ -240,12 +240,11 @@ public sealed class CodexRouteManager
         CheckProfile(document);
         if (OtherHelper(document) || OtherChannelOwns(scope)) throw new InvalidOperationException(OtherChannel);
         Guid? binding = null;
-        byte[]? baseline = bytes;
+        var snapshot = new RouteFileEdit(target.Config, bytes, bytes);
         if (ActiveScopes().Contains(scope, StringComparer.Ordinal))
         {
-            var saved = RestoreEdit(scope, target, requireSettled: true);
-            if (!RouteTransaction.Equal(saved.Expected, bytes)) throw new RouteConflictException();
-            baseline = saved.Desired;
+            snapshot = RestoreEdit(scope, target, requireSettled: true);
+            if (!RouteTransaction.Equal(snapshot.Expected, bytes)) throw new RouteConflictException();
             binding = ManagedBinding(document) ?? throw new InvalidOperationException(MissingHistory);
         }
         var source = Source(document);
@@ -253,12 +252,12 @@ public sealed class CodexRouteManager
             throw new InvalidOperationException(MissingHistory);
         if (source == CodexRouteSource.Unknown)
             throw new InvalidOperationException("当前 Codex 路由不明确，请检查配置后重试。");
-        var original = new CodexToml(baseline);
+        var original = new CodexToml(snapshot.Desired);
         // Use the fixed path and a throwaway binding to validate the exact edit shape without accessing the helper or vault.
         var prospective = new CodexToml(ApplyToml(document, original, model, installedHelperPath, Guid.Empty, binding is not null));
         if (ReadText(prospective.Get("model_provider")) != "beebridge" || ReadText(prospective.Get(CommandPath)) != installedHelperPath)
             throw CodexToml.Invalid();
-        return new(this, scope, target, model, new(target.Config, bytes, baseline), restoring: false,
+        return new(this, scope, target, model, snapshot, restoring: false,
             binding, Changes(document, prospective, rotatesCredential: binding is not null));
     }
 
@@ -296,7 +295,7 @@ public sealed class CodexRouteManager
         return edits[0];
     }
 
-    private static bool IsRoutePath(string scope, string path) =>
+    internal static bool IsRoutePath(string scope, string path) =>
         CodexPaths.SamePath(Path.GetFileName(path), "config.toml") && ScopeFor(path) == scope;
 
     private RouteTransaction.MergeRestore MergeFor(string scope) =>
@@ -395,6 +394,11 @@ public sealed class CodexRouteManager
     {
         if (preview.BindingId != current.BindingId || !RouteTransaction.Equal(preview.Snapshot.Expected, current.Snapshot.Expected) ||
             !RouteTransaction.Equal(preview.Snapshot.Desired, current.Snapshot.Desired)) throw new RouteConflictException();
+        if (preview.Snapshot.ExpectedSnapshot is { } reviewed)
+        {
+            if (current.Snapshot.ExpectedSnapshot is not { } observed) throw new RouteConflictException();
+            WindowsRouteFiles.Match(observed, reviewed);
+        }
     }
 
     private sealed class ScopeLease : IDisposable

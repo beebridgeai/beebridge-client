@@ -389,12 +389,13 @@ public sealed class CodexRouteTests : IDisposable
     });
 
     [WindowsTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void UnmanagedChangesCannotBypassParentOrAclChecks(bool replaceParent) => StorageTestDirectory.WithUserAsFileOwner(() =>
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void UnmanagedChangesCannotBypassParentOrAclChecks(bool replaceParent, bool newConfig) => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         Directory.CreateDirectory(DefaultHome);
-        File.WriteAllText(Config, "model = 'existing'\n");
+        if (!newConfig) File.WriteAllText(Config, "model = 'existing'\n");
         var manager = Manager();
         var connect = manager.PreviewConnect(new());
         manager.ConfirmConnect(connect, Key);
@@ -461,6 +462,136 @@ public sealed class CodexRouteTests : IDisposable
         Assert.False(File.Exists(Config));
         Assert.Empty(offline.ActiveScopes());
         Assert.Empty(secrets.Values);
+    }
+
+    [WindowsTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DesktopReplacementPreservesRestrictedSecurityForACreatedConfig(bool inherited)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = Assert.IsType<SecurityIdentifier>(identity.User);
+        var defaultOwner = Assert.IsType<SecurityIdentifier>(identity.Owner);
+        var home = Directory.CreateDirectory(DefaultHome);
+        var security = home.GetAccessControl(AccessControlSections.Access);
+        foreach (var trustee in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(trustee, null), FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        home.SetAccessControl(security);
+
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        Assert.Equal(user, new FileInfo(Config).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)));
+        var privateSecurity = ReadRouteOwnerAndDacl();
+        const string desktopModel = "model = 'desktop-model' # retained\n";
+        const string desktopSettings = "[windows]\nsandbox = 'elevated'\n";
+        if (!inherited)
+        {
+            // Rebase before the ACL changes so the journal has a nonempty baseline and a private DACL.
+            File.AppendAllText(Config, desktopSettings);
+            manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
+        }
+
+        string edited = desktopModel + File.ReadAllText(Config) + (inherited ? desktopSettings : "");
+        ReplaceConfig(edited, inherited ? null : $"D:P(A;;FA;;;{user})(A;;FR;;;SY)(A;;FA;;;BA)");
+        var replacementSecurity = ReadRouteOwnerAndDacl();
+        Assert.NotEqual(privateSecurity.Config, replacementSecurity.Config);
+        var replacement = new FileInfo(Config).GetAccessControl(OwnerAndDacl);
+        Assert.Equal(defaultOwner, replacement.GetOwner(typeof(SecurityIdentifier)));
+        Assert.Equal(!inherited, replacement.AreAccessRulesProtected);
+        Assert.Throws<RouteConflictException>(() => Journal("release").PreviewRestore(connect.Scope));
+        var status = manager.Inspect(new());
+        Assert.True(status.CanRestore, status.Notice);
+
+        if (!inherited)
+        {
+            manager.ConfirmConnect(manager.PreviewConnect(new(), "pinned-model"), Key);
+            Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+            Assert.Equal(replacementSecurity, ReadRouteOwnerAndDacl());
+        }
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(connect.Scope));
+        Assert.StartsWith(desktopModel, File.ReadAllText(Config));
+        Assert.EndsWith(desktopSettings, File.ReadAllText(Config));
+        Assert.Null(new CodexToml(File.ReadAllBytes(Config)).Get("model_providers", "beebridge"));
+        Assert.Equal(replacementSecurity, ReadRouteOwnerAndDacl());
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Empty(secrets.Values);
+    }
+
+    [WindowsTheory]
+    [InlineData(FileSystemRights.ReadData)]
+    [InlineData(FileSystemRights.WriteData)]
+    public void DesktopReplacementForACreatedConfigRejectsGrantsToEveryone(FileSystemRights grant)
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        var file = new FileInfo(Config);
+        var acl = file.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), grant, AccessControlType.Allow));
+        file.SetAccessControl(acl);
+        byte[] edited = File.ReadAllBytes(Config);
+        var error = grant == FileSystemRights.ReadData ? typeof(RouteConflictException) : typeof(UnauthorizedAccessException);
+
+        Assert.False(manager.Inspect(new()).CanRestore);
+        Assert.Throws(error, () => manager.PreviewRestore(connect.Scope));
+        Assert.Throws(error, () => manager.PreviewConnect(new()));
+        Assert.Equal(edited, File.ReadAllBytes(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+        Assert.Equal(connect.Scope, Assert.Single(manager.ActiveScopes()));
+    }
+
+    [WindowsFact]
+    public void APreexistingPrivateConfigStillRejectsRestrictedAclChanges()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = Assert.IsType<SecurityIdentifier>(identity.User);
+        var security = new FileSecurity();
+        security.SetSecurityDescriptorSddlForm($"O:{user}D:P(A;;FA;;;{user})", OwnerAndDacl);
+        Directory.CreateDirectory(DefaultHome);
+        using (var file = new FileInfo(Config).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096,
+            FileOptions.None, security))
+            file.Write(Utf8("model = 'existing'\n"));
+        var privateSecurity = ReadRouteOwnerAndDacl();
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        Assert.Equal(privateSecurity, ReadRouteOwnerAndDacl());
+        string edited = File.ReadAllText(Config) + "[features]\nnew_feature = true\n";
+        ReplaceConfig(edited);
+        Assert.NotEqual(privateSecurity, ReadRouteOwnerAndDacl());
+
+        Assert.False(manager.Inspect(new()).CanRestore);
+        Assert.Throws<RouteConflictException>(() => manager.PreviewRestore(connect.Scope));
+        Assert.Throws<RouteConflictException>(() => manager.PreviewConnect(new()));
+        Assert.Equal(edited, File.ReadAllText(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+    }
+
+    [WindowsFact]
+    public void SameBytesWithARestrictedReplacementInvalidateReviewedPreviews()
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        var reconnect = manager.PreviewConnect(new());
+        var restore = manager.PreviewRestore(connect.Scope);
+        string edited = File.ReadAllText(Config);
+        ReplaceConfig(edited);
+
+        Assert.True(manager.Inspect(new()).CanRestore);
+        Assert.Throws<RouteConflictException>(() => manager.ConfirmConnect(reconnect, NextKey));
+        Assert.Throws<RouteConflictException>(() => manager.ConfirmRestore(restore));
+        Assert.Equal(edited, File.ReadAllText(Config));
+        Assert.Equal(Key, Assert.Single(secrets.Values).Value);
+        Assert.Equal(1, helperLookups);
+        manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
+        Assert.EndsWith("[features]\nnew_feature = true\n", File.ReadAllText(Config));
     }
 
     [WindowsFact]
@@ -599,6 +730,33 @@ public sealed class CodexRouteTests : IDisposable
     });
 
     [WindowsFact]
+    public void InterruptedRotationRecoversTheAclObservedBeforePublication()
+    {
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        var binding = Assert.Single(secrets.Values);
+        const string desktopSettings = "[windows]\nsandbox = 'elevated'\n";
+        ReplaceConfig(File.ReadAllText(Config) + desktopSettings);
+        var replacementSecurity = ReadRouteOwnerAndDacl();
+        const string concurrentEdit = "[features]\nnew_feature = true\n";
+        var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
+        {
+            if (checkpoint == RouteCheckpoint.Staged) File.AppendAllText(Config, concurrentEdit);
+        });
+        var interrupted = Manager(transaction: journal);
+        var rotate = interrupted.PreviewConnect(new());
+        Assert.Throws<RouteConflictException>(() => interrupted.ConfirmConnect(rotate, NextKey));
+
+        var offline = Manager();
+        offline.ConfirmRestore(offline.PreviewRestore(connect.Scope));
+        Assert.EndsWith(desktopSettings + concurrentEdit, File.ReadAllText(Config));
+        Assert.Equal(replacementSecurity, ReadRouteOwnerAndDacl());
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Null(secrets.Read(binding.Key));
+    }
+
+    [WindowsFact]
     public void InterruptedRotationUsesItsRebasedModelWhenRecoveryStartsAfterFurtherEdits() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         var manager = Manager();
@@ -646,6 +804,19 @@ public sealed class CodexRouteTests : IDisposable
     private (string Home, string Config) ReadRouteOwnerAndDacl() => (
         new DirectoryInfo(DefaultHome).GetAccessControl(OwnerAndDacl).GetSecurityDescriptorSddlForm(OwnerAndDacl),
         new FileInfo(Config).GetAccessControl(OwnerAndDacl).GetSecurityDescriptorSddlForm(OwnerAndDacl));
+
+    private void ReplaceConfig(string contents, string? dacl = null)
+    {
+        string replacement = Path.Combine(DefaultHome, "desktop-config.tmp");
+        File.WriteAllText(replacement, contents);
+        if (dacl is not null)
+        {
+            var security = new FileSecurity();
+            security.SetSecurityDescriptorSddlForm(dacl, AccessControlSections.Access);
+            new FileInfo(replacement).SetAccessControl(security);
+        }
+        File.Move(replacement, Config, overwrite: true);
+    }
 
     private void RotateAndAssertOnlyBindingChanges(CodexRouteManager manager)
     {

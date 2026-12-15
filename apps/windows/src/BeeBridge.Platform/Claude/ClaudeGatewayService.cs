@@ -408,7 +408,7 @@ public sealed partial class ClaudeGatewayService
 
     private void EnsureClaudeExited()
     {
-        if (isClaudeRunning()) throw new InvalidOperationException("请完全退出 Claude Desktop 后重试。");
+        if (isClaudeRunning()) throw new InvalidOperationException("Claude 仍在运行。请在系统托盘右键点击 Claude，选择「Exit」后重试。");
     }
 
     private static bool IsClaudeRunning()

@@ -391,6 +391,24 @@ internal sealed class WindowsRouteFiles : IDisposable
 
     private bool Trusted(SecurityIdentifier sid) => sid == user || sid == SystemSid || sid == AdministratorsSid || sid == TrustedInstallerSid;
 
+    internal bool CanAdoptCreatedCodexSecurity(byte[]? current, byte[]? recorded, bool legacy)
+    {
+        // Read has already validated the current owner and pinned directory. A new
+        // file may inherit the profile ACL or carry equivalent explicit file ACEs.
+        if (current is null || !SameSecurity(recorded, PrivateSecurity, legacy)) return false;
+        var acl = new RawSecurityDescriptor(current, 0).DiscretionaryAcl;
+        if (acl is not { Count: > 0 }) return false;
+        const int fileRights = (int)FileSystemRights.FullControl | unchecked((int)0xf0000000); // Includes generic mappings.
+        foreach (GenericAce entry in acl)
+        {
+            if (entry is not CommonAce { AceQualifier: AceQualifier.AccessAllowed, IsCallback: false } ace ||
+                ace.AceFlags is not (AceFlags.None or AceFlags.Inherited) || (ace.AccessMask & ~fileRights) != 0 ||
+                ace.SecurityIdentifier != user && ace.SecurityIdentifier != SystemSid && ace.SecurityIdentifier != AdministratorsSid)
+                return false;
+        }
+        return true;
+    }
+
     private static byte[] Descriptor(RawSecurityDescriptor security)
     {
         var bytes = new byte[security.BinaryLength];
@@ -447,7 +465,7 @@ internal sealed class WindowsRouteFiles : IDisposable
             throw Failure(Marshal.GetLastPInvokeError());
     }
 
-    private static void Match(Snapshot current, Snapshot expected)
+    internal static void Match(Snapshot current, Snapshot expected)
     {
         if (current.Parent != expected.Parent || current.File != expected.File || current.WriteTime != expected.WriteTime ||
             current.Attributes != expected.Attributes || !SameVersion(current.Version, expected.Version))

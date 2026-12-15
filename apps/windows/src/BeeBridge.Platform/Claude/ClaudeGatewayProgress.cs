@@ -64,6 +64,7 @@ public sealed partial class ClaudeGatewayService
         var stage = progress?.Stage ?? ClaudeGatewayStage.Idle;
         string detail = stage switch
         {
+            ClaudeGatewayStage.ManualImport when canApply => "可从托盘退出 Claude 后重新点「接入蜂桥」，直接写入配置。",
             ClaudeGatewayStage.ManualImport => "等待在 Claude 中导入 JSON、填写 Key 并应用配置。",
             ClaudeGatewayStage.RestartRequired => "等待重启 Claude Desktop。",
             ClaudeGatewayStage.RestoreRestartRequired => "原配置已还原。请重新打开 Claude Desktop。",

@@ -6,7 +6,7 @@
 2. 在另一个干净的桌面用户下核对同份 Setup 的 SHA-256，再静默安装。从 `apps/windows` 目录运行以下命令，将路径换为已核对的 Setup。
 
    ```powershell
-   $setup = 'C:\QA\BeeBridge-preview-0.1.9-x64-Setup.exe'
+   $setup = 'C:\QA\BeeBridge-preview-0.1.10-x64-Setup.exe'
    $install = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -PassThru -Wait
    if ($install.ExitCode -ne 0) { throw "Setup exited with code $($install.ExitCode)" }
    ./tests/acceptance/probe-desktop.ps1 -ExerciseTray
