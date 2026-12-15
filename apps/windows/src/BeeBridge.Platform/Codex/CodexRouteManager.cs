@@ -194,7 +194,7 @@ public sealed class CodexRouteManager
             try
             {
                 paths.ValidateManagement(preview.Context);
-                transactions.Apply(preview.Scope, [new(preview.Target, current.Snapshot.Expected, after)]);
+                transactions.Apply(preview.Scope, [new(preview.Target, current.Snapshot.Expected, after)], MergeFor(preview.Scope));
             }
             catch
             {
@@ -227,7 +227,7 @@ public sealed class CodexRouteManager
             using var lease = new ScopeLease(preview.Scope);
             var current = BuildRestore(preview.Scope, preview.Context);
             CheckSnapshot(preview, current);
-            transactions.Restore(preview.Scope, [current.Snapshot]);
+            transactions.Restore(preview.Scope, [current.Snapshot], MergeFor(preview.Scope));
             if (current.BindingId is Guid binding) secrets.Delete(Binding(binding));
         }
     }
@@ -243,7 +243,7 @@ public sealed class CodexRouteManager
         byte[]? baseline = bytes;
         if (ActiveScopes().Contains(scope, StringComparer.Ordinal))
         {
-            var saved = RestoreEdit(scope, target);
+            var saved = RestoreEdit(scope, target, requireSettled: true);
             if (!RouteTransaction.Equal(saved.Expected, bytes)) throw new RouteConflictException();
             baseline = saved.Desired;
             binding = ManagedBinding(document) ?? throw new InvalidOperationException(MissingHistory);
@@ -285,15 +285,53 @@ public sealed class CodexRouteManager
         return new(this, scope, target, null, edit, restoring: true, binding, Changes(before, after, rotatesCredential: false));
     }
 
-    private RouteFileEdit RestoreEdit(string scope, CodexPaths.Target? target)
+    private RouteFileEdit RestoreEdit(string scope, CodexPaths.Target? target, bool requireSettled = false)
     {
         if (!scope.StartsWith(Prefix, StringComparison.Ordinal) || !ActiveScopes().Contains(scope, StringComparer.Ordinal))
             throw new InvalidOperationException("此范围没有可恢复的 Codex 配置。");
-        var edits = transactions.PreviewRestore(scope);
-        if (edits.Count != 1 || !CodexPaths.SamePath(Path.GetFileName(edits[0].Path), "config.toml") ||
-            ScopeFor(edits[0].Path) != scope || target is not null && !CodexPaths.SamePath(target.Config, edits[0].Path))
+        var edits = transactions.PreviewRestore(scope, MergeFor(scope), requireSettled);
+        if (edits.Count != 1 || !IsRoutePath(scope, edits[0].Path) ||
+            target is not null && !CodexPaths.SamePath(target.Config, edits[0].Path))
             throw new RouteConflictException();
         return edits[0];
+    }
+
+    private static bool IsRoutePath(string scope, string path) =>
+        CodexPaths.SamePath(Path.GetFileName(path), "config.toml") && ScopeFor(path) == scope;
+
+    private RouteTransaction.MergeRestore MergeFor(string scope) =>
+        (string path, byte[]? baseline, byte[]? applied, byte[]? current, out byte[]? restored) =>
+        {
+            restored = null;
+            return IsRoutePath(scope, path) && TryMergeRoute(baseline, applied, current, out restored);
+        };
+
+    private bool TryMergeRoute(byte[]? baseline, byte[]? applied, byte[]? current, out byte[]? restored)
+    {
+        restored = null;
+        if (applied is null || current is null) return false;
+        var recorded = new CodexToml(applied);
+        var live = new CodexToml(current);
+        if (!CodexToml.SameValue(recorded.Get("model_provider"), live.Get("model_provider")) ||
+            !CodexToml.SameValue(recorded.Get(ProviderPath), live.Get(ProviderPath)) || ManagedBinding(recorded) is null)
+            return false;
+
+        var original = new CodexToml(baseline);
+        // Existing journals describe model ownership through the change made at connection time.
+        var appliedModel = recorded.Get("model");
+        bool managedModel = !CodexToml.SameValue(original.Get("model"), appliedModel);
+        if (managedModel && !CodexToml.SameValue(appliedModel, live.Get("model"))) return false;
+
+        var editor = new CodexRouteTomlEditor(live);
+        editor.RestoreRootString("model_provider", original);
+        if (managedModel) editor.RestoreRootString("model", original);
+        editor.RemoveProvider(hadProviders: original.Get("model_providers") is not null);
+        byte[] merged = editor.Finish();
+        var result = new CodexToml(merged);
+        if (result.Get(ProviderPath) is not null || Source(result) is CodexRouteSource.BeeBridge or CodexRouteSource.Unknown)
+            return false;
+        restored = baseline is null && string.IsNullOrWhiteSpace(result.Text) ? null : merged;
+        return true;
     }
 
     private bool OtherChannelOwns(string scope) => otherChannelTransactions?.ActiveScopes().Contains(scope, StringComparer.Ordinal) == true;
@@ -446,15 +484,8 @@ public sealed class CodexRouteManager
     private static byte[] ApplyToml(CodexToml before, CodexToml baseline, string? model, string helper, Guid binding, bool active)
     {
         var editor = new CodexRouteTomlEditor(before);
-        var oldModel = before.Get("model");
         if (model is not null) editor.RootString("model", model);
-        else if (active && oldModel is not null)
-        {
-            var original = baseline.Get("model");
-            if (original is null) editor.Remove(oldModel);
-            else if (!string.Equals(ReadText(oldModel), ReadText(original), StringComparison.Ordinal))
-                editor.Replace(oldModel, baseline.Raw(original));
-        }
+        else if (active) editor.RestoreRootString("model", baseline);
         editor.RootString("model_provider", "beebridge");
         string args = $"[\"credential\", \"--id\", \"{binding:D}\"]";
         if (active)

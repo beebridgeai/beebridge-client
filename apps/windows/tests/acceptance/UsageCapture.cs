@@ -296,10 +296,7 @@ public sealed partial class MainWindow
             await VerifySelectionAsync(0, 42);
 
             // Inspect the live template after WinUI has applied its default-button visual state.
-            DependencyObject parent = panel;
-            while (parent is not Grid { Name: "DialogSpace" })
-                parent = VisualTreeHelper.GetParent(parent) ?? throw new InvalidOperationException("找不到弹窗模板。");
-            var commands = ((Grid)parent).Children.OfType<Grid>().Single(grid => grid.Name == "CommandSpace");
+            var commands = DialogCommands(dialog);
             var primary = commands.Children.OfType<Button>().Single(button => button.Name == "PrimaryButton");
             var cancel = commands.Children.OfType<Button>().Single(button => button.Name == "CloseButton");
             if (dialog.DefaultButton != ContentDialogButton.None || !Equals(cancel.Content, "取消") ||
@@ -314,10 +311,10 @@ public sealed partial class MainWindow
             if (!fixture.Requests.SequenceEqual([42L, 17L]))
                 throw new InvalidOperationException("每次选中 API Key 应只读取一次对应目录。");
 
-            var peer = new ButtonAutomationPeer(cancel);
-            ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+            InvokeButton(cancel);
             if (await selection.WaitAsync(timeout) is not null || window.activeDialog is not null)
                 throw new InvalidOperationException("取消后应关闭弹窗并放弃配置。");
+            await window.VerifyClaudeGuideAsync(fixture, timeout);
 
             async Task VerifySelectionAsync(int index, long id)
             {
@@ -336,18 +333,158 @@ public sealed partial class MainWindow
         }
         finally
         {
+            window.CancelOperation();
             window.activeDialog?.Hide();
             window.Close();
         }
-
-        static bool MatchesBackground(Button button, string resource) =>
-            button.IsEnabled && button.ActualWidth > 0 && button.Background is SolidColorBrush actual &&
-            Application.Current.Resources[resource] is SolidColorBrush expected && actual.Color.Equals(expected.Color);
     }
+
+    private async Task VerifyClaudeGuideAsync(ConfigurationDesktop fixture, TimeSpan timeout)
+    {
+        double scale = TrayIcon.WindowScale(Handle);
+        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(400 * scale), (int)(360 * scale)));
+        await App.WaitForFramesAsync();
+        home = await fixture.ReadHomeAsync(CancellationToken.None);
+        string instructions = string.Concat(Enumerable.Repeat("选择合成配置，应用变更，再重新启动 Claude。\n\n", 20));
+        var guide = new ClaudeGuide(instructions, new Uri("https://example.invalid/claude-guide"));
+        const string importTitle = "Claude 配置步骤";
+        const string restoreTitle = "切回 Claude 原配置";
+        const string applyLabel = "我已在 Claude 中应用";
+        const string restoreLabel = "我已切回原配置并重启";
+        fixture.ImportGuide = guide with { ActionLabel = applyLabel, Advance = () => fixture.ImportGuide = guide };
+        fixture.RestoreGuide = guide with { ActionLabel = restoreLabel, Advance = () => fixture.RestoreGuide = guide };
+
+        var import = RunOperationAsync(token => ShowClaudeGuideAsync(false, token, new KeyChoice(42, "合成 A")));
+        var dialog = await WaitForDialogAsync(importTitle);
+        var (advance, open, _) = VerifyFooter(dialog, applyLabel);
+        var scroll = (ScrollViewer)dialog.Content;
+        if (scroll.ScrollableHeight <= 0)
+            throw new InvalidOperationException("窄窗口内的长向导正文应能滚动。");
+
+        var openCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.OpenResult = openCompletion.Task;
+        InvokeButton(open);
+        await App.WaitForFramesAsync();
+        if (open.IsEnabled || !advance.IsEnabled || fixture.OpenAttempts != 1 || !ReferenceEquals(activeDialog, dialog))
+            throw new InvalidOperationException("Claude 启动期间应防止重复打开，并保留向导。");
+
+        const string openError = "Claude 暂时无法打开（合成错误）。";
+        openCompletion.SetException(new InvalidOperationException(openError));
+        await App.WaitForFramesAsync();
+        var panel = (StackPanel)scroll.Content;
+        if (!open.IsEnabled || !panel.Children.OfType<TextBlock>().Any(text => text.Text == openError && text.Visibility == Visibility.Visible))
+            throw new InvalidOperationException("启动失败后应显示错误并允许重试。");
+
+        fixture.OpenResult = Task.CompletedTask;
+        InvokeButton(open);
+        await App.WaitForFramesAsync();
+        if (fixture.OpenAttempts != 2 || !ReferenceEquals(activeDialog, dialog))
+            throw new InvalidOperationException("启动成功后应保留向导。");
+
+        var reveal = panel.Children.OfType<Button>().Single(button => Equals(button.Content, "短时显示所选 API Key"));
+        reveal.StartBringIntoView();
+        await App.WaitForFramesAsync();
+        InvokeButton(reveal);
+        var secret = await WaitForDialogAsync("所选 API Key");
+        var keyText = ((StackPanel)((ScrollViewer)secret.Content).Content).Children.OfType<TextBlock>().Last();
+        if (keyText.Text != ConfigurationDesktop.SyntheticKey)
+            throw new InvalidOperationException("短时显示弹窗应读取所选的合成 API Key。");
+        InvokeButton(CommandButton(secret, "CloseButton"));
+        dialog = await WaitForDialogAsync(importTitle);
+        if (!string.IsNullOrEmpty(keyText.Text))
+            throw new InvalidOperationException("关闭短时显示弹窗后应清空 API Key。");
+
+        InvokeButton(VerifyFooter(dialog, applyLabel).Primary);
+        await App.WaitForFramesAsync();
+        if (!ReferenceEquals(activeDialog, dialog))
+            throw new InvalidOperationException("推进配置步骤时应在当前弹窗更新向导。");
+        InvokeButton(VerifyFooter(dialog, null).Close);
+        await import.WaitAsync(timeout);
+
+        var restore = RestoreAsync(DesktopTool.Claude);
+        dialog = await WaitForDialogAsync(restoreTitle);
+        InvokeButton(VerifyFooter(dialog, restoreLabel).Close);
+        await restore.WaitAsync(timeout);
+        if (fixture.RestoreGuide?.ActionLabel != restoreLabel)
+            throw new InvalidOperationException("关闭恢复向导不应推进恢复步骤。");
+
+        fixture.ClaudeInstalled = false;
+        home = await fixture.ReadHomeAsync(CancellationToken.None);
+        restore = RestoreAsync(DesktopTool.Claude);
+        dialog = await WaitForDialogAsync(restoreTitle);
+        InvokeButton(VerifyFooter(dialog, restoreLabel, "下载安装 Claude").Open);
+        var install = await WaitForDialogAsync("安装 Claude");
+        InvokeButton(CommandButton(install, "CloseButton"));
+        await restore.WaitAsync(timeout);
+        if (activeDialog is not null || Feedback.IsOpen || fixture.OpenAttempts != 2 || fixture.RestoreGuide?.ActionLabel != restoreLabel)
+            throw new InvalidOperationException("取消安装应结束操作并保留当前恢复步骤。");
+
+        async Task<ContentDialog> WaitForDialogAsync(string title)
+        {
+            using var deadline = new CancellationTokenSource(timeout);
+            while (!deadline.IsCancellationRequested)
+            {
+                await App.WaitForFramesAsync();
+                if (activeDialog is { } current && Equals(current.Title, title)) return current;
+            }
+            throw new TimeoutException($"未打开弹窗「{title}」。");
+        }
+
+        static (Button Primary, Button Open, Button Close) VerifyFooter(ContentDialog dialog, string? step, string openLabel = "打开 Claude")
+        {
+            var primary = CommandButton(dialog, "PrimaryButton");
+            var secondary = CommandButton(dialog, "SecondaryButton");
+            var close = CommandButton(dialog, "CloseButton");
+            if (dialog.DefaultButton != ContentDialogButton.None || !Equals(primary.Content, step ?? openLabel) || !Equals(close.Content, "关闭") ||
+                secondary.Visibility != VisibilityFor(step is not null) ||
+                !MatchesBackground(primary, "AccentButtonBackground") || !MatchesBackground(close, "ButtonBackground") ||
+                (step is not null && (!Equals(secondary.Content, openLabel) || !MatchesBackground(secondary, "ButtonBackground"))))
+                throw new InvalidOperationException($"「{dialog.Title}」的底栏按钮或强调色错误。");
+
+            double right = 0;
+            var size = dialog.XamlRoot.Size;
+            foreach (var button in new[] { primary, secondary, close }.Where(button => button.Visibility == Visibility.Visible))
+            {
+                var bounds = button.TransformToVisual(null).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
+                if (Grid.GetRow(button) != Grid.GetRow(close) || bounds.X < right - 1 || bounds.Y < -1 || bounds.Right > size.Width + 1 ||
+                    bounds.Bottom > size.Height + 1 || bounds.Height <= 0)
+                    throw new InvalidOperationException($"「{dialog.Title}」的「{button.Content}」按钮超出可视区域。");
+                right = bounds.Right;
+            }
+            return (primary, step is null ? primary : secondary, close);
+        }
+    }
+
+    private static Grid DialogCommands(ContentDialog dialog)
+    {
+        DependencyObject parent = (ScrollViewer)dialog.Content;
+        while (parent is not Grid { Name: "DialogSpace" })
+            parent = VisualTreeHelper.GetParent(parent) ?? throw new InvalidOperationException("找不到弹窗模板。");
+        return ((Grid)parent).Children.OfType<Grid>().Single(grid => grid.Name == "CommandSpace");
+    }
+
+    private static Button CommandButton(ContentDialog dialog, string name) =>
+        DialogCommands(dialog).Children.OfType<Button>().Single(button => button.Name == name);
+
+    private static void InvokeButton(Button button)
+    {
+        var peer = new ButtonAutomationPeer(button);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+
+    private static bool MatchesBackground(Button button, string resource) =>
+        button.IsEnabled && button.ActualWidth > 0 && button.Background is SolidColorBrush actual &&
+        Application.Current.Resources[resource] is SolidColorBrush expected && actual.Color.Equals(expected.Color);
 
     private sealed class ConfigurationDesktop : IWindowsDesktop
     {
+        public const string SyntheticKey = "sk-synthetic-fixture-claude";
         public List<long> Requests { get; } = [];
+        public ClaudeGuide? ImportGuide { get; set; }
+        public ClaudeGuide? RestoreGuide { get; set; }
+        public bool ClaudeInstalled { get; set; } = true;
+        public Task OpenResult { get; set; } = Task.CompletedTask;
+        public int OpenAttempts { get; private set; }
 
         public async Task<IReadOnlyList<KeyChoice>> ListKeysAsync(CancellationToken token)
         {
@@ -363,25 +500,31 @@ public sealed partial class MainWindow
             return new([$"fixture-{keyId}"], true);
         }
 
-        public Task<HomeView> ReadHomeAsync(CancellationToken token) => throw new NotSupportedException();
-        public Task<ToolCard> ReadCardAsync(DesktopTool tool) => throw new NotSupportedException();
+        public Task<HomeView> ReadHomeAsync(CancellationToken token) => Task.FromResult(
+            new HomeView("合成账户", "$0.00", new(true, "合成状态"), new(ClaudeInstalled, "合成状态"), false));
+        public Task<ToolCard> ReadCardAsync(DesktopTool tool) => Task.FromResult(new ToolCard(tool == DesktopTool.Codex || ClaudeInstalled, "合成状态"));
         public Task ConnectAsync(CancellationToken token) => throw new NotSupportedException();
         public void Disconnect() => throw new NotSupportedException();
-        public Task<UsageView> ReadOverviewAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<UsageView> ReadOverviewAsync(CancellationToken token) => Task.FromResult(new UsageView("$0.00", null));
         public Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token) => throw new NotSupportedException();
-        public Task OpenAsync(DesktopTool tool, Func<Task<bool>>? confirmRestart = null, CancellationToken token = default) =>
-            throw new NotSupportedException();
-        public Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) => throw new NotSupportedException();
+        public Task OpenAsync(DesktopTool tool, Func<Task<bool>>? confirmRestart = null, CancellationToken token = default)
+        {
+            OpenAttempts++;
+            return OpenResult.WaitAsync(token);
+        }
+        public Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) =>
+            Task.FromResult(@"C:\synthetic\Claude.msix");
         public Task InstallAsync(DesktopTool tool, string path) => throw new NotSupportedException();
         public void OpenConsole() => throw new NotSupportedException();
         public void SetStartAtLogin(bool enabled) => throw new NotSupportedException();
         public CodexContext ReadCodexContext() => throw new NotSupportedException();
         public void SaveCodexContext(CodexContext context) => throw new NotSupportedException();
         public void OpenCodexTerminal(CodexContext context) => throw new NotSupportedException();
-        public bool ClaudeNeedsGuide => throw new NotSupportedException();
-        public ClaudeGuide GetClaudeGuide(bool restore) => throw new NotSupportedException();
+        public bool ClaudeNeedsGuide(bool restore) => true;
+        public ClaudeGuide GetClaudeGuide(bool restore) => (restore ? RestoreGuide : ImportGuide) ?? throw new NotSupportedException();
         public Task ExportClaudeProfileAsync(string destination, long keyId, string? model, CancellationToken token) => throw new NotSupportedException();
-        public Task<string> RevealSelectedKeyAsync(long keyId, CancellationToken token) => throw new NotSupportedException();
+        public Task<string> RevealSelectedKeyAsync(long keyId, CancellationToken token) => keyId == 42
+            ? Task.FromResult(SyntheticKey) : throw new NotSupportedException();
         public Task<ChangePreview> PreviewAsync(ChangeRequest request, CancellationToken token) => throw new NotSupportedException();
         public Task<ChangePreview> PreviewRestoreAsync(DesktopTool tool, CancellationToken token) => throw new NotSupportedException();
     }

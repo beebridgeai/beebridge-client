@@ -224,8 +224,25 @@ internal sealed class WindowsRouteFiles : IDisposable
         string parent = Path.GetDirectoryName(path)!;
         bool allowAdminOwner = administratorProfile is not null &&
             parent.StartsWith(administratorProfile, StringComparison.OrdinalIgnoreCase) &&
-            Path.GetFileName(path).Equals("config.toml", StringComparison.OrdinalIgnoreCase);
+            (Path.GetFileName(path).Equals("config.toml", StringComparison.OrdinalIgnoreCase) ||
+                IsClaudeLibrary(parent) && (Path.GetFileName(path) == ClaudeGatewayFiles.MetadataName ||
+                    Path.GetExtension(path) == ".json" && Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out _)));
         return OpenDirectories(parent, create: false, journal: false, allowMissing, allowAdminOwner);
+    }
+
+    private static bool IsClaudeLibrary(string parent)
+    {
+        var folders = new ClaudeGatewayFiles(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        return parent.Equals(folders.Library(ClaudeLibraryLocation.Local), StringComparison.OrdinalIgnoreCase) ||
+            parent.Equals(folders.Library(ClaudeLibraryLocation.PackagedLocal), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal void CreateConfigDirectory(string directory)
+    {
+        using var chain = OpenDirectories(directory, create: true, journal: false,
+            allowAdminOwner: administratorProfile is not null && directory.StartsWith(administratorProfile, StringComparison.OrdinalIgnoreCase)
+                && IsClaudeLibrary(directory));
     }
 
     private DirectoryChain? OpenDirectories(string path, bool create, bool journal, bool allowMissing = false, bool allowAdminOwner = false)

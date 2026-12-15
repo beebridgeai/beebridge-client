@@ -36,7 +36,7 @@ public sealed partial class MainWindow
 
         CancelRefresh();
         Feedback.IsOpen = false;
-        bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide;
+        bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide(restore: false);
         string? hint = export ? ToolCardFor(tool)?.Notice : null;
         var selection = await ChooseConfigurationAsync(tool, export, hint, token);
         if (selection is not { } choice) return;
@@ -56,7 +56,11 @@ public sealed partial class MainWindow
         {
             var success = tool == DesktopTool.Codex ? "蜂桥配置已写入。请点「打开 Codex」加载新配置。" : "蜂桥配置已写入。";
             await CommitAsync(preview, "正在写入配置…", success, token);
-            if (tool == DesktopTool.Claude) await ShowClaudeGuideAsync(restore: false, token);
+            if (tool == DesktopTool.Claude)
+            {
+                claudeImportKey = null;
+                await ShowClaudeGuideAsync(restore: false, token);
+            }
         }
     });
 
@@ -65,7 +69,7 @@ public sealed partial class MainWindow
         if (tool == DesktopTool.Claude) await EnsureHomeAsync(token);
         CancelRefresh();
         Feedback.IsOpen = false;
-        if (tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide)
+        if (tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide(restore: true))
         {
             await ShowClaudeGuideAsync(restore: true, token);
             return;
@@ -304,7 +308,9 @@ public sealed partial class MainWindow
         var picker = new FileSavePicker(AppWindow.Id)
         {
             SuggestedFileName = "BeeBridge-Claude-Desktop.json",
-            DefaultFileExtension = ".json"
+            DefaultFileExtension = ".json",
+            SuggestedStartLocation = PickerLocationId.Downloads,
+            SettingsIdentifier = "ClaudeProfileExport"
         };
         picker.FileTypeChoices.Add("JSON 配置文件", new List<string> { ".json" });
         var file = await picker.PickSaveFileAsync().AsTask(token);
@@ -316,7 +322,7 @@ public sealed partial class MainWindow
         token.ThrowIfCancellationRequested();
         claudeImportKey = key;
         SetProgress(null);
-        Notify("Claude 导入文件已保存。", InfoBarSeverity.Success);
+        Notify("Claude 导入文件已保存，请在 Claude 中导入并应用。", InfoBarSeverity.Informational);
         await ShowClaudeGuideAsync(restore: false, token, key);
     }
 
@@ -331,23 +337,39 @@ public sealed partial class MainWindow
         var instructions = DialogText("");
         instructions.IsTextSelectionEnabled = true;
         var link = new HyperlinkButton { Content = "查看 Claude 官方操作说明" };
-        var openClaude = new Button { Content = ToolActionLabel(DesktopTool.Claude) };
         var status = DialogText("");
         status.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
-        var advance = new Button { Visibility = Visibility.Collapsed };
         var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(instructions);
-        panel.Children.Add(link);
-        panel.Children.Add(openClaude);
-        panel.Children.Add(advance);
         panel.Children.Add(status);
 
-        var dialog = CreateDialog(restore ? "切回 Claude 原配置" : "Claude 配置步骤", panel);
-        var guide = desktop.GetClaudeGuide(restore);
-        RenderGuide();
-        advance.Click += (_, _) =>
+        string openLabel = ToolActionLabel(DesktopTool.Claude);
+        var dialog = CreateDialog(restore ? "切回 Claude 原配置" : "Claude 配置步骤", panel, openLabel);
+        dialog.CloseButtonText = "关闭";
+        var wrappingLabel = Navigation.Resources["WrappingButtonLabel"];
+        dialog.PrimaryButtonStyle = new Style(typeof(Button))
         {
+            BasedOn = dialog.PrimaryButtonStyle,
+            Setters = { new Setter(ContentControl.ContentTemplateProperty, wrappingLabel) }
+        };
+        dialog.SecondaryButtonStyle = new Style(typeof(Button))
+        {
+            Setters = { new Setter(ContentControl.ContentTemplateProperty, wrappingLabel) }
+        };
+
+        var guide = desktop.GetClaudeGuide(restore);
+        Task openTask = Task.CompletedTask;
+        bool hasAdvance = false;
+        RenderGuide();
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            if (!hasAdvance)
+            {
+                OpenClicked(args);
+                return;
+            }
+
+            args.Cancel = true;
             if (token.IsCancellationRequested) return;
             try
             {
@@ -357,10 +379,9 @@ public sealed partial class MainWindow
                 RenderGuide();
                 SetText(status, null);
             }
-            catch (Exception error) { SetText(status, UserMessage(error)); }
+            catch (Exception error) { ShowGuideError(error); }
         };
-        Task openTask = Task.CompletedTask;
-        openClaude.Click += (_, _) => openTask = OpenClaudeAsync();
+        dialog.SecondaryButtonClick += (_, args) => OpenClicked(args);
 
         bool revealRequested = false;
         if (canReveal)
@@ -371,34 +392,60 @@ public sealed partial class MainWindow
                 revealRequested = true;
                 dialog.Hide();
             };
-            panel.Children.Insert(3, reveal);
+            panel.Children.Add(reveal);
         }
-        await ShowDialogAsync(dialog, token);
-        await openTask;
+        panel.Children.Add(instructions);
+        panel.Children.Add(link);
+
+        ContentDialogResult result;
+        try { result = await ShowDialogAsync(dialog, token); }
+        finally { await openTask; }
         token.ThrowIfCancellationRequested();
+        // The install action closes the guide before the installer can show its confirmation.
+        if (result is ContentDialogResult.Primary or ContentDialogResult.Secondary)
+            await InstallToolAsync(DesktopTool.Claude, token);
         return revealRequested;
 
         void RenderGuide()
         {
             instructions.Text = guide.Instructions;
             link.NavigateUri = guide.OfficialInstructions;
-            advance.Content = guide.ActionLabel;
-            advance.Visibility = VisibilityFor(guide.Advance is not null && !string.IsNullOrWhiteSpace(guide.ActionLabel));
+            hasAdvance = guide.Advance is not null && !string.IsNullOrWhiteSpace(guide.ActionLabel);
+            dialog.PrimaryButtonText = hasAdvance ? guide.ActionLabel! : openLabel;
+            dialog.SecondaryButtonText = hasAdvance ? openLabel : "";
+            SetOpenEnabled(openTask.IsCompleted);
+        }
+
+        void OpenClicked(ContentDialogButtonClickEventArgs args)
+        {
+            args.Cancel = token.IsCancellationRequested || !openTask.IsCompleted;
+            if (args.Cancel || ToolCardFor(DesktopTool.Claude)?.Installed == false) return;
+            args.Cancel = true;
+            openTask = OpenClaudeAsync();
         }
 
         async Task OpenClaudeAsync()
         {
-            openClaude.IsEnabled = false;
-            if (ToolCardFor(DesktopTool.Claude)?.Installed == false)
+            SetText(status, null);
+            SetOpenEnabled(false);
+            try { await desktop.OpenAsync(DesktopTool.Claude, token: token); }
+            catch (Exception error)
             {
-                dialog.Hide();
-                await InstallToolAsync(DesktopTool.Claude, token);
-                return;
+                if (!stopping && !token.IsCancellationRequested && ReferenceEquals(activeDialog, dialog)) ShowGuideError(error);
             }
-            try { await desktop.OpenAsync(DesktopTool.Claude); }
-            catch (Exception error) when (!stopping) { SetText(status, UserMessage(error)); }
-            catch (Exception) when (stopping) { }
-            finally { openClaude.IsEnabled = true; }
+            finally { SetOpenEnabled(true); }
+        }
+
+        void SetOpenEnabled(bool enabled)
+        {
+            dialog.IsPrimaryButtonEnabled = hasAdvance || enabled;
+            dialog.IsSecondaryButtonEnabled = enabled;
+        }
+
+        void ShowGuideError(Exception error)
+        {
+            SetText(status, UserMessage(error));
+            status.StartBringIntoView();
         }
     }
 

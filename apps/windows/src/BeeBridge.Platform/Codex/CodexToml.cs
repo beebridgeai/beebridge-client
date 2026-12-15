@@ -21,6 +21,7 @@ internal sealed class CodexToml
         internal Dictionary<string, Node> Children { get; } = new(StringComparer.Ordinal);
         internal object? Value { get; set; }
         internal Statement? Statement { get; set; }
+        internal int KeyStart { get; set; }
         internal int Start { get; set; }
         internal int End { get; set; }
         internal bool IsTable => Type is Kind.Implicit or Kind.Dotted or Kind.Header or Kind.Inline;
@@ -89,6 +90,18 @@ internal sealed class CodexToml
     }
 
     internal string Raw(Node node) => Text[node.Start..node.End];
+
+    internal static bool SameValue(Node? left, Node? right)
+    {
+        if (left is null || right is null) return left is null && right is null;
+        if (left.IsTable || right.IsTable)
+            return left.IsTable && right.IsTable && left.Children.Count == right.Children.Count &&
+                left.Children.All(child => SameValue(child.Value, right.Children.GetValueOrDefault(child.Key)));
+        if (left.Value is IReadOnlyList<Node> items)
+            return right.Value is IReadOnlyList<Node> other && items.Count == other.Count &&
+                items.Zip(other).All(pair => SameValue(pair.First, pair.Second));
+        return Equals(left.Value, right.Value);
+    }
 
     internal byte[] Patch(IEnumerable<Edit> edits)
     {
@@ -238,10 +251,14 @@ internal sealed class CodexToml
             {
                 do
                 {
+                    Spaces();
+                    int keyStart = position;
                     var path = KeyPath();
                     Require('=');
                     Spaces();
-                    Assign(node, path, ReadValue(depth + 1));
+                    var member = ReadValue(depth + 1);
+                    member.KeyStart = keyStart;
+                    Assign(node, path, member);
                     Spaces();
                 } while (Take(','));
                 Require('}');

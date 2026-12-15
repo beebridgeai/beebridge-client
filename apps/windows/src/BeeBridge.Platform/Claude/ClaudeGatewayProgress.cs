@@ -70,7 +70,7 @@ public sealed partial class ClaudeGatewayService
             ClaudeGatewayStage.AwaitingVerification => "已确认重启，等待 Claude 的实际请求验证。",
             ClaudeGatewayStage.Verified => "蜂桥已核实本次操作后的 Claude Messages 请求成功。",
             ClaudeGatewayStage.ManualRestore => "等待在 Claude 中切回原配置并重新启动。",
-            _ => canApply ? "当前安装支持自动接入。" : "可使用 Claude 官方导入向导。"
+            _ => canApply ? "从托盘退出 Claude 后，可直接接入蜂桥。" : "可使用 Claude 官方导入向导。"
         };
         return new(stage, progress?.Id, progress?.ImportPath, canApply, canRestore, detail) { IsAutomatic = progress?.Automatic == true };
     }

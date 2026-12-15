@@ -32,7 +32,7 @@ public interface IWindowsDesktop
     void OpenCodexTerminal(CodexContext context);
     Task<IReadOnlyList<KeyChoice>> ListKeysAsync(CancellationToken token);
     Task<ModelChoices> ListModelsAsync(DesktopTool tool, long keyId, CancellationToken token);
-    bool ClaudeNeedsGuide { get; }
+    bool ClaudeNeedsGuide(bool restore);
     ClaudeGuide GetClaudeGuide(bool restore);
     Task ExportClaudeProfileAsync(string destination, long keyId, string? model, CancellationToken token);
     Task<string> RevealSelectedKeyAsync(long keyId, CancellationToken token);

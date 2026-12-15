@@ -15,7 +15,7 @@ internal sealed partial class WindowsDesktop
         var other = InstalledBuild.Channel == "preview" ? "release" : "preview";
         var otherRoutes = new RouteTransaction(Path.Combine(InstalledBuild.RootFor(other), "Routes"));
         codex = new CodexRouteManager(routes, vault, InstalledBuild.VerifiedHelper, otherChannelTransactions: otherRoutes);
-        claude = new ClaudeGatewayService(routes, vault, InstalledBuild.VerifiedHelper);
+        claude = new ClaudeGatewayService(routes, vault, InstalledBuild.VerifiedHelper, preview: InstalledBuild.Channel == "preview");
     }
 
     private static BeeBridge.Platform.CodexContext PlatformContext(CodexContext context) =>

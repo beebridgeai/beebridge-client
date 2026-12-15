@@ -8,11 +8,24 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
     private readonly StringBuilder newRootFields = new();
     private string? newProviderTables;
 
-    internal void RootString(string key, string value)
+    internal void RootString(string key, string value) => RootValue(key, value, CodexToml.Quote(value));
+
+    internal void RestoreRootString(string key, CodexToml baseline)
+    {
+        var original = baseline.Get(key);
+        if (original is null)
+        {
+            if (document.Get(key) is { } current) Remove(current);
+        }
+        else if (original.Value is string value) RootValue(key, value, baseline.Raw(original));
+        else throw CodexToml.Invalid();
+    }
+
+    private void RootValue(string key, string value, string raw)
     {
         var current = document.Get(key);
-        if (current is null) newRootFields.Append(key).Append(" = ").Append(CodexToml.Quote(value)).Append(document.NewLine);
-        else if (!string.Equals(current.Value as string, value, StringComparison.Ordinal)) Replace(current, CodexToml.Quote(value));
+        if (current is null) newRootFields.Append(key).Append(" = ").Append(raw).Append(document.NewLine);
+        else if (!string.Equals(current.Value as string, value, StringComparison.Ordinal)) Replace(current, raw);
     }
 
     internal void Replace(CodexToml.Node node, string value)
@@ -20,12 +33,51 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
         if (document.Raw(node) != value) edits.Add(new(node.Start, node.End, value));
     }
 
-    internal void Remove(CodexToml.Node node)
+    private void Remove(CodexToml.Node node)
     {
         var statement = node.Statement ?? throw CodexToml.Invalid();
         // Keep a trailing comment as a standalone comment.
         edits.Add(new(statement.Start, statement.CommentStart < 0 ? statement.End : statement.ValueEnd, ""));
     }
+
+    internal void RemoveProvider(bool hadProviders)
+    {
+        var providers = document.Get("model_providers")!;
+        var provider = providers.Children["beebridge"];
+        if (providers.Type != CodexToml.Kind.Inline)
+        {
+            RemoveStatements(provider);
+            return;
+        }
+        if (!hadProviders && providers.Children.Count == 1)
+        {
+            Remove(providers);
+            return;
+        }
+
+        var owned = InlineEntries(provider).ToHashSet();
+        var entries = providers.Children.Values.SelectMany(InlineEntries).OrderBy(entry => entry.KeyStart).ToArray();
+        for (int i = 0; i < entries.Length; i++)
+        {
+            if (!owned.Contains(entries[i])) continue;
+            int first = i;
+            while (i + 1 < entries.Length && owned.Contains(entries[i + 1])) i++;
+            int start = entries[first].KeyStart;
+            int end = entries[i].End;
+            if (i + 1 < entries.Length) end = document.Text.IndexOf(',', end) + 1;
+            else if (first > 0) start = document.Text.IndexOf(',', entries[first - 1].End);
+            edits.Add(new(start, end, ""));
+        }
+    }
+
+    private void RemoveStatements(CodexToml.Node node)
+    {
+        if (node.Statement is not null) Remove(node);
+        foreach (var child in node.Children.Values) RemoveStatements(child);
+    }
+
+    private static IEnumerable<CodexToml.Node> InlineEntries(CodexToml.Node node) => node.Type == CodexToml.Kind.Dotted
+        ? node.Children.Values.SelectMany(InlineEntries) : [node];
 
     internal void AddProvider(string helper, string args)
     {

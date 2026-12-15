@@ -28,7 +28,7 @@ $compiler = ./release/install-inno.ps1 -Destination $inno
 ./release/build.ps1 -Architecture $arch -Channel preview -InnoCompiler $compiler
 ```
 
-输出位于 `artifacts/preview-0.1.8-<架构>/`，包含 `BeeBridge-preview-0.1.8-<架构>-Setup.exe`、`SHA256SUMS` 与 `build-info.json`。同一输出目录已有制品时脚本会停止，重新生成前先移走上次输出。预览允许 Authenticode 未签名，下载后的 Setup 可用 `Get-FileHash -Algorithm SHA256` 对照清单。App 用目录部署，安装包内带对应架构的 .NET 和 Windows App SDK 运行时，helper 是 .NET 自包含单文件。
+输出位于 `artifacts/preview-0.1.9-<架构>/`，包含 `BeeBridge-preview-0.1.9-<架构>-Setup.exe`、`SHA256SUMS` 与 `build-info.json`。同一输出目录已有制品时脚本会停止，重新生成前先移走上次输出。预览允许 Authenticode 未签名，下载后的 Setup 可用 `Get-FileHash -Algorithm SHA256` 对照清单。App 用目录部署，安装包内带对应架构的 .NET 和 Windows App SDK 运行时，helper 是 .NET 自包含单文件。
 
 | 构建 runner | 允许安装的系统 | Setup 的 PE Machine | App、helper、CoreCLR、WinUI 的 PE Machine |
 | --- | --- | --- | --- |
