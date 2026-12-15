@@ -32,6 +32,11 @@ public sealed partial class MainWindow : Window
         this.desktop = desktop;
         this.exit = exit;
         InitializeComponent();
+        Shell.SizeChanged += (_, args) => ResizeSidebar(args.NewSize.Width);
+        HomePage.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width != args.PreviousSize.Width) ResizeHome(args.NewSize.Width);
+        };
         Root.Loaded += (_, _) => loaded.TrySetResult();
         Activated += (_, args) =>
         {
@@ -211,12 +216,10 @@ public sealed partial class MainWindow : Window
             }
             if (needsWeek)
             {
-                WeekAmount.Text = "—";
-                SetText(WeekNotice, "正在读取近七天消费…");
+                RenderOverview(new("—", "正在读取近七天消费…"));
                 var result = await desktop.ReadOverviewAsync(token);
                 token.ThrowIfCancellationRequested();
-                WeekAmount.Text = result.Amount;
-                SetText(WeekNotice, result.Notice);
+                RenderOverview(result);
             }
             else if (isUsage)
             {
@@ -250,31 +253,6 @@ public sealed partial class MainWindow : Window
             source.Dispose();
             if (!stopping) UpdateActivity();
         }
-    }
-
-    private void RenderHome()
-    {
-        if (home is not { } view) return;
-        AccountName.Text = view.Account ?? (view.Notice is null ? "尚未连接" : "账户未连接");
-        Balance.Text = view.Account is null ? "—" : view.Balance;
-        SetText(AccountNotice, view.Notice);
-        renderingSettings = true;
-        try { StartAtLogin.IsOn = view.StartAtLogin; }
-        finally { renderingSettings = false; }
-        RenderTools(view);
-    }
-
-    private void RenderTools(HomeView view)
-    {
-        CodexStatus.Text = view.Codex.Current;
-        ClaudeStatus.Text = view.Claude.Current;
-        SetText(CodexNotice, view.Codex.Notice);
-        SetText(ClaudeNotice, view.Claude.Notice);
-        CodexOpen.Content = ToolActionLabel(DesktopTool.Codex);
-        ClaudeOpen.Content = ToolActionLabel(DesktopTool.Claude);
-        CodexOffline.Visibility = VisibilityFor(!view.Codex.Installed);
-        ClaudeOffline.Visibility = VisibilityFor(!view.Claude.Installed);
-        UpdateActivity();
     }
 
     private Task RunOperationAsync(Func<CancellationToken, Task> action, string? status = null)
@@ -343,15 +321,17 @@ public sealed partial class MainWindow : Window
         WorkSpinner.IsActive = work is not null;
         CancelWork.Visibility = VisibilityFor(!committing);
         bool idle = operation is null;
-        ConnectButton.Visibility = VisibilityFor(!SignedIn);
-        ConnectButton.Content = home?.Notice is null ? "连接账户" : "重新连接账户";
-        ConnectButton.IsEnabled = idle && (home is not null || refresh is null);
+        SignInCard.Visibility = AccountConnect.Visibility = VisibilityFor(!SignedIn);
+        ConnectButton.Content = AccountConnect.Text = home?.Notice is null ? "连接账户" : "重新连接账户";
+        ConnectButton.IsEnabled = AccountConnect.IsEnabled = idle && (home is not null || refresh is null);
         DisconnectButton.Visibility = VisibilityFor(SignedIn || home?.Notice is not null);
         DisconnectButton.IsEnabled = idle;
-        ViewUsageButton.IsEnabled = SignedIn;
+        AccountUsage.Visibility = ViewUsageButton.Visibility = OverviewCards.Visibility = VisibilityFor(SignedIn);
         CodexOpen.IsEnabled = ClaudeOpen.IsEnabled = idle && (home is not null || refresh is null);
         CodexOffline.IsEnabled = ClaudeOffline.IsEnabled = idle;
-        CodexSetup.IsEnabled = idle && SignedIn;
+        CodexManage.IsEnabled = ClaudeManage.IsEnabled = idle;
+        TerminalButton.IsEnabled = CodexContextButton.IsEnabled = idle;
+        CodexKey.IsEnabled = CodexSetup.IsEnabled = idle && SignedIn;
         ClaudeSetup.IsEnabled = idle && SignedIn && home?.Claude.Installed == true;
         CodexRestore.IsEnabled = ClaudeRestore.IsEnabled = idle;
         StartAtLogin.IsEnabled = idle && home is not null;
@@ -360,8 +340,7 @@ public sealed partial class MainWindow : Window
     private void ClearAccountUsage()
     {
         claudeImportKey = null;
-        WeekAmount.Text = "—";
-        SetText(WeekNotice, null);
+        RenderOverview(new("—", null));
         UsagePage.Reset("连接蜂桥账户后即可查看用量。");
     }
 

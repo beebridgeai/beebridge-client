@@ -29,7 +29,7 @@ internal sealed partial class WindowsDesktop
             if (tool == DesktopTool.Codex)
             {
                 var status = codex.Inspect(PlatformContext(preferences.Read()));
-                return new(installation.Installed, status.Label, status.Notice);
+                return new(installation.Installed, status.Label, status.Notice, status.ManagedConfig is not null);
             }
             detectedClaude = installation.Installed ? new ClaudeDesktopInstallation(
                 Version.TryParse(installation.Version, out var version) ? version : null, installation.Channel ?? "unknown", installation.Architecture) : null;
@@ -41,9 +41,10 @@ internal sealed partial class WindowsDesktop
                 ClaudeGatewayStage.RestartRequired or ClaudeGatewayStage.RestoreRestartRequired => "等待重启",
                 ClaudeGatewayStage.AwaitingVerification => "等待验证",
                 ClaudeGatewayStage.ManualImport or ClaudeGatewayStage.ManualRestore => "等待用户操作",
-                _ => "查看 Claude 当前配置"
+                ClaudeGatewayStage.Idle => "待配置",
+                _ => "配置未确认"
             };
-            return new(installation.Installed, label, gateway.Detail);
+            return new(installation.Installed, label, gateway.Detail, gateway.Stage == ClaudeGatewayStage.Verified);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {

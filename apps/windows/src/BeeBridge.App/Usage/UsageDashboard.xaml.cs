@@ -62,7 +62,7 @@ public sealed partial class UsageDashboard : UserControl
         Periods.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         Periods.IsCompact = width < 520;
 
-        bool wide = width >= 1200;
+        bool wide = width >= 1000;
         Charts.RowSpacing = wide ? 0 : 16;
         Charts.ColumnSpacing = wide ? 16 : 0;
         Charts.ColumnDefinitions[0].Width = new GridLength(55, GridUnitType.Star);

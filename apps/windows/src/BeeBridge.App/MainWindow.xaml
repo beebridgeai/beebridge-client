@@ -4,173 +4,313 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:BeeBridge.App"
     Title="蜂桥">
-    <NavigationView x:Name="Navigation" Language="zh-CN" PaneDisplayMode="Top"
-                    IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
-                    SelectionChanged="NavigationChanged">
-        <NavigationView.Resources>
-            <Style x:Key="PanelStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="Padding" Value="18" />
-            </Style>
-            <Style x:Key="SecondaryTextStyle" TargetType="TextBlock">
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-                <Setter Property="TextWrapping" Value="Wrap" />
-            </Style>
-            <Style x:Key="SectionTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}">
-                <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
-                <Setter Property="TextWrapping" Value="Wrap" />
-            </Style>
-            <DataTemplate x:Key="WrappingButtonLabel">
-                <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center" />
-            </DataTemplate>
-        </NavigationView.Resources>
-        <NavigationView.MenuItems>
-            <NavigationViewItem x:Name="HomeNav" Content="连接中心" Icon="Home" />
-            <NavigationViewItem x:Name="UsageNav" Content="账户用量" Icon="ViewAll" />
-        </NavigationView.MenuItems>
-        <NavigationView.FooterMenuItems>
-            <NavigationViewItem x:Name="SettingsNav" Content="设置" Icon="Setting" />
-        </NavigationView.FooterMenuItems>
-        <Grid x:Name="Root" RowDefinitions="Auto,Auto,Auto,*">
-            <InfoBar x:Name="TrayUnavailableNotice" Grid.Row="0" Margin="24,12,24,0" Severity="Warning"
-                     IsClosable="False" Title="通知区域暂不可用" AutomationProperties.AutomationId="TrayUnavailableNotice"
-                     Message="蜂桥已保留窗口。稍后可再次关闭窗口以收起到托盘。">
-                <InfoBar.ActionButton>
-                    <Button Content="退出蜂桥" AutomationProperties.AutomationId="TrayUnavailableExit" Click="ExitClicked" />
-                </InfoBar.ActionButton>
-            </InfoBar>
-            <InfoBar x:Name="Feedback" Grid.Row="1" Margin="24,12,24,0" IsClosable="True" />
-            <Grid x:Name="WorkStatus" Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
-                  Margin="24,12,24,0" Visibility="Collapsed">
-                <ProgressRing x:Name="WorkSpinner" Width="18" Height="18" VerticalAlignment="Center"
-                              AutomationProperties.AccessibilityView="Raw" />
-                <TextBlock x:Name="WorkText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite" />
-                <Button x:Name="CancelWork" Grid.Column="2" Content="取消" Click="CancelWorkClicked" />
-            </Grid>
-            <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalContentAlignment="Stretch"
-                          HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
-                          VerticalScrollBarVisibility="Auto">
-                <Grid>
-                    <StackPanel x:Name="HomePage" Margin="24,22,24,30" Spacing="16">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <TextBlock Text="连接中心" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap"
-                                       AutomationProperties.HeadingLevel="Level1" />
-                            <Button Grid.Column="1" Content="刷新" Click="RefreshClicked"
-                                    AutomationProperties.Name="刷新账户并重新检测工具" VerticalAlignment="Center" />
+    <Grid x:Name="Shell" Background="{ThemeResource UsagePageBrush}" Language="zh-CN">
+        <NavigationView x:Name="Navigation" PaneDisplayMode="Auto" IsPaneToggleButtonVisible="False"
+                        CompactModeThresholdWidth="0" ExpandedModeThresholdWidth="800"
+                        CompactPaneLength="60" OpenPaneLength="188" Background="{ThemeResource HomeSidebar}"
+                        IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsTitleBarAutoPaddingEnabled="False"
+                        SelectionChanged="NavigationChanged">
+            <NavigationView.Resources>
+                <CornerRadius x:Key="NavigationViewContentGridCornerRadius">0</CornerRadius>
+                <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
+                <Style x:Key="PanelStyle" TargetType="Border">
+                    <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                    <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                    <Setter Property="BorderThickness" Value="1" />
+                    <Setter Property="CornerRadius" Value="8" />
+                    <Setter Property="Padding" Value="18" />
+                </Style>
+                <Style x:Key="SecondaryTextStyle" TargetType="TextBlock">
+                    <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Setter Property="TextWrapping" Value="Wrap" />
+                </Style>
+                <Style x:Key="SectionTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}">
+                    <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+                    <Setter Property="TextWrapping" Value="Wrap" />
+                </Style>
+                <DataTemplate x:Key="WrappingButtonLabel">
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center" />
+                </DataTemplate>
+            </NavigationView.Resources>
+            <NavigationView.PaneCustomContent>
+                <StackPanel Orientation="Horizontal" Spacing="10" Margin="12,20,0,24">
+                    <Border x:Name="BrandMark" Style="{StaticResource ToolMark}" Width="40" Height="40">
+                        <Image Source="ms-appx:///Assets/beebridge.png" AutomationProperties.Name="蜂桥" />
+                    </Border>
+                    <StackPanel x:Name="BrandTitle" VerticalAlignment="Center">
+                        <TextBlock Text="BeeBridge" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource UsageInkBrush}" />
+                        <TextBlock Text="蜂桥桌面端" Style="{StaticResource UsageMutedStyle}" />
+                    </StackPanel>
+                </StackPanel>
+            </NavigationView.PaneCustomContent>
+            <NavigationView.MenuItems>
+                <NavigationViewItem x:Name="HomeNav" Content="连接中心">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE9E9;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="UsageNav" Content="账户用量">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D2;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="SettingsNav" Content="设置" Icon="Setting" />
+            </NavigationView.MenuItems>
+            <NavigationView.PaneFooter>
+                <Border BorderBrush="{ThemeResource UsageRuleBrush}" BorderThickness="0,1,0,0" Margin="8,8,8,6" Padding="0,8,0,0">
+                    <Button x:Name="AccountButton" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch" Padding="5" AutomationProperties.Name="蜂桥账户">
+                        <Button.Flyout>
+                            <MenuFlyout>
+                                <MenuFlyoutItem x:Name="AccountConnect" Text="连接账户" Click="ConnectClicked" />
+                                <MenuFlyoutItem x:Name="AccountUsage" Text="查看用量" Click="ViewUsageClicked" Visibility="Collapsed" />
+                                <MenuFlyoutItem x:Name="DisconnectButton" Text="断开账户" Click="DisconnectClicked" Visibility="Collapsed" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Background="{ThemeResource UsageTableHeaderBrush}" CornerRadius="16" Width="32" Height="32">
+                                <TextBlock x:Name="Avatar" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Foreground="{ThemeResource UsageInkBrush}" Text="蜂" />
+                            </Border>
+                            <StackPanel Grid.Column="1" x:Name="AccountInfo" Margin="8,0,4,0">
+                                <TextBlock x:Name="AccountName" Text="正在读取账户…" TextTrimming="CharacterEllipsis"
+                                           AutomationProperties.LiveSetting="Polite" FontWeight="SemiBold" FontSize="13" />
+                                <TextBlock x:Name="AccountState" Text="蜂桥账户" Style="{StaticResource UsageMutedStyle}" FontSize="11" />
+                            </StackPanel>
+                            <FontIcon Grid.Column="2" x:Name="AccountChevron" Glyph="&#xE76C;" FontSize="11" />
                         </Grid>
-                        <Border Style="{StaticResource PanelStyle}">
-                            <StackPanel Spacing="12">
-                                <TextBlock Text="蜂桥账户" Style="{StaticResource SectionTitleStyle}" />
-                                <TextBlock x:Name="AccountName" Text="正在读取账户…" TextWrapping="Wrap"
-                                           AutomationProperties.LiveSetting="Polite" />
-                                <TextBlock x:Name="AccountNotice" Style="{StaticResource SecondaryTextStyle}"
-                                           AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="账户余额" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="Balance" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
-                                                   TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="4">
-                                        <TextBlock Text="近七天消费" Style="{StaticResource SecondaryTextStyle}" />
-                                        <TextBlock x:Name="WeekAmount" Text="—" Style="{StaticResource SubtitleTextBlockStyle}"
-                                                   TextWrapping="Wrap" />
-                                        <TextBlock x:Name="WeekNotice" Style="{StaticResource SecondaryTextStyle}"
-                                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
-                                    </StackPanel>
-                                </Grid>
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="8" HorizontalAlignment="Left">
-                                    <Button x:Name="ConnectButton" Content="连接账户" Style="{StaticResource AccentButtonStyle}"
-                                            ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            IsEnabled="False" Click="ConnectClicked" />
-                                    <Button x:Name="DisconnectButton" Content="断开账户"
-                                            ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            Visibility="Collapsed" Click="DisconnectClicked" />
-                                    <Button x:Name="ViewUsageButton" Grid.Column="1" Content="查看用量"
-                                            ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            IsEnabled="False" Click="ViewUsageClicked" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource PanelStyle}">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="Codex" Style="{StaticResource SectionTitleStyle}" />
-                                <TextBlock x:Name="CodexStatus" Text="正在检测…" TextWrapping="Wrap"
-                                           AutomationProperties.LiveSetting="Polite" />
-                                <TextBlock x:Name="CodexNotice" Style="{StaticResource SecondaryTextStyle}" Visibility="Collapsed" />
-                                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8" HorizontalAlignment="Left">
-                                    <Button x:Name="CodexOpen" Content="打开 Codex" ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            IsEnabled="False" Click="CodexOpenClicked" />
-                                    <Button x:Name="CodexSetup" Grid.Column="1" Content="接入蜂桥"
-                                            ContentTemplate="{StaticResource WrappingButtonLabel}" IsEnabled="False" Click="CodexSetupClicked"
-                                            AutomationProperties.Name="接入蜂桥到 Codex" />
-                                    <Button x:Name="CodexRestore" Grid.Column="2" Content="恢复配置"
-                                            ContentTemplate="{StaticResource WrappingButtonLabel}" Click="CodexRestoreClicked"
-                                            AutomationProperties.Name="恢复 Codex 配置" />
-                                </Grid>
-                                <HyperlinkButton x:Name="CodexOffline" Content="选择本地安装包" Visibility="Collapsed"
-                                                 AutomationProperties.Name="选择 Codex 本地安装包" Click="OfflineInstallerClicked" />
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="8" HorizontalAlignment="Left">
-                                    <Button Content="打开 Codex 终端" ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            Click="TerminalClicked" />
-                                    <Button Grid.Column="1" Content="Codex 配置位置" ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            Click="ContextClicked" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource PanelStyle}">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="Claude Desktop" Style="{StaticResource SectionTitleStyle}" />
-                                <TextBlock x:Name="ClaudeStatus" Text="正在检测…" TextWrapping="Wrap"
-                                           AutomationProperties.LiveSetting="Polite" />
-                                <TextBlock x:Name="ClaudeNotice" Style="{StaticResource SecondaryTextStyle}" Visibility="Collapsed" />
-                                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8" HorizontalAlignment="Left">
-                                    <Button x:Name="ClaudeOpen" Content="打开 Claude" ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            IsEnabled="False" Click="ClaudeOpenClicked" />
-                                    <Button x:Name="ClaudeSetup" Grid.Column="1" Content="接入蜂桥"
-                                            ContentTemplate="{StaticResource WrappingButtonLabel}" IsEnabled="False" Click="ClaudeSetupClicked"
-                                            AutomationProperties.Name="接入蜂桥到 Claude Desktop" />
-                                    <Button x:Name="ClaudeRestore" Grid.Column="2" Content="恢复配置"
-                                            ContentTemplate="{StaticResource WrappingButtonLabel}" Click="ClaudeRestoreClicked"
-                                            AutomationProperties.Name="恢复 Claude Desktop 配置" />
-                                </Grid>
-                                <HyperlinkButton x:Name="ClaudeOffline" Content="选择本地安装包" Visibility="Collapsed"
-                                                 AutomationProperties.Name="选择 Claude 本地安装包" Click="OfflineInstallerClicked" />
-                                <Button Content="查看 Claude 配置步骤" ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                        Click="ClaudeGuideClicked" />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                    <local:UsageDashboard x:Name="UsagePage" Visibility="Collapsed" />
-                    <StackPanel x:Name="SettingsPage" Margin="24,22,24,30" Visibility="Collapsed" Spacing="16">
-                        <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}"
-                                   AutomationProperties.HeadingLevel="Level1" />
-                        <Border Style="{StaticResource PanelStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="启动与运行" Style="{StaticResource SectionTitleStyle}" />
-                                <ToggleSwitch x:Name="StartAtLogin" Header="随 Windows 登录启动" IsEnabled="False"
-                                              OffContent="关闭" OnContent="开启" Toggled="StartAtLoginChanged" />
-                                <Button Content="退出蜂桥" Click="ExitClicked" HorizontalAlignment="Left" />
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource PanelStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="蜂桥 AI" Style="{StaticResource SectionTitleStyle}" />
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="8" HorizontalAlignment="Left">
-                                    <HyperlinkButton Content="访问官网" ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                                     NavigateUri="https://beeaicloud.com/" />
-                                    <Button Grid.Column="1" Content="打开蜂桥控制台" ContentTemplate="{StaticResource WrappingButtonLabel}"
-                                            Click="ConsoleClicked" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
+                    </Button>
+                </Border>
+            </NavigationView.PaneFooter>
+            <Grid x:Name="Root" RowDefinitions="Auto,Auto,Auto,*" Background="{ThemeResource UsagePageBrush}"
+                  BorderBrush="{ThemeResource UsageRuleBrush}" BorderThickness="1,0,0,0">
+                <InfoBar x:Name="TrayUnavailableNotice" Grid.Row="0" Margin="24,12,24,0" Severity="Warning"
+                         IsClosable="False" Title="通知区域暂不可用" AutomationProperties.AutomationId="TrayUnavailableNotice"
+                         Message="蜂桥已保留窗口。稍后可再次关闭窗口以收起到托盘。">
+                    <InfoBar.ActionButton>
+                        <Button Content="退出蜂桥" AutomationProperties.AutomationId="TrayUnavailableExit" Click="ExitClicked" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
+                <InfoBar x:Name="Feedback" Grid.Row="1" Margin="24,12,24,0" IsClosable="True" />
+                <Grid x:Name="WorkStatus" Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
+                      Margin="24,12,24,0" Visibility="Collapsed">
+                    <ProgressRing x:Name="WorkSpinner" Width="18" Height="18" VerticalAlignment="Center"
+                                  AutomationProperties.AccessibilityView="Raw" />
+                    <TextBlock x:Name="WorkText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" />
+                    <Button x:Name="CancelWork" Grid.Column="2" Content="取消" Click="CancelWorkClicked" />
                 </Grid>
-            </ScrollViewer>
-        </Grid>
-    </NavigationView>
+                <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalContentAlignment="Stretch"
+                              HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <Grid>
+                        <StackPanel x:Name="HomePage" Margin="32,22,32,30" MaxWidth="1110" Spacing="22">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="连接中心" FontSize="31" FontWeight="Bold" Foreground="{ThemeResource UsageInkBrush}"
+                                               AutomationProperties.HeadingLevel="Level1" />
+                                    <TextBlock Text="管理 Codex 和 Claude Desktop 的接入配置。" FontSize="14" Style="{StaticResource UsageMutedStyle}" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Click="RefreshClicked" VerticalAlignment="Top" Style="{StaticResource SubtleButtonStyle}"
+                                        AutomationProperties.Name="刷新账户并重新检测工具" ToolTipService.ToolTip="刷新账户并重新检测工具">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="16" />
+                                </Button>
+                            </Grid>
+                            <StackPanel Spacing="10">
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                    <TextBlock Text="本机工具" Style="{StaticResource UsageHeadingStyle}" />
+                                    <Grid Grid.Column="1" ColumnDefinitions="Auto,*" ColumnSpacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Border Width="6" Height="6" CornerRadius="3" Background="#9C7330" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource UsageMutedStyle}">
+                                            <Run x:Name="ToolNames" Text="Codex / Claude Desktop · "/><Run x:Name="ToolCount" Text="正在检测…" />
+                                        </TextBlock>
+                                    </Grid>
+                                </Grid>
+                                <Border Style="{StaticResource UsageCardStyle}" Padding="16,0">
+                                    <StackPanel>
+                                        <StackPanel Padding="0,14" Spacing="6">
+                                            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                                    <Border Style="{StaticResource ToolMark}">
+                                                        <Image Width="40" Height="40" Source="ms-appx:///Assets/codex.svg" AutomationProperties.AccessibilityView="Raw" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Spacing="3">
+                                                        <TextBlock Text="Codex" Style="{StaticResource UsageHeadingStyle}" AutomationProperties.HeadingLevel="Level3" />
+                                                        <Border x:Name="CodexBadge" Style="{StaticResource ToolBadge}">
+                                                            <TextBlock x:Name="CodexStatus" Text="正在检测…" Style="{StaticResource ToolStatus}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <StackPanel x:Name="CodexActions" Orientation="Horizontal" Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                                                    <DropDownButton x:Name="CodexManage" Style="{StaticResource ToolMenu}" AutomationProperties.Name="管理 Codex 配置">
+                                                        <DropDownButton.Flyout>
+                                                            <MenuFlyout>
+                                                                <MenuFlyoutItem x:Name="CodexSetup" Text="接入蜂桥…" Click="CodexSetupClicked" IsEnabled="False" />
+                                                                <MenuFlyoutItem x:Name="CodexRestore" Text="恢复配置…" Click="CodexRestoreClicked" />
+                                                            </MenuFlyout>
+                                                        </DropDownButton.Flyout>
+                                                    </DropDownButton>
+                                                    <Button x:Name="CodexOpen" Style="{StaticResource HomeAction}" IsEnabled="False" Click="CodexOpenClicked">
+                                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                                            <FontIcon x:Name="CodexActionIcon" Glyph="&#xE8A7;" FontSize="13" />
+                                                            <TextBlock x:Name="CodexActionText" Text="打开 Codex" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                            <Grid ColumnDefinitions="Auto,Auto,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="6" HorizontalAlignment="Left">
+                                                <Button x:Name="TerminalButton" Style="{StaticResource HomeLink}" Click="TerminalClicked" AutomationProperties.Name="打开 Codex 终端">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <FontIcon Glyph="&#xE756;" FontSize="12" /><TextBlock Text="在终端中打开" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button x:Name="CodexKey" Grid.Column="1" Style="{StaticResource HomeLink}" Click="CodexSetupClicked"
+                                                        AutomationProperties.Name="选择 Codex API Key" IsEnabled="False">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <FontIcon Glyph="&#xE8D7;" FontSize="12" /><TextBlock Text="API Key…" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button x:Name="CodexContextButton" Grid.Column="2" Style="{StaticResource HomeLink}" Click="ContextClicked"
+                                                        AutomationProperties.Name="Codex 配置位置">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <FontIcon Glyph="&#xE8B7;" FontSize="12" /><TextBlock Text="配置位置…" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
+                                            <Button x:Name="CodexOffline" Style="{StaticResource HomeLink}" Content="选择本地安装包" Visibility="Collapsed"
+                                                    AutomationProperties.Name="选择 Codex 本地安装包" Click="OfflineInstallerClicked" />
+                                            <TextBlock x:Name="CodexNotice" Style="{StaticResource UsageMutedStyle}" Visibility="Collapsed" />
+                                        </StackPanel>
+                                        <Border Height="1" Background="{ThemeResource UsageRuleBrush}" />
+                                        <StackPanel Padding="0,14" Spacing="6">
+                                            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                                    <Border Style="{StaticResource ToolMark}" Background="#FCF0E7" BorderBrush="#F0DACB">
+                                                        <Image Width="24" Height="24" Source="ms-appx:///Assets/claude.svg" AutomationProperties.AccessibilityView="Raw" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Spacing="3">
+                                                        <TextBlock Text="Claude Desktop" Style="{StaticResource UsageHeadingStyle}" AutomationProperties.HeadingLevel="Level3" />
+                                                        <Border x:Name="ClaudeBadge" Style="{StaticResource ToolBadge}">
+                                                            <TextBlock x:Name="ClaudeStatus" Text="正在检测…" Style="{StaticResource ToolStatus}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <StackPanel x:Name="ClaudeActions" Orientation="Horizontal" Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                                                    <DropDownButton x:Name="ClaudeManage" Style="{StaticResource ToolMenu}" AutomationProperties.Name="管理 Claude Desktop 配置">
+                                                        <DropDownButton.Flyout>
+                                                            <MenuFlyout>
+                                                                <MenuFlyoutItem x:Name="ClaudeSetup" Text="接入蜂桥…" Click="ClaudeSetupClicked" IsEnabled="False" />
+                                                                <MenuFlyoutItem x:Name="ClaudeRestore" Text="恢复配置…" Click="ClaudeRestoreClicked" />
+                                                                <MenuFlyoutSeparator />
+                                                                <MenuFlyoutItem Text="查看 Claude 配置步骤" Click="ClaudeGuideClicked" />
+                                                            </MenuFlyout>
+                                                        </DropDownButton.Flyout>
+                                                    </DropDownButton>
+                                                    <Button x:Name="ClaudeOpen" Style="{StaticResource HomeAction}" IsEnabled="False" Click="ClaudeOpenClicked">
+                                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                                            <FontIcon x:Name="ClaudeActionIcon" Glyph="&#xE8A7;" FontSize="13" />
+                                                            <TextBlock x:Name="ClaudeActionText" Text="打开 Claude" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                            <Button x:Name="ClaudeOffline" Style="{StaticResource HomeLink}" Content="选择本地安装包" Visibility="Collapsed"
+                                                    AutomationProperties.Name="选择 Claude 本地安装包" Click="OfflineInstallerClicked" />
+                                            <TextBlock x:Name="ClaudeNotice" Style="{StaticResource UsageMutedStyle}" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <StackPanel Spacing="9">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="账户概览" Style="{StaticResource UsageHeadingStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="ViewUsageButton" Grid.Column="1" Style="{StaticResource HomeLink}" FontSize="13"
+                                            Visibility="Collapsed" Click="ViewUsageClicked" AutomationProperties.Name="查看用量">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <FontIcon Glyph="&#xE72A;" FontSize="13" /><TextBlock Text="查看用量" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                                <Border x:Name="SignInCard" Style="{StaticResource UsageCardStyle}">
+                                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                                        <StackPanel Spacing="5" VerticalAlignment="Center">
+                                            <TextBlock Text="连接蜂桥账户" FontWeight="SemiBold" />
+                                            <TextBlock Text="授权后可查看余额、消费和请求数。" Style="{StaticResource UsageMutedStyle}" />
+                                        </StackPanel>
+                                        <Button x:Name="ConnectButton" Grid.Column="1" Content="连接账户" Style="{StaticResource HomeAction}"
+                                                IsEnabled="False" Click="ConnectClicked" />
+                                    </Grid>
+                                </Border>
+                                <Grid x:Name="OverviewCards" ColumnDefinitions="*,*" ColumnSpacing="14" RowDefinitions="Auto,Auto" Visibility="Collapsed">
+                                    <Grid x:Name="WalletCard" CornerRadius="15" MinHeight="132" BorderBrush="#2B3029" BorderThickness="1">
+                                        <Grid.Background>
+                                            <LinearGradientBrush StartPoint="0,0.7" EndPoint="1,0">
+                                                <GradientStop Color="#262B25" Offset="0" />
+                                                <GradientStop Color="#30372D" Offset="0.64" />
+                                                <GradientStop Color="#52533A" Offset="1" />
+                                            </LinearGradientBrush>
+                                        </Grid.Background>
+                                        <Grid ColumnDefinitions="34*,66*" IsHitTestVisible="False">
+                                            <Image Grid.Column="1" Source="ms-appx:///Assets/WalletBridge.png" HorizontalAlignment="Right"
+                                                   MaxHeight="132" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw" />
+                                        </Grid>
+                                        <StackPanel Margin="17" Spacing="6" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon Glyph="&#xE8C7;" FontSize="15" Foreground="#E5CB88" />
+                                                <TextBlock Text="钱包余额" FontWeight="SemiBold" Foreground="#E4E6D7" />
+                                            </StackPanel>
+                                            <Viewbox HorizontalAlignment="Left" StretchDirection="DownOnly">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <TextBlock x:Name="Balance" Text="—" Foreground="#FCF9EC" FontWeight="SemiBold" FontSize="34" Typography.NumeralAlignment="Tabular" />
+                                                    <TextBlock x:Name="Currency" Text="USD" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="0,0,0,7" Foreground="#D3CDA9" />
+                                                </StackPanel>
+                                            </Viewbox>
+                                            <TextBlock Text="蜂桥个人钱包" FontSize="12" Foreground="#D0D3C5" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border x:Name="SpendCard" Grid.Column="1" Style="{StaticResource UsageCardStyle}" MinHeight="132" Padding="17">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Center">
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Text="近 7 天消费" FontWeight="SemiBold" FontSize="14" Style="{StaticResource UsageMutedStyle}" />
+                                                <Viewbox HorizontalAlignment="Left" StretchDirection="DownOnly">
+                                                    <TextBlock x:Name="WeekAmount" Text="—" FontSize="29" FontWeight="SemiBold"
+                                                               Foreground="{ThemeResource UsageInkBrush}" Typography.NumeralAlignment="Tabular" />
+                                                </Viewbox>
+                                                <TextBlock x:Name="WeekNotice" Style="{StaticResource UsageMutedStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                                                <TextBlock x:Name="TodayAmount" Style="{StaticResource UsageMutedStyle}" />
+                                            </StackPanel>
+                                            <StackPanel x:Name="SpendBars" Grid.Column="1" Height="48" Spacing="3" Orientation="Horizontal"
+                                                        VerticalAlignment="Bottom" AutomationProperties.AccessibilityView="Raw" />
+                                        </Grid>
+                                    </Border>
+                                </Grid>
+                                <TextBlock x:Name="SyncText" Style="{StaticResource UsageMutedStyle}" HorizontalAlignment="Right" Visibility="Collapsed" />
+                                <TextBlock x:Name="AccountNotice" Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+                            </StackPanel>
+                        </StackPanel>
+                        <local:UsageDashboard x:Name="UsagePage" Visibility="Collapsed" />
+                        <StackPanel x:Name="SettingsPage" Margin="24,22,24,30" Visibility="Collapsed" Spacing="16">
+                            <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}"
+                                       AutomationProperties.HeadingLevel="Level1" />
+                            <Border Style="{StaticResource PanelStyle}">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="启动与运行" Style="{StaticResource SectionTitleStyle}" />
+                                    <ToggleSwitch x:Name="StartAtLogin" Header="随 Windows 登录启动" IsEnabled="False"
+                                                  OffContent="关闭" OnContent="开启" Toggled="StartAtLoginChanged" />
+                                    <Button Content="退出蜂桥" Click="ExitClicked" HorizontalAlignment="Left" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource PanelStyle}">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="蜂桥 AI" Style="{StaticResource SectionTitleStyle}" />
+                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8" HorizontalAlignment="Left">
+                                        <HyperlinkButton Content="访问官网" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                                         NavigateUri="https://beeaicloud.com/" />
+                                        <Button Grid.Column="1" Content="打开蜂桥控制台" ContentTemplate="{StaticResource WrappingButtonLabel}"
+                                                Click="ConsoleClicked" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </Grid>
+        </NavigationView>
+    </Grid>
 </Window>

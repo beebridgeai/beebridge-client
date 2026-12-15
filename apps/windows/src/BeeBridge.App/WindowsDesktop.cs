@@ -75,12 +75,9 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
 
         string? notice = report.Cost.HasValue && report.CostScope is (UsageMeasurementScope.Observed or UsageMeasurementScope.CompleteHours)
             ? "已记录小计" : null;
-        if (report.IsStale)
-        {
-            var sync = $"上次同步 {UsagePresentation.Timestamp(report.UpdatedAt.ToUnixTimeSeconds())}";
-            notice = notice is null ? sync : $"{sync} · {notice}";
-        }
-        return new UsageView(UsagePresentation.Money(report.Cost), notice);
+        var timestamp = UsagePresentation.Timestamp(report.UpdatedAt.ToUnixTimeSeconds());
+        var sync = report.IsStale ? $"用量上次同步 · {timestamp}" : $"用量已同步 · {timestamp}";
+        return new UsageView(UsagePresentation.Money(report.Cost), notice, report.Daily, sync);
     }
 
     public async Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token)

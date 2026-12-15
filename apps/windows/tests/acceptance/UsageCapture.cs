@@ -77,6 +77,7 @@ public partial class App : Application
             await CaptureAsync(host, output, "annual", 390, 720, span: UsageCalendarSpan.Year);
             await CaptureAsync(host, output, "annual", 1920, 1080, span: UsageCalendarSpan.Year);
             await MainWindow.VerifyConfigurationAsync();
+            await MainWindow.CaptureConnectionCenterAsync(output);
             CaptureExitCode = 0;
         }
         catch (Exception error)
@@ -170,7 +171,7 @@ public partial class App : Application
         finally { CompositionTarget.Rendering -= OnRendering; }
     }
 
-    private static async Task<byte[]> SaveAsync(UIElement viewport, StorageFolder output, string name, int width, int height)
+    internal static async Task<byte[]> SaveAsync(UIElement viewport, StorageFolder output, string name, int width, int height)
     {
         var bitmap = new RenderTargetBitmap();
         await bitmap.RenderAsync(viewport, width, height);
@@ -184,7 +185,7 @@ public partial class App : Application
         if (pixels.Length != width * height * 4 || colors.IndexOfAnyExcept(colors[0]) < 0)
             throw new InvalidOperationException("WinUI 返回了空白或不完整的图像。");
         if (pixels[4 * (width * 10 + 10) + 3] != 255)
-            throw new InvalidOperationException("用量页背景应覆盖整个视口。");
+            throw new InvalidOperationException("页面背景应覆盖整个视口。");
 
         var file = await output.CreateFileAsync($"{name}.png", CreationCollisionOption.ReplaceExisting);
         using var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
@@ -279,6 +280,171 @@ public partial class App : Application
 
 public sealed partial class MainWindow
 {
+    internal static async Task CaptureConnectionCenterAsync(StorageFolder output)
+    {
+        var lastDay = new DateOnly(2026, 12, 10);
+        decimal[] costs = [5.84m, 1.60m, 4.00m, 6.72m, 2.64m, 3.20m, 1.80m];
+        var daily = costs.Select((cost, index) => new UsageDay(lastDay.AddDays(index - 6), 12 + index, 12_000 * (index + 1), cost))
+            .ToArray();
+        var fixture = new ConfigurationDesktop
+        {
+            CenterHome = new HomeView("演示账户", "$62.40", new(true, "其他服务"), new(true, "蜂桥", UsingBeeBridge: true), false),
+            CenterOverview = new UsageView("$25.80", null, daily, "已同步 · 2026年12月10日 17:20")
+        };
+        var window = new MainWindow(fixture, () => { });
+        var shell = window.Shell;
+        var scroll = window.PageScroll;
+        var timeout = TimeSpan.FromSeconds(10);
+        const double tolerance = 1;
+
+        try
+        {
+            // Keep the real window and constrain its layout in DIPs independently of the monitor.
+            var host = new Viewbox { StretchDirection = StretchDirection.DownOnly };
+            window.Content = host;
+            shell.Width = 390;
+            shell.Height = 720;
+            shell.RequestedTheme = ElementTheme.Light;
+            host.Child = shell;
+            window.Activate();
+            await window.loaded.Task.WaitAsync(timeout);
+            window.Initialize();
+
+            (int Width, int Height)[] sizes = [(390, 720), (940, 760), (1060, 720), (1292, 873), (1920, 1080)];
+            foreach (var (width, height) in sizes)
+                await CaptureAsync("connection-center", width, height);
+            await CaptureAsync("connection-center-resized", 390, 720);
+
+            var partial = daily.Select((day, index) => index is 1 or 5
+                ? day with { Calls = null, Tokens = null, Cost = null } : day).ToArray();
+            fixture.CenterOverview = new UsageView("$21.00", "已记录小计", partial, "上次同步 · 2026年12月10日 17:20");
+            shell.RequestedTheme = ElementTheme.Dark;
+            window.RenderOverview(fixture.CenterOverview);
+            await CaptureAsync("connection-center-dark-partial", 1292, 873);
+            shell.RequestedTheme = ElementTheme.Light;
+
+            window.DisconnectClicked(window, new RoutedEventArgs());
+            var dialog = window.activeDialog ?? throw new InvalidOperationException("未打开断开账户确认弹窗。");
+            await App.WaitForFramesAsync();
+            InvokeButton(CommandButton(dialog, "PrimaryButton"));
+            await window.operationTask.WaitAsync(timeout);
+            if (fixture.CenterHome is not { Account: null } || window.Balance.Text != "—" || window.WeekAmount.Text != "—")
+                throw new InvalidOperationException("断开账户后应清除钱包余额和近七天消费。");
+            await CaptureAsync("connection-center-disconnected", 390, 720);
+
+            fixture.CenterHome = fixture.CenterHome with { Claude = new(false, "未安装") };
+            window.home = await fixture.ReadHomeAsync(CancellationToken.None);
+            window.RenderHome();
+            await CaptureAsync("connection-center-not-installed", 940, 760);
+        }
+        finally
+        {
+            window.CancelOperation();
+            window.activeDialog?.Hide();
+            window.Close();
+        }
+
+        async Task CaptureAsync(string name, int width, int height)
+        {
+            string file = $"{name}-{width}x{height}";
+            try
+            {
+                shell.Width = width;
+                shell.Height = height;
+                shell.UpdateLayout();
+                await App.WaitForFramesAsync();
+                await ScrollToAsync(0);
+                if (Math.Abs(shell.ActualWidth - width) > 0.5 || Math.Abs(shell.ActualHeight - height) > 0.5 ||
+                    window.HomePage.Visibility != Visibility.Visible || scroll.ViewportWidth <= 0 || scroll.ViewportHeight <= 0)
+                    throw new InvalidOperationException($"连接中心布局与指定的 {width} × {height} DIP 视口不符。");
+                await App.SaveAsync(shell, output, file, width, height);
+
+                var viewport = new Rect(0, 0, scroll.ViewportWidth, scroll.ViewportHeight);
+                var codex = await VerifyActionAsync(window.CodexOpen, viewport);
+                var claude = await VerifyActionAsync(window.ClaudeOpen, viewport);
+                if (codex.Bottom > claude.Top + tolerance)
+                    throw new InvalidOperationException("两个工具行应按 Codex、Claude 的顺序布局。");
+
+                if (window.SignedIn)
+                {
+                    if (window.Balance.Text != fixture.CenterHome!.Balance || window.WeekAmount.Text != fixture.CenterOverview!.Amount)
+                        throw new InvalidOperationException("连接中心未显示合成账户的金额。");
+                    VerifyToolRow(await VerifyActionAsync(window.CodexManage, viewport), codex, width >= 1292);
+                    VerifyToolRow(await VerifyActionAsync(window.ClaudeManage, viewport), claude, width >= 1292);
+                    VerifyAccountCards(viewport.Width, width);
+                    await VerifyActionAsync(window.ViewUsageButton, viewport, allowScroll: true);
+                }
+                else
+                {
+                    await VerifyActionAsync(window.ConnectButton, viewport, allowScroll: true);
+                }
+
+                if (scroll.ScrollableHeight > tolerance)
+                {
+                    await ScrollToAsync(scroll.ScrollableHeight);
+                    await App.SaveAsync(shell, output, $"{file}-bottom", width, height);
+                }
+            }
+            catch (Exception error)
+            {
+                throw new InvalidOperationException($"连接中心验收失败（{file}）。", error);
+            }
+        }
+
+        async Task ScrollToAsync(double offset)
+        {
+            if (Math.Abs(scroll.VerticalOffset - offset) <= tolerance) return;
+            scroll.ChangeView(null, offset, null, disableAnimation: true);
+            await App.WaitForFramesAsync();
+            if (Math.Abs(scroll.VerticalOffset - offset) > tolerance)
+                throw new InvalidOperationException($"连接中心未滚动至 {offset:F1} DIP。");
+        }
+
+        async Task<Rect> VerifyActionAsync(Control action, Rect viewport, bool allowScroll = false)
+        {
+            if (action.Visibility != Visibility.Visible || !action.IsEnabled || !action.IsHitTestVisible)
+                throw new InvalidOperationException($"连接中心入口 {action.Name} 应可点击。");
+            var bounds = Bounds(action);
+            if (allowScroll && !Fits(bounds, viewport))
+            {
+                action.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                await App.WaitForFramesAsync();
+                bounds = Bounds(action);
+            }
+            if (!Fits(bounds, viewport))
+                throw new InvalidOperationException($"连接中心入口 {action.Name} 超出视口，位置 {bounds}，视口 {viewport}。");
+            return bounds;
+        }
+
+        void VerifyToolRow(Rect manage, Rect open, bool wide)
+        {
+            bool sameRow = manage.Top < open.Bottom - tolerance && open.Top < manage.Bottom - tolerance;
+            bool manageOnLeft = manage.Right <= open.Left + tolerance;
+            if ((sameRow && !manageOnLeft && open.Right > manage.Left + tolerance) || (wide && (!sameRow || !manageOnLeft)))
+                throw new InvalidOperationException("工具行的配置与打开入口相互遮挡或排列错误。");
+        }
+
+        void VerifyAccountCards(double viewportWidth, int width)
+        {
+            var wallet = Bounds(window.WalletCard);
+            var spend = Bounds(window.SpendCard);
+            bool inWidth = Math.Min(wallet.Left, spend.Left) >= -tolerance &&
+                Math.Max(wallet.Right, spend.Right) <= viewportWidth + tolerance &&
+                wallet.Width > 0 && spend.Width > 0 && wallet.Height > 0 && spend.Height > 0;
+            bool stacked = spend.Top >= wallet.Bottom - tolerance && Math.Abs(spend.Left - wallet.Left) <= tolerance;
+            bool sideBySide = spend.Left >= wallet.Right - tolerance && Math.Abs(spend.Top - wallet.Top) <= tolerance;
+            if (!inWidth || !(stacked || sideBySide) || (width == 390 && !stacked) || (width >= 1292 && !sideBySide))
+                throw new InvalidOperationException($"账户双卡布局错误，余额 {wallet}，消费 {spend}。");
+        }
+
+        Rect Bounds(FrameworkElement element) => element.TransformToVisual(scroll)
+            .TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+
+        bool Fits(Rect bounds, Rect viewport) => bounds.Width > 0 && bounds.Height > 0 &&
+            bounds.Left >= viewport.Left - tolerance && bounds.Right <= viewport.Right + tolerance &&
+            bounds.Top >= viewport.Top - tolerance && bounds.Bottom <= viewport.Bottom + tolerance;
+    }
+
     internal static async Task VerifyConfigurationAsync()
     {
         var fixture = new ConfigurationDesktop();
@@ -486,6 +652,8 @@ public sealed partial class MainWindow
         public bool ClaudeInstalled { get; set; } = true;
         public Task OpenResult { get; set; } = Task.CompletedTask;
         public int OpenAttempts { get; private set; }
+        public HomeView? CenterHome { get; set; }
+        public UsageView? CenterOverview { get; set; }
 
         public async Task<IReadOnlyList<KeyChoice>> ListKeysAsync(CancellationToken token)
         {
@@ -501,12 +669,16 @@ public sealed partial class MainWindow
             return new([$"fixture-{keyId}"], true);
         }
 
-        public Task<HomeView> ReadHomeAsync(CancellationToken token) => Task.FromResult(
+        public Task<HomeView> ReadHomeAsync(CancellationToken token) => Task.FromResult(CenterHome ??
             new HomeView("合成账户", "$0.00", new(true, "合成状态"), new(ClaudeInstalled, "合成状态"), false));
-        public Task<ToolCard> ReadCardAsync(DesktopTool tool) => Task.FromResult(new ToolCard(tool == DesktopTool.Codex || ClaudeInstalled, "合成状态"));
+        public async Task<ToolCard> ReadCardAsync(DesktopTool tool)
+        {
+            var view = await ReadHomeAsync(CancellationToken.None);
+            return tool == DesktopTool.Codex ? view.Codex : view.Claude;
+        }
         public Task ConnectAsync(CancellationToken token) => throw new NotSupportedException();
-        public void Disconnect() => throw new NotSupportedException();
-        public Task<UsageView> ReadOverviewAsync(CancellationToken token) => Task.FromResult(new UsageView("$0.00", null));
+        public void Disconnect() => CenterHome = (CenterHome ?? throw new NotSupportedException()) with { Account = null };
+        public Task<UsageView> ReadOverviewAsync(CancellationToken token) => Task.FromResult(CenterOverview ?? new UsageView("$0.00", null));
         public Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token) => throw new NotSupportedException();
         public Task OpenAsync(DesktopTool tool, Func<Task<bool>>? confirmRestart = null, CancellationToken token = default)
         {

@@ -1,0 +1,113 @@
+using System.Globalization;
+using BeeBridge.Platform;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace BeeBridge.App;
+
+public sealed partial class MainWindow
+{
+    private void ResizeSidebar(double width)
+    {
+        bool compact = width < Navigation.ExpandedModeThresholdWidth;
+        BrandTitle.Visibility = AccountInfo.Visibility = AccountChevron.Visibility = VisibilityFor(!compact);
+        BrandMark.Width = BrandMark.Height = compact ? 34 : 40;
+        double margin = compact ? 16 : 32;
+        HomePage.Margin = new Thickness(margin, 22, margin, 30);
+    }
+
+    private void ResizeHome(double width)
+    {
+        bool stacked = width < 550;
+        ToolNames.Text = stacked ? "" : "Codex / Claude Desktop · ";
+        foreach (var actions in new[] { CodexActions, ClaudeActions })
+        {
+            Grid.SetRow(actions, stacked ? 1 : 0);
+            Grid.SetColumn(actions, stacked ? 0 : 1);
+            actions.Margin = new Thickness(0, stacked ? 10 : 0, 0, 0);
+            actions.Orientation = width < 304 ? Orientation.Vertical : Orientation.Horizontal;
+        }
+        Grid.SetRow(CodexContextButton, width < 344 ? 1 : 0);
+        Grid.SetColumn(CodexContextButton, width < 344 ? 0 : 2);
+        Grid.SetRow(CodexKey, width < 234 ? 2 : 0);
+        Grid.SetColumn(CodexKey, width < 234 ? 0 : 1);
+        Grid.SetRow(ConnectButton, stacked ? 1 : 0);
+        Grid.SetColumn(ConnectButton, stacked ? 0 : 1);
+        ConnectButton.Margin = new Thickness(0, stacked ? 10 : 0, 0, 0);
+        OverviewCards.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        OverviewCards.ColumnSpacing = stacked ? 0 : 14;
+        OverviewCards.RowSpacing = stacked ? 12 : 0;
+        Grid.SetColumn(SpendCard, stacked ? 0 : 1);
+        Grid.SetRow(SpendCard, stacked ? 1 : 0);
+    }
+
+    private void RenderHome()
+    {
+        if (home is not { } view) return;
+        AccountName.Text = view.Account ?? "连接账户";
+        AccountState.Text = SignedIn ? "蜂桥账户" : view.Notice is null ? "尚未连接" : "需要重新连接";
+        Avatar.Text = string.IsNullOrWhiteSpace(view.Account) ? "蜂" : StringInfo.GetNextTextElement(view.Account);
+        var accountLabel = $"{AccountName.Text}，{AccountState.Text}";
+        AutomationProperties.SetName(AccountButton, accountLabel);
+        ToolTipService.SetToolTip(AccountButton, accountLabel);
+        Balance.Text = SignedIn ? view.Balance : "—";
+        Currency.Visibility = VisibilityFor(Balance.Text != "—");
+        SetText(AccountNotice, view.Notice);
+        renderingSettings = true;
+        try { StartAtLogin.IsOn = view.StartAtLogin; }
+        finally { renderingSettings = false; }
+        RenderTools(view);
+    }
+
+    private void RenderTools(HomeView view)
+    {
+        int count = new[] { view.Codex, view.Claude }.Count(card => card.Installed && card.UsingBeeBridge);
+        ToolCount.Text = $"{count} 项使用蜂桥";
+        RenderStatus(view.Codex, CodexBadge, CodexStatus, CodexNotice);
+        RenderStatus(view.Claude, ClaudeBadge, ClaudeStatus, ClaudeNotice);
+        CodexActionText.Text = ToolActionLabel(DesktopTool.Codex);
+        ClaudeActionText.Text = ToolActionLabel(DesktopTool.Claude);
+        AutomationProperties.SetName(CodexOpen, CodexActionText.Text);
+        AutomationProperties.SetName(ClaudeOpen, ClaudeActionText.Text);
+        CodexActionIcon.Glyph = view.Codex.Installed ? "\uE8A7" : "\uE896";
+        ClaudeActionIcon.Glyph = view.Claude.Installed ? "\uE8A7" : "\uE896";
+        CodexOffline.Visibility = VisibilityFor(!view.Codex.Installed);
+        ClaudeOffline.Visibility = VisibilityFor(!view.Claude.Installed);
+        UpdateActivity();
+    }
+
+    private static void RenderStatus(ToolCard card, Border badge, TextBlock status, TextBlock notice)
+    {
+        bool connected = card.Installed && card.UsingBeeBridge;
+        badge.Style = (Style)Application.Current.Resources[connected ? "ConnectedBadge" : "ToolBadge"];
+        status.Style = (Style)Application.Current.Resources[connected ? "ConnectedStatus" : "ToolStatus"];
+        status.Text = !card.Installed ? "桌面应用未安装" : connected ? "✓  当前配置 · 蜂桥" : $"当前配置 · {card.Current}";
+        SetText(notice, card.Notice);
+    }
+
+    private void RenderOverview(UsageView overview)
+    {
+        WeekAmount.Text = overview.Amount;
+        SetText(WeekNotice, overview.Notice);
+        SetText(SyncText, overview.Sync);
+        SpendBars.Children.Clear();
+        var days = overview.Daily;
+        SetText(TodayAmount, days is { Count: > 0 } ? $"今日 {UsagePresentation.Money(days[^1].Cost)}" : null);
+        if (days is null || days.Max(day => day.Cost) is not decimal peak) return;
+        foreach (var day in days)
+        {
+            var bar = new Border
+            {
+                Style = (Style)Application.Current.Resources[day == days[^1] ? "TodayBar" : "SpendBar"],
+                Height = day.Cost switch
+                {
+                    null => 0,
+                    <= 0 => 2,
+                    decimal cost => Math.Max(4, (double)(cost / peak) * SpendBars.Height)
+                }
+            };
+            SpendBars.Children.Add(bar);
+        }
+    }
+}

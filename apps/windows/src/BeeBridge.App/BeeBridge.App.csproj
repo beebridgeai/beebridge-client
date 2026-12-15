@@ -7,6 +7,7 @@
     <AssemblyName>BeeBridge</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/BeeBridge.ico</ApplicationIcon>
+    <DesktopMarks>../../../macos/BeeBridge/Sources/Desktop/UI/Assets</DesktopMarks>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
     <!-- The PRI build targets also support unpackaged WinUI applications. -->
@@ -34,6 +35,10 @@
   </ItemGroup>
   <ItemGroup>
     <None Update="Assets/BeeBridge.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- The wallet illustration is rendered from DesktopWalletArt.swift at 3x. -->
+    <None Update="Assets/WalletBridge.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(DesktopMarks)/beebridge.png;$(DesktopMarks)/codex.svg;$(DesktopMarks)/claude.svg;$(DesktopMarks)/LICENSE.lobe-icons"
+          Link="Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <AssemblyMetadata Include="BeeBridge.Channel" Value="$(BeeBridgeChannel)" Condition="'$(BeeBridgeChannel)' != ''" />
