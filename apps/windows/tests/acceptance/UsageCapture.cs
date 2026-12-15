@@ -425,7 +425,8 @@ public sealed partial class MainWindow
             while (!deadline.IsCancellationRequested)
             {
                 await App.WaitForFramesAsync();
-                if (activeDialog is { } current && Equals(current.Title, title)) return current;
+                if (activeDialog is { Content: ScrollViewer { IsLoaded: true, ActualWidth: > 0 } } current &&
+                    Equals(current.Title, title)) return current;
             }
             throw new TimeoutException($"未打开弹窗「{title}」。");
         }
