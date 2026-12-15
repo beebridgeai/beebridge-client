@@ -31,7 +31,7 @@
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
-    <Style x:Key="HomeAction" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+    <Style x:Key="HomeAction" TargetType="Button">
         <Setter Property="Foreground" Value="#37290C" />
         <Setter Property="Background">
             <Setter.Value>
@@ -53,7 +53,7 @@
         <Setter Property="Padding" Value="4,3" />
         <Setter Property="MinHeight" Value="26" />
     </Style>
-    <Style x:Key="ToolMenu" TargetType="DropDownButton" BasedOn="{StaticResource DefaultDropDownButtonStyle}">
+    <Style x:Key="ToolMenu" TargetType="DropDownButton">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
         <Setter Property="Foreground" Value="{ThemeResource UsageInkBrush}" />
