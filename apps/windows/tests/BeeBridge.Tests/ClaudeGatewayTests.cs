@@ -57,6 +57,18 @@ public sealed class ClaudeGatewayTests : IDisposable
     }
 
     [WindowsFact]
+    public void TheClaudePackageSidAppliesOnlyWithinItsOwnMsixCache()
+    {
+        string library = FixtureLibrary(ClaudeLibraryLocation.PackagedLocal);
+        var sid = WindowsRouteFiles.ClaudeCacheWriter(library, root + "\\local", 3);
+        Assert.NotNull(sid);
+        Assert.StartsWith("S-1-15-2-", sid.Value);
+        Assert.Null(WindowsRouteFiles.ClaudeCacheWriter(library, root + "\\local", 4));
+        Assert.Null(WindowsRouteFiles.ClaudeCacheWriter(library, root + "\\another", 3));
+        Assert.Null(WindowsRouteFiles.ClaudeCacheWriter(library + "-other", root + "\\local", 3));
+    }
+
+    [WindowsFact]
     public void FirstLaunchPublishesAHelperProfileAndRestoresAnAbsentIndex() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
         Directory.CreateDirectory(Path.GetDirectoryName(HelperPath)!);

@@ -546,6 +546,26 @@ public sealed class CodexRouteTests : IDisposable
     }
 
     [WindowsFact]
+    public void DesktopReplacementCanInheritReadAndExecuteFromTheProfile()
+    {
+        var home = Directory.CreateDirectory(DefaultHome);
+        var security = home.GetAccessControl(AccessControlSections.Access);
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier("S-1-5-21-11-22-33-1001"),
+            FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        home.SetAccessControl(security);
+        var manager = Manager();
+        var connect = manager.PreviewConnect(new());
+        manager.ConfirmConnect(connect, Key);
+        ReplaceConfig(File.ReadAllText(Config) + "[windows]\nsandbox = 'elevated'\n");
+        var expected = ReadRouteOwnerAndDacl();
+        manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
+        Assert.Equal(expected, ReadRouteOwnerAndDacl());
+        Assert.Contains("[windows]", File.ReadAllText(Config));
+        Assert.Empty(manager.ActiveScopes());
+    }
+
+    [WindowsFact]
     public void APreexistingPrivateConfigStillRejectsRestrictedAclChanges()
     {
         using var identity = WindowsIdentity.GetCurrent();

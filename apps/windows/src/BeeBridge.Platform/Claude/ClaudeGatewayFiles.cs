@@ -14,7 +14,7 @@ internal sealed class ClaudeGatewayFiles(string localAppData, string roamingAppD
 {
     internal const string MetadataName = "_meta.json";
     private const int MaxMetadataBytes = 1024 * 1024;
-    private const string ClaudePackage = "Claude_pzs8sxrjxfjjc";
+    internal const string ClaudePackage = "Claude_pzs8sxrjxfjjc";
     private static readonly byte[] Bom = [0xef, 0xbb, 0xbf];
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly Regex SecretLike = new(@"(?:sk-|nap_)[A-Za-z0-9_-]{8,}", RegexOptions.CultureInvariant);
