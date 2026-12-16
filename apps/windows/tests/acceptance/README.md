@@ -6,7 +6,7 @@
 2. 在另一个干净的桌面用户下核对同份 Setup 的 SHA-256，再静默安装。从 `apps/windows` 目录运行以下命令，将路径换为已核对的 Setup。
 
    ```powershell
-   $setup = 'C:\QA\BeeBridge-preview-0.1.11-x64-Setup.exe'
+   $setup = 'C:\QA\BeeBridge-preview-0.1.12-x64-Setup.exe'
    $install = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -PassThru -Wait
    if ($install.ExitCode -ne 0) { throw "Setup exited with code $($install.ExitCode)" }
    ./tests/acceptance/probe-desktop.ps1 -ExerciseTray
@@ -16,7 +16,7 @@
 
 CI 在安装和哈希核验后、模拟运行互斥体之前调用 `./tests/acceptance/probe-desktop.ps1 -AllowNoDesktop`。系统登记了通知图标时验证关闭隐藏、同一实例唤回。若 Explorer 有任务栏但未登记该图标，自动模式要求关闭后原窗口与进程仍可用，记录 `PASS window fallback`。自动模式在窗口和实例检查后清理测试进程。`-ExerciseTray` 验证托盘命令和进程正常退出。无交互桌面时输出 `SKIP desktop`。
 
-## 用量页原生截图
+## 连接中心与用量页原生截图
 
 在已登录桌面的 Windows 会话中，从 `apps/windows` 目录使用 PowerShell 7 运行以下脚本。脚本按当前架构生成独立的 `UsageCapture=true` 构建，使用合成数据和真实 WinUI 控件。x64 构建可在 21H1 测试机上运行。Windows 工作流把 x64 截图随测试结果上传。
 
@@ -24,10 +24,11 @@ CI 在安装和哈希核验后、模拟运行互斥体之前调用 `./tests/acce
 ./tests/acceptance/capture-usage.ps1 -OutputDirectory "$PWD/TestResults/Usage"
 ```
 
-宿主在专用窗口渲染 `UsageDashboard` 与合成 `UsageReport`，以首个参数指定 PNG 目录，成功退出 `0`。每次生成 12 张基准 PNG。以下尺寸同时是布局 DIP 和 PNG 像素数，出图期间保持截图窗口可见。页面可纵向滚动时另存 `-bottom.png`，用于检查下方图表及模型列表。
+宿主在专用窗口渲染 `UsageDashboard` 与合成 `UsageReport`，以首个参数指定 PNG 目录，成功退出 `0`。用量页生成 12 张基准 PNG。以下尺寸同时是布局 DIP 和 PNG 像素数，出图期间保持截图窗口可见。页面可纵向滚动时另存 `-bottom.png`，用于检查下方图表及模型列表。
 
 | 文件名前缀 | 验收内容 |
 | --- | --- |
+| `connection-center-` | 在同一主窗口切换 390、940、1060、1292 和 1920 DIP 宽度后恢复窄屏，检查工具按钮与账户双卡布局。另测深色小计、断开账户清空金额和未安装状态。 |
 | `hourly-` | 浅色默认页，近 24 小时和近 30 天热图。覆盖 390×720、720×720、940×760、1292×873、1920×1080、2560×1440。小时桶跨闰日和上海午夜，首尾小时裁齐。 |
 | `hourly-dark-` | 1292×873 深色默认页。 |
 | `unknown-`、`zero-` | 1292×873 全未知和全零。比对摘要、日期格、趋势以及模型空态。 |

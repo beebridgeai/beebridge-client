@@ -3,9 +3,9 @@ using BeeBridge.Platform;
 
 namespace BeeBridge.App;
 
-public sealed record ToolCard(bool Installed, string Current, string? Notice = null);
+public sealed record ToolCard(bool Installed, string Current, string? Notice = null, bool UsingBeeBridge = false);
 public sealed record HomeView(string? Account, string Balance, ToolCard Codex, ToolCard Claude, bool StartAtLogin, string? Notice = null);
-public sealed record UsageView(string Amount, string? Notice);
+public sealed record UsageView(string Amount, string? Notice, IReadOnlyList<UsageDay>? Daily = null, string? Sync = null);
 public sealed record KeyChoice(long Id, string Label);
 public sealed record ModelChoices(IReadOnlyList<string> Models, bool CanKeepDefault);
 public sealed record CodexContext(string ConfigDirectory, string ProjectDirectory, string Profile);

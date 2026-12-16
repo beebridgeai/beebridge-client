@@ -8,6 +8,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <controls:XamlControlsResources />
                 <ResourceDictionary Source="ms-appx:///Usage/UsageStyles.xaml" />
+                <ResourceDictionary Source="ms-appx:///ConnectionStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>
