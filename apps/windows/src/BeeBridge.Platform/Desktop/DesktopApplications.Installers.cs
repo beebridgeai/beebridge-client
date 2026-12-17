@@ -3,7 +3,6 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Xml;
 using System.Xml.Linq;
-using Windows.Management.Deployment;
 
 namespace BeeBridge.Platform;
 
@@ -23,34 +22,6 @@ public sealed partial class DesktopApplications
     public static Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) =>
         DownloadInstallerAsync(tool, progress, token, RuntimeInformation.OSArchitecture, InstallerClient, Authenticode.IsTrusted,
             GetInstallerDownloadsDirectory);
-
-    /// <summary>Installs a confirmed MSIX for the current user, even without a shell file association.</summary>
-    public static async Task InstallAsync(DesktopTool tool, string path)
-    {
-        path = Path.GetFullPath(path);
-        var uri = new Uri(path);
-        if (!uri.IsFile || uri.IsUnc || !string.Equals(path, uri.LocalPath, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("请先将安装包复制到本机，再选择该文件。");
-
-        // Keep the package read-only from validation through the end of deployment.
-        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        ValidateInstaller(tool, file, RuntimeInformation.OSArchitecture, Authenticode.IsTrusted);
-        try
-        {
-            var result = await new PackageManager().AddPackageAsync(uri, Array.Empty<Uri>(), DeploymentOptions.None);
-            if (result.ExtendedErrorCode is { HResult: < 0 } failure) throw failure;
-        }
-        catch (Exception error)
-        {
-            string hint = error.HResult switch
-            {
-                unchecked((int)0x80073D02) => "请退出正在运行的应用后重试。",
-                unchecked((int)0x80073D06) => "已安装更新版本，请刷新工具状态。",
-                _ => "请检查系统版本、磁盘空间和应用安装权限。"
-            };
-            throw new InvalidOperationException($"Windows 安装失败（0x{error.HResult:X8}）。{hint}", error);
-        }
-    }
 
     internal static async Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token,
         Architecture architecture, HttpClient client, Func<string, bool> isTrusted, Func<string> getDownloadsDirectory)
@@ -226,7 +197,7 @@ public sealed partial class DesktopApplications
         ValidateInstaller(tool, file, architecture, isTrusted);
     }
 
-    private static void ValidateInstaller(DesktopTool tool, FileStream file, Architecture architecture, Func<string, bool> isTrusted)
+    private static XElement ValidateInstaller(DesktopTool tool, FileStream file, Architecture architecture, Func<string, bool> isTrusted)
     {
         string arch = InstallerArchitecture(architecture);
         var (name, publisher) = tool switch
@@ -266,6 +237,7 @@ public sealed partial class DesktopApplications
             throw new InvalidDataException("安装包的应用或发布者与所选工具不匹配。");
         if ((string?)identity.Attribute("ProcessorArchitecture") != arch)
             throw new InvalidDataException($"请选择适用于本机架构（{arch}）的安装包。");
+        return identity;
     }
 
     private static string InstallerArchitecture(Architecture architecture) => architecture switch

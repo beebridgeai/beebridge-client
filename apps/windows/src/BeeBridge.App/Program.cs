@@ -1,3 +1,4 @@
+using BeeBridge.Platform;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -8,6 +9,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is [DesktopApplications.InstallCommand, ..]) return DesktopApplications.RunInstaller(args);
         if (args is ["--prepare-uninstall"]) return DesktopLifetime.PrepareUninstall();
         using var lifetime = new DesktopLifetime();
         if (!lifetime.IsPrimary)

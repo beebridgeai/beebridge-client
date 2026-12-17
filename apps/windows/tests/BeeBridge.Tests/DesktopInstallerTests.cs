@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Xml.Linq;
 using BeeBridge.Platform;
 using Xunit;
@@ -155,6 +157,117 @@ public sealed class DesktopInstallerTests : IDisposable
         Assert.Contains("复制到本机", error.Message);
     }
 
+    private const int ServiceRequiresAdmin = unchecked((int)0x80073D28);
+
+    [Theory]
+    [InlineData(DesktopTool.Codex, true, "OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0")]
+    [InlineData(DesktopTool.Claude, true, "Claude_1.2.3.4_x64__pzs8sxrjxfjjc")]
+    [InlineData(DesktopTool.Codex, false, "OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0")]
+    [InlineData(DesktopTool.Claude, false, "Claude_1.2.3.4_x64__pzs8sxrjxfjjc")]
+    public async Task ServiceApprovalInstallsForTheOriginalUser(DesktopTool tool, bool sameUser, string fullName)
+    {
+        var bytes = Package(tool, "x64");
+        var path = Path.Combine(downloads.FullName, "蜂桥 下载 (1).msix");
+        File.WriteAllBytes(path, bytes);
+        var calls = new List<string>();
+        bool Trust(string name) { Assert.Equal(path, name); calls.Add("validate"); return true; }
+        Task Record(string action, Uri uri)
+        {
+            Assert.Equal(path, uri.LocalPath);
+            calls.Add(action);
+            return Task.CompletedTask;
+        }
+        await DesktopApplications.InstallAsync(tool, path, Architecture.X64, Trust,
+            _ => throw new COMException(null, ServiceRequiresAdmin),
+            (selected, file) =>
+            {
+                Assert.Equal(tool, selected);
+                Assert.Equal(path, file.Name);
+                calls.Add("approve");
+                return DesktopApplications.InstallApprovedAsync(selected, file.Name, Convert.ToHexString(SHA256.HashData(bytes)),
+                    sameUser, Architecture.X64, Trust, uri => Record("install", uri), uri => Record("stage", uri));
+            }, name =>
+            {
+                Assert.Equal(fullName, name);
+                calls.Add("register");
+                return Task.CompletedTask;
+            });
+        if (sameUser) Assert.Equal(["validate", "approve", "validate", "install"], calls);
+        else Assert.Equal(["validate", "approve", "validate", "stage", "register"], calls);
+    }
+
+    [Theory]
+    [InlineData(DesktopTool.Codex)]
+    [InlineData(DesktopTool.Claude)]
+    public async Task CancelledApprovalKeepsTheFileForANormalRetry(DesktopTool tool)
+    {
+        var path = Path.Combine(downloads.FullName, "installer.msix");
+        var bytes = Package(tool, "arm64");
+        File.WriteAllBytes(path, bytes);
+        int prompts = 0;
+        Task Install(Func<Uri, Task> add) => DesktopApplications.InstallAsync(tool, path, Architecture.Arm64, _ => true, add,
+            (_, _) => { prompts++; throw new Win32Exception(1223); }, _ => throw new InvalidOperationException());
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => Install(_ => throw new COMException(null, ServiceRequiresAdmin)));
+        Assert.Contains("取消", error.Message);
+        Assert.Contains("选择本地安装包", error.Message);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        await Install(_ => Task.CompletedTask);
+        Assert.Equal(1, prompts);
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80073D02), "退出正在运行")]
+    [InlineData(unchecked((int)0x80073D06), "更新版本")]
+    [InlineData(unchecked((int)0x80070005), "权限")]
+    public async Task OtherDeploymentErrorsDoNotPrompt(int code, string hint)
+    {
+        var path = Path.Combine(downloads.FullName, "offline.msix");
+        File.WriteAllBytes(path, Package(DesktopTool.Codex, "x64"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => DesktopApplications.InstallAsync(
+            DesktopTool.Codex, path, Architecture.X64, _ => true, _ => throw new COMException(null, code),
+            (_, _) => throw new InvalidOperationException(), _ => throw new InvalidOperationException()));
+        Assert.Contains($"0x{code:X8}", error.Message);
+        Assert.Contains(hint, error.Message);
+    }
+
+    [Fact]
+    public async Task FailedElevatedDeploymentIsReportedWithoutAnotherPrompt()
+    {
+        var path = Path.Combine(downloads.FullName, "Claude.msix");
+        File.WriteAllBytes(path, Package(DesktopTool.Claude, "x64"));
+        int prompts = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => DesktopApplications.InstallAsync(
+            DesktopTool.Claude, path, Architecture.X64, _ => true, _ => throw new COMException(null, ServiceRequiresAdmin),
+            (_, _) => { prompts++; return Task.FromResult(ServiceRequiresAdmin); }, _ => throw new InvalidOperationException()));
+        Assert.Equal(1, prompts);
+        Assert.Contains("0x80073D28", error.Message);
+        Assert.Contains("管理员权限", error.Message);
+    }
+
+    [Fact]
+    public async Task ApprovedRequestChecksHashAndPublisherAgainBeforeDeployment()
+    {
+        var path = Path.Combine(downloads.FullName, "Claude.msix");
+        Task Run(string hash) => DesktopApplications.InstallApprovedAsync(DesktopTool.Claude, path, hash, true,
+            Architecture.X64, _ => true, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
+        File.WriteAllBytes(path, Package(DesktopTool.Claude, "x64"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Run(new string('0', 64)));
+        var wrongPublisher = Package(DesktopTool.Claude, "x64", "CN=Other");
+        File.WriteAllBytes(path, wrongPublisher);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Run(Convert.ToHexString(SHA256.HashData(wrongPublisher))));
+    }
+
+    [Fact]
+    public void RejectsInvalidInstallerCommandsBeforeTouchingWindows()
+    {
+        var command = DesktopApplications.InstallCommand;
+        var hash = new string('A', 64);
+        Assert.Equal(64, DesktopApplications.RunInstaller([command]));
+        Assert.Equal(64, DesktopApplications.RunInstaller([command, "Other", "S-1-5-18", hash, downloads.FullName]));
+        Assert.Equal(64, DesktopApplications.RunInstaller([command, "Claude", "S-1-5-18", hash, "relative.msix"]));
+        Assert.Equal(64, DesktopApplications.RunInstaller([command, "Codex", "S-1-5-18", "", downloads.FullName]));
+    }
+
     [Theory]
     [InlineData(DesktopTool.Codex, "OpenAI.Codex_2p2nqsd0c76g0!App")]
     [InlineData(DesktopTool.Claude, "Claude_pzs8sxrjxfjjc!Claude")]
@@ -205,7 +318,7 @@ public sealed class DesktopInstallerTests : IDisposable
             """CN="Anthropic, PBC", O="Anthropic, PBC", L=San Francisco, S=California, C=US, SERIALNUMBER=4860621, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US""";
         var manifest = new XElement(ns + "Package", new XElement(ns + "Identity",
             new XAttribute("Name", codex ? "OpenAI.Codex" : "Claude"), new XAttribute("Publisher", publisher),
-            new XAttribute("ProcessorArchitecture", arch)));
+            new XAttribute("ProcessorArchitecture", arch), new XAttribute("Version", "1.2.3.4")));
         using var data = new MemoryStream();
         using (var zip = new ZipArchive(data, ZipArchiveMode.Create, leaveOpen: true))
         using (var entry = zip.CreateEntry("AppxManifest.xml").Open())

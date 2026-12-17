@@ -60,6 +60,9 @@ $created = $false
 $activeApp = [Threading.Mutex]::new($false, 'Local\BeeBridge.App.preview', [ref] $created)
 try {
     if (-not $created) { throw 'The preview App is already running.' }
+    # A malformed installer request must exit before normal single-instance forwarding.
+    $request = Start-Process -FilePath $app -ArgumentList '--install-msix' -PassThru -Wait
+    if ($request.ExitCode -ne 64) { throw 'The MSIX installation entry point did not reject an incomplete request.' }
     $failedLog = Join-Path $ArtifactDirectory 'uninstall-guard-smoke.log'
     $failed = Start-Process -FilePath $uninstaller[0].FullName -ArgumentList ($argsSilent + ('/LOG="{0}"' -f $failedLog)) -PassThru -Wait
     if ($failed.ExitCode -eq 0 -or -not (Test-Path -LiteralPath $helper -PathType Leaf) -or
