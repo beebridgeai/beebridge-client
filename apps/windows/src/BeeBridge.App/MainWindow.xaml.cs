@@ -430,7 +430,8 @@ public sealed partial class MainWindow : Window
                 path = await desktop.DownloadInstallerAsync(tool, percent, token);
             }
             SetProgress(null);
-            string description = $"蜂桥将校验安装包签名、发布者和架构，然后为当前 Windows 用户安装 {name}。\n\n{path}";
+            string description = $"蜂桥将校验安装包签名、发布者和架构，然后为当前 Windows 用户安装 {name}。\n\n" +
+                $"安装系统服务时，Windows 可能会请求管理员批准。取消后，可用「选择本地安装包」重试。\n\n{path}";
             if (!await ConfirmAsync($"安装 {name}", description, "确认安装", token)) return;
             committing = true;
             SetProgress($"正在校验并安装 {name}…");
@@ -445,6 +446,10 @@ public sealed partial class MainWindow : Window
                 refreshAfterOperation = true;
                 Notify($"Windows 已完成安装，暂未检测到 {name} 的启动入口，请稍后刷新。", InfoBarSeverity.Warning);
             }
+        }
+        catch (OperationCanceledException error) when (committing && !token.IsCancellationRequested && !stopping)
+        {
+            Notify(error.Message, InfoBarSeverity.Informational);
         }
         catch (Exception error) when (error is HttpRequestException or TimeoutException)
         {
