@@ -114,3 +114,4 @@ fi
 finish_stage
 printf 'Artifacts in %s\n' "$release_dir"
 /bin/cat "$release_dir/SHA256SUMS"
+backup_installers "$release_dir"

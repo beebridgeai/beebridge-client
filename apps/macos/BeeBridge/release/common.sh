@@ -196,3 +196,12 @@ finish_stage() {
     /bin/mv -h -n "$release_stage/artifacts" "$release_dir"
     [[ ! -e "$release_stage/artifacts" ]] || fail "Could not finalize version directory: $release_dir"
 }
+
+backup_installers() {
+    local python=${BEEBRIDGE_OSS_PYTHON-}
+    if [[ -z "${BEEBRIDGE_OSS_PYTHON+x}" ]]; then
+        python=$(/usr/bin/git -C "$script_dir" config --local --get beebridge.ossPython 2>/dev/null) || return 0
+    fi
+    [[ -n "$python" ]] || return 0
+    "$python" -I "$script_dir/../../../../scripts/backup_installers.py" "$1"
+}
