@@ -168,5 +168,7 @@ jobs:
           if [[ -n "$RELEASE_TAG" ]]; then
             .venv/bin/python -I scripts/backup_installers.py packages/release
           else
-            .venv/bin/python -I scripts/backup_installers.py packages/BeeBridge-Windows-preview-{x64,arm64}
+            .venv/bin/python -I scripts/backup_installers.py \
+              packages/BeeBridge-Windows-preview-x64/preview-*-x64 \
+              packages/BeeBridge-Windows-preview-arm64/preview-*-arm64
           fi
