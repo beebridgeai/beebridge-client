@@ -3,6 +3,7 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$script_dir/common.sh"
+export BEEBRIDGE_OSS_PYTHON=''
 
 fixture_dir=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/beebridge-release-test.XXXXXXXX")
 trap '/bin/rm -rf "$fixture_dir"' EXIT

@@ -177,6 +177,10 @@ try {
     $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ready 'build-info.json') -Encoding utf8
     [IO.Directory]::Move($ready, $destination)
     Write-Output $destination
+    if ($env:BEEBRIDGE_OSS_PYTHON) {
+        $uploader = Join-Path $windowsRoot '../../scripts/backup_installers.py'
+        Invoke-Checked $env:BEEBRIDGE_OSS_PYTHON @('-I', $uploader, $destination) | Out-Host
+    }
 } finally {
     Pop-Location
     Remove-Item -LiteralPath $stage -Recurse -Force

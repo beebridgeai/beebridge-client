@@ -5,13 +5,24 @@ on:
     paths:
       - 'apps/windows/**'
       - '.github/workflows/windows*.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/windows/**'
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选，填写已公开的 windows-v 标签，仅备份该发行版'
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name != 'release' && !inputs.release_tag
     name: Windows ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -99,3 +110,63 @@ jobs:
             apps/windows/TestResults/Usage/*.log
             apps/windows/artifacts/preview-*-${{ matrix.arch }}/*-smoke.log
           if-no-files-found: ignore
+
+  backup:
+    name: Back up Windows installers to OSS
+    needs: build
+    if: >-
+      !cancelled() && github.repository == 'beebridgeai/beebridge-client' &&
+      ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+        (needs.build.result == 'success' || inputs.release_tag != '')) ||
+       (github.event_name == 'release' && startsWith(github.ref, 'refs/tags/windows-v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && 'main' || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Download the verified preview installers
+        if: env.RELEASE_TAG == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: BeeBridge-Windows-preview-*
+          path: packages
+      - name: Download the published installers
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_TAG" == windows-v* ]]
+          [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" == false ]]
+          gh release download "$RELEASE_TAG" -p 'BeeBridge-*-Setup.exe' -p SHA256SUMS -D packages/release
+      - name: Install the OSS SDK
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r scripts/requirements-oss.txt
+      - name: Test checksum and retry handling
+        run: .venv/bin/python -B -m unittest discover -s scripts
+      - name: Obtain short-lived OSS credentials
+        id: oss
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1.1.0
+        with:
+          oidc-provider-arn: ${{ vars.BEEBRIDGE_OSS_PROVIDER_ARN }}
+          role-to-assume: ${{ vars.BEEBRIDGE_OSS_ROLE_ARN }}
+          role-session-expiration: 900
+      - name: Verify and back up both architectures
+        env:
+          OSS_ACCESS_KEY_ID: ${{ steps.oss.outputs.aliyun-access-key-id }}
+          OSS_ACCESS_KEY_SECRET: ${{ steps.oss.outputs.aliyun-access-key-secret }}
+          OSS_SESSION_TOKEN: ${{ steps.oss.outputs.aliyun-security-token }}
+        run: |
+          if [[ -n "$RELEASE_TAG" ]]; then
+            .venv/bin/python -I scripts/backup_installers.py packages/release
+          else
+            .venv/bin/python -I scripts/backup_installers.py packages/BeeBridge-Windows-preview-{x64,arm64}
+          fi

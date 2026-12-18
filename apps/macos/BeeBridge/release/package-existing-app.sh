@@ -32,3 +32,4 @@ make_disk_image "$app" "$image" "$local_volume_name"
 finish_stage
 printf 'Local ad-hoc artifacts in %s\n' "$release_dir"
 /bin/cat "$release_dir/SHA256SUMS"
+backup_installers "$release_dir"
