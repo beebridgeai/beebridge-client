@@ -24,7 +24,7 @@ struct ClaudeDesktopGateway {
     }
 
     // Export the flat JSON that Claude's configuration picker imports. Enter the key in Claude's Connection form.
-    static func importProfile(model: Model? = nil, excluding key: String) throws -> Data {
+    static func importProfile(model: Model? = nil, excluding key: String? = nil) throws -> Data {
         guard model?.isValid(excluding: key) != false else { throw ClaudeDesktopGatewayIssue.invalidSelection }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

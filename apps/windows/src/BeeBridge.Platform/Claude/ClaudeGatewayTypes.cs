@@ -26,6 +26,7 @@ public sealed record ClaudeGatewayState(
     string Detail)
 {
     public bool IsAutomatic { get; init; }
+    public ToolWorkspaceBinding? ManualWorkspace { get; init; }
 }
 
 public sealed class ClaudeGatewayPlan

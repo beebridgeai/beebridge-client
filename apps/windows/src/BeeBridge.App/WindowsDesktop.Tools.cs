@@ -34,26 +34,38 @@ internal sealed partial class WindowsDesktop
                 var config = installation.Installed ? workBuddy.Inspect() : null;
                 int count = config?.Managed.Count ?? 0;
                 string modelStatus = count > 0 ? $"已配置 {count} 个蜂桥模型" : "官方默认";
-                return new(installation.Installed, modelStatus, null, count > 0, available, config);
+                return new(installation.Installed, modelStatus, UsingBeeBridge: count > 0,
+                    SupportsModelEdit: available, WorkBuddy: config);
             }
             if (tool == DesktopTool.Codex)
             {
                 var status = codex.Inspect(PlatformContext(preferences.Read()));
-                return new(installation.Installed, status.Label, status.Notice, status.ManagedConfig is not null);
+                bool pending = status.ManagedConfig is { } config && status.WorkspaceBinding is not null &&
+                    DesktopApplications.CodexRestartPending(installation, config);
+                return new(installation.Installed, status.Label, status.Notice, status.ManagedConfig is not null,
+                    status.WorkspaceBinding, pending);
             }
             detectedClaude = installation.Installed ? new ClaudeDesktopInstallation(
                 Version.TryParse(installation.Version, out var version) ? version : null, installation.Channel ?? "unknown", installation.Architecture) : null;
             var gateway = claude.Inspect(detectedClaude);
+            var binding = detectedClaude is not null && gateway.IsAutomatic ? claude.InspectBinding() : null;
+            var pendingClaude = gateway.Stage == ClaudeGatewayStage.RestartRequired &&
+                (binding is null || !DesktopApplications.ClaudeStartedAfter(installation, binding.WrittenAt));
             string label = gateway.Stage switch
             {
                 ClaudeGatewayStage.Verified => "蜂桥",
                 ClaudeGatewayStage.Managed => "组织管理",
+                ClaudeGatewayStage.RestartRequired when !pendingClaude => "蜂桥 · 等待请求验证",
                 ClaudeGatewayStage.RestartRequired or ClaudeGatewayStage.RestoreRestartRequired => "等待重启",
                 ClaudeGatewayStage.AwaitingVerification => "等待验证",
                 ClaudeGatewayStage.ManualImport or ClaudeGatewayStage.ManualRestore => "等待用户操作",
                 _ => "待核对"
             };
-            return new(installation.Installed, label, gateway.Detail, gateway.Stage == ClaudeGatewayStage.Verified);
+            var detail = gateway.Stage == ClaudeGatewayStage.RestartRequired && !pendingClaude
+                ? "已检测到 Claude 重启，等待实际请求验证。" : gateway.Detail;
+            return new(installation.Installed, label, detail,
+                gateway.Stage == ClaudeGatewayStage.Verified || binding is not null && !pendingClaude,
+                binding, pendingClaude, gateway.ManualWorkspace);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
@@ -93,11 +105,15 @@ internal sealed partial class WindowsDesktop
         if (request.Model != null && !selection.Models.Contains(request.Model, StringComparer.Ordinal))
             throw new InvalidOperationException("所选模型当前未确认支持 Responses，请刷新模型目录。");
         EnsureSession(generation, token);
-        var plan = codex.PreviewConnect(context, request.Model);
-        return new(Describe(plan), ct =>
+        var plan = request.PreserveModel ? codex.PreviewBinding(context) : codex.PreviewConnect(context, request.Model);
+        var binding = PersonalBinding(request);
+        string description = plan.PreservesOriginalBeeBridge
+            ? $"{Describe(plan)}\n\n保存后，Codex 的新请求使用个人钱包计费。"
+            : Describe(plan);
+        return new(description, ct =>
         {
             EnsureSession(generation, ct);
-            codex.ConfirmConnect(plan, selection.TakeKey(ct));
+            codex.ConfirmConnect(plan, selection.TakeKey(ct), binding);
             return Task.CompletedTask;
         });
     }
@@ -125,6 +141,13 @@ internal sealed partial class WindowsDesktop
         }));
     }
 
-    private static string Describe(CodexRoutePreview plan) => plan.Target + "\n\n" +
-        string.Join("\n", plan.Changes.Select(change => $"{change.Field}  {change.Before ?? "（未设置）"} → {change.After ?? "（移除）"}"));
+    private static string Describe(CodexRoutePreview plan)
+    {
+        string summary = plan.PreservesOriginalBeeBridge
+            ? plan.Restoring ? "写回独立接入前的默认路由，并移除 BeeBridge Desktop 的配置和本机绑定。恢复后按原路由计费。使用旧 beebridge 项的请求会计入原凭据对应的蜂桥钱包，具体归属待核验。\n\n"
+                : "保留原有 beebridge 接入项和凭据。保存后，Codex 默认使用 BeeBridge Desktop。显式选择原接入项的 Profile 仍使用原凭据。部分 Codex 版本会按服务商筛选历史会话。旧会话可能暂时不在默认列表中，恢复原配置后可再次查看。\n\n"
+            : "";
+        return summary + plan.Target + "\n\n" + string.Join("\n", plan.Changes.Select(change =>
+            $"{change.Field}  {change.Before ?? "（未设置）"} → {change.After ?? "（移除）"}"));
+    }
 }

@@ -21,9 +21,14 @@ internal sealed class TrayIcon : IDisposable
     private const uint ContextMenu = 0x007b, RightButtonUp = 0x0205, LeftDoubleClick = 0x0203;
     private const uint SelectIcon = 0x0400, KeyboardSelectIcon = 0x0401;
     private const uint NullMessage = 0;
+    private const uint FirstWorkspace = 1000;
     private readonly nint window;
     private readonly Func<DesktopTool, string> actionLabel;
+    private readonly Func<DesktopTool, string> setupLabel;
+    private readonly Func<string?> walletLabel;
     private readonly Action<TrayCommand> dispatch;
+    private readonly Func<IReadOnlyList<WorkspaceMenuItem>> workspaceItems;
+    private readonly Action<string?> dispatchWorkspace;
     private readonly Action<bool> availabilityChanged;
     private readonly DispatcherQueueTimer retryTimer;
     private readonly SubclassProcedure procedure;
@@ -38,11 +43,17 @@ internal sealed class TrayIcon : IDisposable
     private bool disposed;
 
     internal TrayIcon(nint window, DispatcherQueue dispatcher, Func<DesktopTool, string> actionLabel,
-        Action<TrayCommand> dispatch, Action<bool> availabilityChanged, string? iconPath)
+        Action<TrayCommand> dispatch, Action<bool> availabilityChanged, string? iconPath,
+        Func<IReadOnlyList<WorkspaceMenuItem>>? workspaceItems = null, Action<string?>? dispatchWorkspace = null,
+        Func<DesktopTool, string>? setupLabel = null, Func<string?>? walletLabel = null)
     {
         this.window = window;
         this.actionLabel = actionLabel;
+        this.setupLabel = setupLabel ?? (tool => $"接入 {tool}…");
+        this.walletLabel = walletLabel ?? (() => null);
         this.dispatch = dispatch;
+        this.workspaceItems = workspaceItems ?? (() => []);
+        this.dispatchWorkspace = dispatchWorkspace ?? (_ => { });
         this.availabilityChanged = availabilityChanged;
         retryTimer = dispatcher.CreateTimer();
         retryTimer.IsRepeating = false;
@@ -137,8 +148,11 @@ internal sealed class TrayIcon : IDisposable
             {
                 var point = version4 ? new Point { X = unchecked((short)wParam), Y = unchecked((short)(wParam >> 16)) } : default;
                 if (!version4 || point is { X: -1, Y: -1 }) GetCursorPos(out point);
-                var command = ShowMenu(point);
-                if (command != 0) dispatch(command);
+                var spaces = workspaceItems();
+                uint command = ShowMenu(point, spaces);
+                if (command >= FirstWorkspace && command - FirstWorkspace < spaces.Count)
+                    dispatchWorkspace(spaces[(int)(command - FirstWorkspace)].TenantId);
+                else if (command != 0 && command < FirstWorkspace) dispatch((TrayCommand)command);
             }
             else if (notification is SelectIcon or KeyboardSelectIcon or LeftDoubleClick)
             {
@@ -149,7 +163,7 @@ internal sealed class TrayIcon : IDisposable
         return DefSubclassProc(hwnd, message, wParam, lParam);
     }
 
-    private TrayCommand ShowMenu(Point point)
+    private uint ShowMenu(Point point, IReadOnlyList<WorkspaceMenuItem> spaces)
     {
         if (showingMenu) return 0;
         nint menu = CreatePopupMenu();
@@ -157,12 +171,14 @@ internal sealed class TrayIcon : IDisposable
         showingMenu = true;
         try
         {
-            if (!Item(TrayCommand.Show, "打开蜂桥") || !Item(TrayCommand.Usage, "账户用量") || !Separator() ||
+            if (walletLabel() is { } wallet && !AppendMenu(menu, 0x0001, 0, MenuText(wallet))) return 0;
+            if (!Item(TrayCommand.Show, "打开蜂桥") || !Item(TrayCommand.Usage, "账户用量") ||
+                !AppendWorkspaces() || !Separator() ||
                 !Item(TrayCommand.Codex, actionLabel(DesktopTool.Codex)) || !Item(TrayCommand.Claude, actionLabel(DesktopTool.Claude)) ||
                 !Item(TrayCommand.WorkBuddy, actionLabel(DesktopTool.WorkBuddy)) ||
                 !Item(TrayCommand.Terminal, "打开 Codex 终端") || !Separator() ||
-                !Item(TrayCommand.SetupCodex, "接入 Codex…") || !Item(TrayCommand.SetupClaude, "接入 Claude…") ||
-                !Item(TrayCommand.SetupWorkBuddy, "接入 WorkBuddy…") ||
+                !Item(TrayCommand.SetupCodex, setupLabel(DesktopTool.Codex)) || !Item(TrayCommand.SetupClaude, setupLabel(DesktopTool.Claude)) ||
+                !Item(TrayCommand.SetupWorkBuddy, setupLabel(DesktopTool.WorkBuddy)) ||
                 !Item(TrayCommand.RestoreCodex, "恢复 Codex 配置…") || !Item(TrayCommand.RestoreClaude, "恢复 Claude 配置…") ||
                 !Item(TrayCommand.RestoreWorkBuddy, "恢复 WorkBuddy 配置…") ||
                 !Separator() || !Item(TrayCommand.Settings, "设置") || !Item(TrayCommand.Exit, "退出蜂桥")) return 0;
@@ -170,7 +186,7 @@ internal sealed class TrayIcon : IDisposable
             // Shell menus need a foreground owner and a posted message after TrackPopupMenuEx returns.
             SetForegroundWindow(window);
             const uint rightButton = 0x02, bottomAlign = 0x20, noNotify = 0x80, returnCommand = 0x100;
-            return (TrayCommand)TrackPopupMenuEx(menu, rightButton | bottomAlign | noNotify | returnCommand, point.X, point.Y, window, 0);
+            return TrackPopupMenuEx(menu, rightButton | bottomAlign | noNotify | returnCommand, point.X, point.Y, window, 0);
         }
         finally
         {
@@ -184,7 +200,30 @@ internal sealed class TrayIcon : IDisposable
             }
         }
 
-        bool Item(TrayCommand command, string text) => AppendMenu(menu, 0, (nuint)command, text);
+        bool AppendWorkspaces()
+        {
+            if (spaces.Count == 0) return true;
+            nint submenu = CreatePopupMenu();
+            if (submenu == 0) return false;
+            bool attached = false;
+            try
+            {
+                for (int i = 0; i < spaces.Count; i++)
+                {
+                    var item = spaces[i];
+                    if (i == 1 && !AppendMenu(submenu, 0x0800, 0, null)) return false;
+                    if (!AppendMenu(submenu, item.Selected ? 0x0008u : 0, FirstWorkspace + (uint)i, MenuText(item.Label)))
+                        return false;
+                }
+                var active = spaces.FirstOrDefault(item => item.Selected)?.Label ?? "个人空间";
+                attached = AppendMenu(menu, 0x0010, unchecked((nuint)submenu), MenuText($"查看空间 · {active}"));
+                return attached;
+            }
+            finally { if (!attached) DestroyMenu(submenu); }
+        }
+
+        static string MenuText(string value) => value.Replace("&", "&&", StringComparison.Ordinal);
+        bool Item(TrayCommand command, string text) => AppendMenu(menu, 0, (nuint)command, MenuText(text));
         bool Separator() => AppendMenu(menu, 0x0800, 0, null);
     }
 

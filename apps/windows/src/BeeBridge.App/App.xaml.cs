@@ -42,7 +42,7 @@ public partial class App : Application
             catch (Exception error) when (error is ArgumentException or COMException or IOException) { }
         }
         var dispatcher = mainWindow.DispatcherQueue;
-        tray = new TrayIcon(mainWindow.Handle, dispatcher, mainWindow.ToolActionLabel,
+        tray = new TrayIcon(mainWindow.Handle, dispatcher, mainWindow.TrayToolActionLabel,
             command => dispatcher.TryEnqueue(() =>
             {
                 if (!exiting) mainWindow.HandleTrayCommand(command);
@@ -52,7 +52,11 @@ public partial class App : Application
                 if (exiting) return;
                 if (available) mainWindow.SetTrayUnavailable(false);
                 else ShowTrayFallback();
-            }, hasIcon ? iconPath : null);
+            }, hasIcon ? iconPath : null, mainWindow.WorkspaceMenuItems,
+            selected => dispatcher.TryEnqueue(() =>
+            {
+                if (!exiting) mainWindow.SwitchWorkspace(selected);
+            }), mainWindow.TraySetupLabel, mainWindow.TrayWalletLabel);
         lifetime?.Listen(dispatcher, ShowWindow);
         if (background && tray.EnsureRegistered()) mainWindow.Initialize();
         else ShowWindow();

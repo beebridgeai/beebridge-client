@@ -484,6 +484,7 @@ public sealed partial class MainWindow
             if (await selection.WaitAsync(timeout) is not null || window.activeDialog is not null)
                 throw new InvalidOperationException("取消后应关闭弹窗并放弃配置。");
             await window.VerifyClaudeGuideAsync(fixture, timeout);
+            await window.VerifyWorkConfigurationAsync(fixture, timeout);
 
             async Task VerifySelectionAsync(int index, long id)
             {
@@ -506,6 +507,119 @@ public sealed partial class MainWindow
             window.activeDialog?.Hide();
             window.Close();
         }
+    }
+
+    private async Task VerifyWorkConfigurationAsync(ConfigurationDesktop fixture, TimeSpan timeout)
+    {
+        var workspace = new WorkspaceMembership("bb01311f-3825-4f53-bc64-11803cf19a58", "合成企业", "member",
+            "bb01311f-3825-4f53-bc64-11803cf19a59", "101", "1");
+        var first = new WorkspaceKey("11111111-2222-4333-8444-555555555555", "研发", "auto", "****1111", true, new string('a', 32));
+        var second = first with { Uuid = "11111111-2222-4333-8444-555555555556", Name = "测试" };
+        fixture.CenterHome = new("合成账户", "$0.00", new(true, "原蜂桥配置"), new(false, "未安装"),
+            new(true, "官方默认"), false, AccountId: 21);
+        fixture.Workspaces = new("21", true, [workspace]);
+        home = fixture.CenterHome;
+        workspaceDirectory = fixture.Workspaces;
+        workspaceOwner = 21;
+        SetVisibleWorkspace(workspace, null);
+        if (!TraySetupLabel(DesktopTool.WorkBuddy).Contains("个人 API Key", StringComparison.Ordinal) ||
+            !TraySetupLabel(DesktopTool.Codex).Contains("工作 Key", StringComparison.Ordinal) ||
+            !TraySetupLabel(DesktopTool.Claude).Contains("工作 Key", StringComparison.Ordinal))
+            throw new InvalidOperationException("企业空间中仅 Codex 和 Claude Desktop 可改用工作 Key。");
+
+        var workBuddy = SetupAsync(DesktopTool.WorkBuddy);
+        var buddyDialog = await WaitForDialogAsync("配置 WorkBuddy");
+        InvokeButton(CommandButton(buddyDialog, "CloseButton"));
+        await workBuddy.WaitAsync(timeout);
+        if (fixture.WorkPreviews != 0 || fixture.WorkKeyReads != 0 || fixture.WorkKeyRequests != 0)
+            throw new InvalidOperationException("配置 WorkBuddy 时不得读取或申请工作 Key。");
+
+        var single = ChooseWorkKeyAsync(DesktopTool.Codex, workspace, [first], CancellationToken.None);
+        var dialog = await WaitForDialogAsync("为 Codex 选择工作 Key");
+        if (Picker(dialog).SelectedIndex != 0 || !dialog.IsPrimaryButtonEnabled)
+            throw new InvalidOperationException("唯一工作 Key 应预选。");
+        InvokeButton(CommandButton(dialog, "CloseButton"));
+        if (await single.WaitAsync(timeout) is not null) throw new InvalidOperationException("取消后应放弃所选工作 Key。");
+
+        var multiple = ChooseWorkKeyAsync(DesktopTool.Codex, workspace, [first, second], CancellationToken.None);
+        dialog = await WaitForDialogAsync("为 Codex 选择工作 Key");
+        var picker = Picker(dialog);
+        if (picker.SelectedIndex != -1 || dialog.IsPrimaryButtonEnabled)
+            throw new InvalidOperationException("有多把工作 Key 时应等待显式选择。");
+        picker.SelectedIndex = 1;
+        await App.WaitForFramesAsync();
+        if (!dialog.IsPrimaryButtonEnabled) throw new InvalidOperationException("选中后应允许继续。");
+        InvokeButton(CommandButton(dialog, "PrimaryButton"));
+        if (await multiple.WaitAsync(timeout) != second) throw new InvalidOperationException("应采用用户所选的工作 Key。");
+
+        fixture.WorkKeyList = new([], "eligible", "auto");
+        fixture.WorkPreviewError = new InvalidOperationException("Codex 工作配置预检未通过（合成错误）。");
+        await SetupWorkAsync(DesktopTool.Codex, workspace).WaitAsync(timeout);
+        if (fixture.WorkPreviews != 1 || fixture.WorkKeyReads != 0 || fixture.WorkKeyRequests != 0 || activeDialog is not null)
+            throw new InvalidOperationException("预检拒绝时不得发起默认工作 Key 授权。");
+
+        fixture.WorkPreviewError = null;
+        var paused = SetupWorkAsync(DesktopTool.Codex, workspace);
+        dialog = await WaitForDialogAsync("给 Codex 使用工作 Key");
+        var description = ((TextBlock)((ScrollViewer)dialog.Content).Content).Text;
+        if (!description.Contains("默认工作 Key", StringComparison.Ordinal) || !description.Contains("auto 分组", StringComparison.Ordinal) ||
+            !description.Contains("保留原有 beebridge", StringComparison.Ordinal) ||
+            !description.Contains("合成企业 · 工作钱包", StringComparison.Ordinal) ||
+            !Equals(dialog.PrimaryButtonText, "在浏览器确认创建") || fixture.WorkKeyRequests != 0)
+            throw new InvalidOperationException("授权前应列出要创建的工作 Key、原配置和计费归属。");
+        InvokeButton(CommandButton(dialog, "CloseButton"));
+        await paused.WaitAsync(timeout);
+        if (fixture.WorkKeyRequests != 0) throw new InvalidOperationException("授权前取消不得创建工作 Key。");
+
+        var pending = SetupWorkAsync(DesktopTool.Codex, workspace);
+        dialog = await WaitForDialogAsync("给 Codex 使用工作 Key");
+        InvokeButton(CommandButton(dialog, "PrimaryButton"));
+        await pending.WaitAsync(timeout);
+        if (fixture.WorkKeyRequests != 1 || fixture.WorkKeyReads != 2 ||
+            !Feedback.Message.Contains("请稍后重新读取工作 Key", StringComparison.Ordinal))
+            throw new InvalidOperationException("同步中只应提示稍后读取工作 Key。");
+
+        fixture.WorkKeyError = WorkspaceErrorCode.TargetChanged;
+        var changed = SetupWorkAsync(DesktopTool.Codex, workspace);
+        dialog = await WaitForDialogAsync("给 Codex 使用工作 Key");
+        InvokeButton(CommandButton(dialog, "PrimaryButton"));
+        await changed.WaitAsync(timeout);
+        if (fixture.WorkKeyRequests != 2 || fixture.WorkKeyReads != 4 ||
+            !Feedback.Message.Contains("已重新读取，请重新选择", StringComparison.Ordinal))
+            throw new InvalidOperationException("工作 Key 变化后应只读取新列表并等待用户选择。");
+
+        using var lifetime = new CancellationTokenSource();
+        var display = ShowWorkSecretDialogAsync(() => ConfigurationDesktop.SyntheticKey, lifetime.Token, CancellationToken.None);
+        dialog = await WaitForDialogAsync("所选工作 Key");
+        var keyText = RevealedText(dialog);
+        if (keyText.Text != ConfigurationDesktop.SyntheticKey) throw new InvalidOperationException("短时窗口应显示合成 Key。");
+        await Task.Run(lifetime.Cancel);
+        if (await display.WaitAsync(timeout) || keyText.Text.Length != 0 || activeDialog is not null)
+            throw new InvalidOperationException("后台授权结束后应清空文本并关闭短时窗口。");
+
+        var interrupted = RunOperationAsync(token => ShowWorkSecretDialogAsync(() => ConfigurationDesktop.SyntheticKey, CancellationToken.None, token));
+        dialog = await WaitForDialogAsync("所选工作 Key");
+        keyText = RevealedText(dialog);
+        SwitchWorkspace(null);
+        await interrupted.WaitAsync(timeout);
+        await Task.WhenAll(refreshes.ToArray()).WaitAsync(timeout);
+        if (keyText.Text.Length != 0 || activeDialog is not null || visibleWorkspace is not null)
+            throw new InvalidOperationException("切换空间时应先清空并关闭短时窗口。");
+
+        async Task<ContentDialog> WaitForDialogAsync(string title)
+        {
+            using var deadline = new CancellationTokenSource(timeout);
+            while (!deadline.IsCancellationRequested)
+            {
+                await App.WaitForFramesAsync();
+                if (activeDialog is { Content: ScrollViewer { IsLoaded: true, ActualWidth: > 0 } } current && Equals(current.Title, title))
+                    return current;
+            }
+            throw new TimeoutException($"未打开弹窗「{title}」。");
+        }
+
+        static ComboBox Picker(ContentDialog dialog) => ((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<ComboBox>().Single();
+        static TextBlock RevealedText(ContentDialog dialog) => ((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBlock>().Last();
     }
 
     private async Task VerifyClaudeGuideAsync(ConfigurationDesktop fixture, TimeSpan timeout)
@@ -657,6 +771,42 @@ public sealed partial class MainWindow
         public int OpenAttempts { get; private set; }
         public HomeView? CenterHome { get; set; }
         public UsageView? CenterOverview { get; set; }
+        public WorkspaceDirectory? Workspaces { get; set; }
+        public WorkspaceKeyList WorkKeyList { get; set; } = new([], null, null);
+        public Exception? WorkPreviewError { get; set; }
+        public WorkspaceErrorCode WorkKeyError { get; set; } = WorkspaceErrorCode.CachePending;
+        public int WorkKeyReads { get; private set; }
+        public int WorkPreviews { get; private set; }
+        public int WorkKeyRequests { get; private set; }
+
+        public Task<WorkspaceDirectory> ReadWorkspacesAsync(CancellationToken token) => Workspaces is { } directory
+            ? Task.FromResult(directory) : throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+
+        public Task<WorkspaceSummary> ReadWorkspaceSummaryAsync(WorkspaceMembership workspace, int days, CancellationToken token) =>
+            Task.FromResult(new WorkspaceSummary("21", workspace.TenantId, workspace.MemberId, workspace.WorkUserId, workspace.Version,
+                days, "0", "0", "0", "0", [], []));
+
+        public Task<WorkspaceKeyList> ListWorkKeysAsync(WorkspaceMembership workspace, CancellationToken token)
+        {
+            WorkKeyReads++;
+            return Task.FromResult(WorkKeyList);
+        }
+
+        public Task<WorkBindingPreview> PreviewWorkBindingAsync(WorkspaceMembership workspace, DesktopTool tool, CancellationToken token)
+        {
+            WorkPreviews++;
+            if (WorkPreviewError is { } error) throw error;
+            return Task.FromResult(new WorkBindingPreview("保留原有 beebridge 配置。", (_, _, _) => throw new NotSupportedException()));
+        }
+
+        public Task<AuthorizedWorkKey> AuthorizeWorkKeyAsync(WorkspaceMembership workspace, WorkspaceKey? key, DesktopTool tool,
+            WorkKeyDelivery delivery, CancellationToken token)
+        {
+            if (key is not null || tool != DesktopTool.Codex || delivery != WorkKeyDelivery.Configure)
+                throw new InvalidOperationException("未收到预期的默认工作 Key 申请。");
+            WorkKeyRequests++;
+            throw new WorkspaceException(WorkKeyError);
+        }
 
         public async Task<IReadOnlyList<KeyChoice>> ListKeysAsync(CancellationToken token)
         {

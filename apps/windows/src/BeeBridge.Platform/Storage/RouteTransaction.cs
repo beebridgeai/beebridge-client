@@ -48,6 +48,12 @@ public sealed class RouteTransaction
         this.checkpoint = checkpoint;
     }
 
+    internal Snapshot ReadConfigSnapshot(string path)
+    {
+        using var files = new WindowsRouteFiles(root, createRoot: false);
+        return ReadTarget(files, WindowsRouteFiles.Normalize(path));
+    }
+
     internal void CreateConfigDirectory(string directory)
     {
         using var files = new WindowsRouteFiles(root, createRoot: true);

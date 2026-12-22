@@ -116,7 +116,7 @@ struct CredentialMigration: Sendable {
             }
             for record in backup.transactions.values where record.tool == .codex {
                 codexPaths.insert(record.path)
-                if record.kind == .apply, let binding = try codexBinding(in: record.after) {
+                if record.kind == .apply, let binding = try codexBinding(in: record.after, provider: record.next.codexProvider ?? .standard) {
                     recordedHelpers.insert(binding)
                 }
             }
@@ -124,6 +124,7 @@ struct CredentialMigration: Sendable {
         let codexPolicy = RoutePolicy(tool: .codex)
         let codexIDs = try legacy.routeIDs(.codexKey)
         let defaultHelper = try RouteDirectory.cleanPath(CredentialHelper.location(in: storage).path)
+        let defaultDesktopHelper = try RouteDirectory.cleanPath(CredentialHelper.location(in: storage, provider: .desktop).path)
         let previousHelper = try RouteDirectory.open(storage + "/Credentials")?.names().contains(CredentialHelper.name) == true
         if !codexPaths.isEmpty || !codexIDs.isEmpty || previousHelper {
             let roots = [records.contexts[.codex]?.configDirectory,
@@ -197,7 +198,7 @@ struct CredentialMigration: Sendable {
         for binding in helpers.sorted(by: { ($0.path, $0.id.uuidString) < ($1.path, $1.id.uuidString) }) {
             guard let key = published[.codexKey, binding.id.uuidString.lowercased()] else { continue }
             let target = URL(fileURLWithPath: binding.path)
-            let isDefault = binding.path == defaultHelper
+            let isDefault = binding.path == defaultHelper || binding.path == defaultDesktopHelper
             if !isDefault && !requiredHelpers.contains(binding) && !FileManager.default.fileExists(atPath: target.path) { continue }
             do {
                 if installed.insert(binding.path).inserted {
@@ -251,15 +252,16 @@ struct CredentialMigration: Sendable {
         guard record.kind == .apply, record.newSelectionAccount == owner,
               selections[record.id] == nil else { throw RouteProblem.damaged }
         if record.tool == .codex {
-            guard try codexBinding(in: record.after)?.id == record.id else { throw RouteProblem.damaged }
+            guard try codexBinding(in: record.after, provider: record.next.codexProvider ?? .standard)?.id == record.id else { throw RouteProblem.damaged }
         }
         selections[record.id] = Selection(tool: record.tool, owner: owner, required: required)
     }
 
-    private func codexBinding(in file: RouteFileVersion) throws -> CodexBinding? {
+    private func codexBinding(in file: RouteFileVersion, provider: CodexProvider? = nil) throws -> CodexBinding? {
         guard let bytes = file.bytes else { return nil }
         let document = try RouteValue.parse(bytes, for: .codex)
-        let provider = RoutePolicy.codexProvider
+        let active = try document.value(at: ["model_provider"])?.string
+        let provider = (provider ?? (active == CodexProvider.desktop.rawValue ? .desktop : .standard)).path
         guard try document.value(at: provider + ["base_url"])?.string == RoutePolicy.gateway + "/v1",
               let value = try document.value(at: provider + ["auth", "args"]),
               case .array(let args) = value, args.count == 3,
@@ -273,7 +275,7 @@ struct CredentialMigration: Sendable {
     private func routeScopes() throws -> [String: RouteDirectory] {
         guard let root = try RouteDirectory.open(storage + "/Routes") else { return [:] }
         var result: [String: RouteDirectory] = [:]
-        for scope in try root.names() where scope.utf8.count == 64 && scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
+        for scope in try RouteJournal.scopeNames(in: root) {
             if let directory = try RouteDirectory.open(root.path + "/" + scope, privateMode: true),
                try !RouteJournal.backupNames(in: directory).isEmpty { result[scope] = directory }
         }

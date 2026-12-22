@@ -1,0 +1,46 @@
+{
+  "eligible": {
+    "tenant_id": "bb01311f-3825-4f53-bc64-11803cf19a58",
+    "member_id": "bb01311f-3825-4f53-bc64-11803cf19a59",
+    "work_user_id": "101",
+    "version": "1",
+    "account_id": "21",
+    "p": 1,
+    "page_size": 50,
+    "total": 0,
+    "items": [],
+    "default_key_state": "eligible",
+    "default_key_group": "auto"
+  },
+  "created": {
+    "tenant_id": "bb01311f-3825-4f53-bc64-11803cf19a58",
+    "member_id": "bb01311f-3825-4f53-bc64-11803cf19a59",
+    "work_user_id": "101",
+    "version": "1",
+    "account_id": "21",
+    "p": 1,
+    "page_size": 50,
+    "total": 1,
+    "items": [
+      {
+        "uuid": "11111111-2222-4333-8444-555555555555",
+        "name": "默认工作 Key",
+        "group": "auto",
+        "enabled": true,
+        "masked_key": "sk-aaaaaa****aaaa",
+        "version": "fef131043217f7f482602ee93b5043e7"
+      }
+    ],
+    "default_key_state": "available",
+    "default_key_group": "auto"
+  },
+  "request": {
+    "tenant_id": "bb01311f-3825-4f53-bc64-11803cf19a58",
+    "key_source": "create_default",
+    "tool": "codex",
+    "delivery": "configure",
+    "redirect_uri": "http://127.0.0.1:37723/beebridge/callback",
+    "state": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "code_challenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM"
+  }
+}

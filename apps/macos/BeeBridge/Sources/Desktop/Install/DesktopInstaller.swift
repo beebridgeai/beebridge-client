@@ -110,6 +110,7 @@ struct InstallerDependencies: Sendable {
     var environment: [String: String] = [:]
     var runningApplications: @MainActor @Sendable (String) -> [URL] = { _ in [] }
     var isApplicationRunning: @MainActor @Sendable (String) -> Bool = { _ in false }
+    var requestApplicationTermination: @MainActor @Sendable (String) -> Void = { _ in }
     var observeApplicationTerminations: @MainActor @Sendable (@escaping @Sendable (String) -> Void) -> (() -> Void) = { _ in {} }
     var openApplication: @MainActor @Sendable (URL) async throws -> Void = { url in
         try Task.checkCancellation()
@@ -162,6 +163,11 @@ struct InstallerDependencies: Sendable {
             },
             isApplicationRunning: { identifier in
                 NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains { !$0.isTerminated }
+            },
+            requestApplicationTermination: { identifier in
+                for app in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where !app.isTerminated {
+                    app.terminate()
+                }
             },
             observeApplicationTerminations: { onTermination in
                 let center = NSWorkspace.shared.notificationCenter
@@ -286,6 +292,24 @@ actor DesktopInstaller {
             }
             throw failure
         }
+    }
+
+    func restartClaudeDesktop() async throws {
+        try await preflightOpen(.claude, context: .init())
+        if await isClaudeDesktopRunning() {
+            let dependencies = dependencies
+            await dependencies.requestApplicationTermination(Self.claudeDesktopIdentifier)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { try await dependencies.waitForTermination(of: Self.claudeDesktopIdentifier) }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(15))
+                    throw RouteProblem("Claude Desktop 仍在运行。请保存工作并完全退出后，再重新打开。")
+                }
+                defer { group.cancelAll() }
+                _ = try await group.next()
+            }
+        }
+        try await open(.claude, context: .init())
     }
 
     func isClaudeDesktopRunning() async -> Bool {

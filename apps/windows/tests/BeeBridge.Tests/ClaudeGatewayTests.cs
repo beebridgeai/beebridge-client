@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeeBridge.Core;
 using BeeBridge.Platform;
 using Microsoft.Win32;
@@ -101,6 +102,108 @@ public sealed class ClaudeGatewayTests : IDisposable
         Assert.Equal(ClaudeGatewayStage.Idle, service.MarkRelaunched(plan.Id).Stage);
         Assert.Empty(secrets.Values);
     });
+
+    [WindowsFact]
+    public void WorkKeyRotationKeepsTheClaudeProfileAndOfflineRestore() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(HelperPath)!);
+        File.WriteAllText(HelperPath, "fixture helper is never executed");
+        var installation = new ClaudeDesktopInstallation(new Version(19, 9903, 1, 0), "msix", Architecture.X64);
+        var service = new ClaudeGatewayService(NewJournal, secrets, () => HelperPath, Path.Combine(root, "local"),
+            Path.Combine(root, "roaming"), [], () => policy, () => running, previewBuild: 19043);
+        var library = FixtureLibrary(ClaudeLibraryLocation.PackagedLocal);
+        var personal = new ToolWorkspaceBinding(123, "42", "个人 Key · ****1111");
+        var team = Binding();
+        var first = service.PreviewApply(installation, "claude-sonnet-fixture");
+        service.Apply(first, installation, Key, personal);
+        var indexPath = Path.Combine(library, "_meta.json");
+        var indexBytes = File.ReadAllBytes(indexPath);
+        var profilePath = Path.Combine(library, $"{first.Id:D}.json");
+        var preview = service.PreviewBinding(installation);
+        Assert.Equal(new[] { "claude-sonnet-fixture" }, preview.FixedModels);
+        running = true;
+        Assert.Throws<InvalidOperationException>(() => service.ApplyBinding(preview, installation, Key, team));
+        running = false;
+        const string next = "sk-synthetic-claude-work-fixture";
+        Assert.Equal(ClaudeGatewayStage.RestartRequired, service.ApplyBinding(preview, installation, next, team).Stage);
+        Assert.Equal(indexBytes, File.ReadAllBytes(indexPath));
+        using var document = JsonDocument.Parse(File.ReadAllBytes(profilePath));
+        var profile = document.RootElement;
+        Assert.Equal("claude-sonnet-fixture", profile.GetProperty("inferenceModels")[0].GetProperty("name").GetString());
+        var credential = profile.GetProperty("inferenceCredentialHelperArgs")[2].GetString();
+        Assert.NotEqual(first.Id.ToString("D"), credential);
+        Assert.DoesNotContain(next, File.ReadAllText(profilePath));
+        Assert.Equal(next, secrets.Read($"route/{credential}"));
+        Assert.Equal(Key, secrets.Read($"route/{first.Id:D}"));
+        Assert.Equal(team, service.InspectBinding()?.Current);
+        Assert.Equal(personal, service.InspectBinding()?.Previous);
+        Assert.Throws<InvalidOperationException>(() => service.ApplyBinding(preview, installation, Key, personal));
+        service.Restore(service.PreviewRestore(installation), installation);
+        Assert.Empty(Directory.GetFiles(library));
+        Assert.Equal(ClaudeGatewayStage.Idle, service.MarkRelaunched(first.Id).Stage);
+        Assert.Empty(secrets.Values);
+    });
+
+    [Fact]
+    public void RebindingReadsAllFixedModelsAndRejectsAmbiguousProfileModels()
+    {
+        static JsonObject Profile(string json) => JsonNode.Parse(json)!.AsObject();
+        Assert.Empty(ClaudeGatewayService.ReadFixedModels(Profile("{}")));
+        Assert.Equal(new[] { "model-a", "model-b" }, ClaudeGatewayService.ReadFixedModels(Profile(
+            """{"inferenceModels":[{"name":"model-a","label":"test"},{"name":"model-b"}]}""")));
+        Assert.Throws<InvalidOperationException>(() => ClaudeGatewayService.ReadFixedModels(Profile(
+            """{"inferenceModels":[{"label":"missing-id"}]}""")));
+        Assert.Throws<InvalidOperationException>(() => ClaudeGatewayService.ReadFixedModels(Profile(
+            """{"inferenceModels":"unknown-shape"}""")));
+    }
+
+    [Fact]
+    public void WorkImportStoresTheIntentSeparatelyAndRemainsPendingVerification()
+    {
+        var path = Path.Combine(root, "workspace-import.json");
+        var workspace = Binding();
+        var state = Create().SaveImport(path, workspace: workspace);
+        Assert.False(state.IsAutomatic);
+        Assert.Equal(workspace, Create().Inspect().ManualWorkspace);
+        Assert.Null(Create().InspectBinding());
+        using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+        Assert.False(document.RootElement.TryGetProperty("inferenceGatewayApiKey", out _));
+        Assert.DoesNotContain(workspace.KeyId!, File.ReadAllText(path));
+        var operation = state.OperationId!.Value;
+        var service = Create();
+        service.MarkApplied(operation);
+        Assert.Equal(ClaudeGatewayStage.AwaitingVerification, service.MarkRelaunched(operation).Stage);
+        Assert.Null(service.InspectBinding());
+    }
+
+    [Fact]
+    public void DefaultWorkImportCanBeExportedWithoutAKeyAndRemainsUnverifiedAfterRecordingTheRealKey()
+    {
+        var path = Path.Combine(root, "default-workspace-import.json");
+        var selection = Binding();
+        var pending = selection with { KeyId = null, KeyVersion = null, Label = "默认工作 Key" };
+        var service = Create();
+        var state = service.SaveImport(path, workspace: pending);
+        Assert.Equal(pending, Create().Inspect().ManualWorkspace);
+        var bytes = File.ReadAllBytes(path);
+        using var json = JsonDocument.Parse(bytes);
+        Assert.False(json.RootElement.TryGetProperty("inferenceGatewayApiKey", out _));
+        Assert.Throws<InvalidOperationException>(() => service.RecordManualWorkKey(selection with { WorkUserId = "999" }));
+        Assert.Equal(pending, Create().Inspect().ManualWorkspace);
+
+        service.RecordManualWorkKey(selection);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.Equal(selection, Create().Inspect().ManualWorkspace);
+        Assert.Equal(ClaudeGatewayStage.ManualImport, Create().Inspect().Stage);
+        Assert.Null(service.InspectBinding());
+        var operation = state.OperationId!.Value;
+        service.MarkApplied(operation);
+        Assert.Equal(ClaudeGatewayStage.AwaitingVerification, service.MarkRelaunched(operation).Stage);
+        Assert.Throws<InvalidOperationException>(() => service.RecordManualWorkKey(selection with { KeyId = Guid.NewGuid().ToString("D") }));
+    }
+
+    private static ToolWorkspaceBinding Binding() => new(123, Guid.NewGuid().ToString("D"), "研发 · ****2222", Guid.NewGuid().ToString("D"),
+        Guid.NewGuid().ToString("D"), "246", "澄光科技", new string('a', 32));
 
     [Fact]
     public void ExportWritesImportableJsonAndNeverPersistsTheSelectedKey()

@@ -124,8 +124,10 @@ public sealed class CredentialManager : ISecretStore
         ArgumentNullException.ThrowIfNull(referencedBindings);
         var retained = new HashSet<Guid>(referencedBindings);
         DeleteMatching("", name => name.StartsWith("account/", StringComparison.OrdinalIgnoreCase) ||
-            name.StartsWith("route/", StringComparison.OrdinalIgnoreCase) &&
-            Guid.TryParseExact(name[6..], "D", out var id) && !retained.Contains(id));
+            IsRouteEntry("route/", name) || IsRouteEntry("route-meta/", name));
+
+        bool IsRouteEntry(string folder, string name) => name.StartsWith(folder, StringComparison.OrdinalIgnoreCase) &&
+            Guid.TryParseExact(name[folder.Length..], "D", out var id) && !retained.Contains(id);
     }
 
     private void DeleteMatching(string relativePrefix, Func<string, bool> matches)

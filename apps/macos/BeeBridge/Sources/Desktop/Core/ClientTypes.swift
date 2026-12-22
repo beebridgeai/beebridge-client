@@ -54,7 +54,7 @@ enum DesktopPrimaryAction: Equatable {
 
 enum DesktopPage: String, CaseIterable { case home, usage, history }
 enum DesktopSheet: Identifiable, Equatable {
-    case account, bind(ClientTool), conflict(ClientTool), install(DesktopInstallTarget)
+    case account, bind(ClientTool), workBinding(ClientTool), conflict(ClientTool), install(DesktopInstallTarget)
     case claudeDesktopGateway, claudeDesktopRestore, credentialMigration
     case codexContext, workBuddy, workBuddyRestore, workBuddyGuide
 
@@ -63,6 +63,7 @@ enum DesktopSheet: Identifiable, Equatable {
         case .account: return "account"
         case .credentialMigration: return "credential-migration"
         case .bind(let tool): return "bind/" + tool.id
+        case .workBinding(let tool): return "work-binding/" + tool.id
         case .conflict(let tool): return "conflict/" + tool.id
         case .install(let target): return "install/" + target.id
         case .workBuddy: return "workbuddy/setup"
@@ -97,6 +98,7 @@ struct DesktopToolState {
     var path = ""
     var detail = ""
     var canRestore = false
+    var attribution: ToolKeyAttribution?
     var restoreDestination: ToolSource?
     var canReactivate = false
     var busy = false

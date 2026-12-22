@@ -5,6 +5,8 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../../../docs/fixtures/desktop-workspace.json" Link="desktop-workspace.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../../docs/fixtures/desktop-default-work-key.json" Link="desktop-default-work-key.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/BeeBridge.Core/BeeBridge.Core.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />

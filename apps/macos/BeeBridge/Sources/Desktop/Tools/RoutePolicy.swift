@@ -3,10 +3,20 @@ import Foundation
 import CredentialVault
 #endif
 
+enum CodexProvider: String, Codable, Sendable {
+    case standard = "beebridge"
+    case desktop = "beebridge_desktop"
+
+    var path: [String] { ["model_providers", rawValue] }
+    var displayName: String { self == .desktop ? "BeeBridge Desktop" : "BeeBridge" }
+}
+
 struct RoutePolicy {
     static let gateway = "https://api.beeaicloud.com"
     static let codexModel = ["model"]
-    static let codexProvider = ["model_providers", "beebridge"]
+    static let codexProvider = CodexProvider.standard.path
+    static let codexAlternateAuthFields = ["env_key", "experimental_bearer_token", "requires_openai_auth", "http_headers",
+                                           "env_http_headers", "aws", "gcp", "gateway_oauth"]
     private static let codexEndpoints = ["openai_base_url", "chatgpt_base_url"]
     static let codexDefaultPaths = (["model", "review_model", "model_provider"] + codexEndpoints).map { [$0] }
     static let claudeModels = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -16,6 +26,13 @@ struct RoutePolicy {
     static let claudeRemoved = ["ANTHROPIC_API_KEY"] + claudeCloud
 
     let tool: ClientTool
+    let provider: CodexProvider
+
+    init(tool: ClientTool, provider: CodexProvider = .standard) {
+        self.tool = tool
+        self.provider = provider
+    }
+
     var fileName: String { tool == .codex ? "config.toml" : "settings.json" }
     var rootVariable: String { tool == .codex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR" }
     var defaultDirectory: String { tool == .codex ? ".codex" : ".claude" }
@@ -30,9 +47,9 @@ struct RoutePolicy {
 
     var ownedPaths: [[String]] {
         if tool == .codex {
-            let auth = Self.codexProvider + ["auth"]
+            let auth = provider.path + ["auth"]
             return [Self.codexModel, ["model_provider"]] +
-                ["name", "base_url", "wire_api"].map { Self.codexProvider + [$0] } +
+                ["name", "base_url", "wire_api"].map { provider.path + [$0] } +
                 ["command", "args", "timeout_ms", "refresh_interval_ms"].map { auth + [$0] }
         }
         let environment = Self.claudeModels + Self.claudeRemoved + ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]
@@ -47,13 +64,13 @@ struct RoutePolicy {
     }
 
     var parentPaths: [[String]] {
-        tool == .codex ? [["model_providers"], Self.codexProvider, Self.codexProvider + ["auth"]] : [["env"]]
+        tool == .codex ? [["model_providers"], provider.path, provider.path + ["auth"]] : [["env"]]
     }
 
     func fields(model: String?, key: String, helper: String?, id: UUID) throws -> [RouteValue?] {
         if tool == .codex {
             guard let helper, helper.hasPrefix("/") else { throw RouteProblem.unsafe }
-            return [model.map(RouteValue.string), .string("beebridge"), .string("BeeBridge"), .string(Self.gateway + "/v1"), .string("responses"),
+            return [model.map(RouteValue.string), .string(provider.rawValue), .string(provider.displayName), .string(Self.gateway + "/v1"), .string("responses"),
                     .string(helper), .array([.string("credential"), .string("--id"), .string(id.uuidString.lowercased())]),
                     .number("5000"), .number("0")]
         }
@@ -104,6 +121,74 @@ struct RoutePolicy {
         if enabled == 1 { return .other }
         guard let base = try text(document, at: ["env", "ANTHROPIC_BASE_URL"]) else { return .official }
         return try endpointSource(base, official: ["api.anthropic.com"])
+    }
+
+    func codexTopLevelModel(_ value: RouteValue?) throws -> String? {
+        guard let value, value != .string("") else { return nil }
+        guard let model = value.string, Self.validModel(model),
+              !model.lowercased().hasPrefix("sk-"), !model.lowercased().hasPrefix("nap_") else {
+            throw RouteProblem("原有 Codex 顶层模型无法核验。请先检查模型设置。")
+        }
+        return model
+    }
+
+    func validateLegacyBeeBridgeProvider(_ document: RouteValue) throws {
+        let legacy = CodexProvider.standard.path
+        let endpoint = try text(document, at: legacy + ["base_url"])
+        let wire = try document.value(at: legacy + ["wire_api"])
+        guard let provider = try valueAsTable(document, at: legacy), let endpoint,
+              try endpointSource(endpoint, official: []) == .bee,
+              wire == nil || wire == .string("responses") else {
+            throw RouteProblem("原有 beebridge 服务地址或协议无法核验。请先检查 Codex 配置。")
+        }
+        let invalidAuth = RouteProblem("原有 beebridge 的认证方式冲突或无法核验。请先检查 Codex 配置。")
+        let authFields = ["auth", "env_key", "experimental_bearer_token", "aws", "gcp", "gateway_oauth"]
+        let active = authFields.filter { provider[$0] != nil }
+        let openAI = provider["requires_openai_auth"]
+        guard active.count <= 1, openAI == nil || openAI == .bool(false) || openAI == .bool(true) && active.isEmpty else {
+            throw invalidAuth
+        }
+        for key in ["http_headers", "env_http_headers"] {
+            if let headers = provider[key] {
+                guard let fields = headers.object, !fields.keys.contains(where: { $0.lowercased() == "authorization" }) else {
+                    throw invalidAuth
+                }
+            }
+        }
+        switch active.first {
+        case "auth":
+            guard let helper = provider["auth"]?.object, let command = helper["command"]?.string, command.hasPrefix("/"),
+                  helper["args"].map({ value in
+                      guard case .array(let args) = value else { return false }
+                      return args.allSatisfy { $0.string != nil }
+                  }) != false else { throw invalidAuth }
+        case "env_key", "experimental_bearer_token":
+            guard let key = active.first, provider[key]?.string?.isEmpty == false else { throw invalidAuth }
+        case nil: break
+        default: throw invalidAuth
+        }
+    }
+
+    func validateDesktopProviderProfiles(_ document: RouteValue, changingModel: Bool) throws {
+        let profiles = try valueAsTable(document, at: ["profiles"]) ?? [:]
+        for profile in profiles.values {
+            guard let settings = profile.object, let provider = settings["model_provider"]?.string,
+                  !provider.isEmpty, provider != CodexProvider.desktop.rawValue else {
+                throw RouteProblem("有 Codex profile 继承当前路由或引用 beebridge_desktop。请先核对这些 profile。")
+            }
+            if changingModel, settings["model"]?.string?.isEmpty != false {
+                throw RouteProblem("有 Codex profile 继承顶层模型。请保留当前顶层模型，或先调整这些 profile。")
+            }
+        }
+    }
+
+    static func referencedCodexBindings(in document: RouteValue) throws -> Set<UUID> {
+        let providers = try document.value(at: ["model_providers"])?.object ?? [:]
+        return Set(try providers.values.compactMap { provider in
+            guard case .array(let args) = try provider.value(at: ["auth", "args"]), args.count == 3,
+                  args[0] == .string("credential"), args[1] == .string("--id"), let value = args[2].string else { return nil }
+            return UUID(uuidString: value)
+        })
     }
 
     func codexFieldsForOfficialDefaults(_ document: RouteValue) throws -> [RouteField] {

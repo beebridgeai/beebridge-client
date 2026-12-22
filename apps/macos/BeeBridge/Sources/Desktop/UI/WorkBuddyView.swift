@@ -140,7 +140,7 @@ struct WorkBuddySheet: View {
     var body: some View {
         DesktopModal(title: restoring ? "恢复 WorkBuddy 配置" : setup ? "配置 WorkBuddy 模型" : "WorkBuddy 配置步骤",
                      subtitle: restoring ? "保留其他模型和应用设置。请检查引用这些模型的会话和定时任务。" :
-                        "请先登录 WorkBuddy。应用账号保持不变，在对话中选择蜂桥模型后，该对话才使用蜂桥。",
+                        "请先登录 WorkBuddy。选择蜂桥模型的对话使用个人 API Key，按个人钱包计费。WorkBuddy 账号保持不变。",
                      contentHeight: setup ? 406 : 284) {
             WorkBuddyMark(size: 43)
         } content: {

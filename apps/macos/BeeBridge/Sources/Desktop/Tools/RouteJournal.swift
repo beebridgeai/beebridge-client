@@ -25,13 +25,15 @@ struct RouteSelection: Codable {
     let model: String?
     let accountID: Int64?
     let claudeKey: String?
+    let attribution: ToolKeyAttribution?
 
-    private enum CodingKeys: String, CodingKey { case model, accountID, claudeKey }
+    private enum CodingKeys: String, CodingKey { case model, accountID, claudeKey, attribution }
 
-    init(model: String?, accountID: Int64?, claudeKey: String?) {
+    init(model: String?, accountID: Int64?, claudeKey: String?, attribution: ToolKeyAttribution? = nil) {
         self.model = model
         self.accountID = accountID
         self.claudeKey = claudeKey
+        self.attribution = attribution
     }
 
     init(from decoder: Decoder) throws {
@@ -39,6 +41,7 @@ struct RouteSelection: Codable {
         model = try values.decode(String?.self, forKey: .model)
         accountID = try values.decodeIfPresent(Int64.self, forKey: .accountID)
         claudeKey = try values.decodeIfPresent(String.self, forKey: .claudeKey)
+        attribution = try values.decodeIfPresent(ToolKeyAttribution.self, forKey: .attribution)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -46,6 +49,7 @@ struct RouteSelection: Codable {
         try values.encode(model, forKey: .model)
         try values.encodeIfPresent(accountID, forKey: .accountID)
         try values.encodeIfPresent(claudeKey, forKey: .claudeKey)
+        try values.encodeIfPresent(attribution, forKey: .attribution)
     }
 }
 
@@ -57,11 +61,14 @@ struct RoutePointers: Codable, Equatable {
     var selections: [String: UUID] = [:]
     // Missing metadata is the legacy format. In that format an active Codex route owned model from its baseline.
     var codexModel: CodexModelOwnership?
+    // Older journals omit this field and use the original provider namespace.
+    var codexProvider: CodexProvider?
 
     var valid: Bool {
         (active == nil) == (baseline == nil) && (active == nil) == (activeSelection == nil) &&
             (active == nil || restored == nil) &&
-            (active != nil || codexModel == nil) &&
+            (active != nil || codexModel == nil && codexProvider == nil) &&
+            (codexProvider == nil || codexProvider == .desktop) &&
             (activeSelection.map { selections.values.contains($0) } ?? true)
     }
 
@@ -146,7 +153,9 @@ struct RouteTransaction: Codable, Equatable {
         return matchesAfter ? next : old
     }
 
-    func validate(for policy: RoutePolicy, path expectedPath: String, id expectedID: UUID) throws {
+    func validate(for basePolicy: RoutePolicy, path expectedPath: String, id expectedID: UUID) throws {
+        let provider = old.codexProvider ?? next.codexProvider ?? .standard
+        let policy = RoutePolicy(tool: basePolicy.tool, provider: provider)
         let paths = fields.map(\.path)
         let codexSwitch = kind == .codexOfficialDefaults || kind == .codexPreviousRoute
         let validFields: Bool
@@ -161,7 +170,7 @@ struct RouteTransaction: Codable, Equatable {
         }
         guard id == expectedID, tool == policy.tool, path == expectedPath, before.valid, after.valid,
               old.valid, next.valid, validFields,
-              tool == .codex || (old.codexModel == nil && next.codexModel == nil),
+              tool == .codex || (old.codexModel == nil && next.codexModel == nil && provider == .standard),
               removedParents.allSatisfy({ policy.parentPaths.contains($0) }),
               Set(removedParents).count == removedParents.count else { throw RouteProblem.damaged }
         switch kind {
@@ -173,9 +182,11 @@ struct RouteTransaction: Codable, Equatable {
                     guard origin == (old.codexModelOrigin ?? id), let model = fields.first?.after?.string,
                           RoutePolicy.validModel(model) else { throw RouteProblem.damaged }
                 }
-                guard old.codexModel == nil || next.codexModel != nil else { throw RouteProblem.damaged }
+                guard old.codexModel == nil || next.codexModel != nil,
+                      old.active == nil || old.codexProvider == next.codexProvider,
+                      old.active != nil || provider == .standard || newSelectionAccount != nil else { throw RouteProblem.damaged }
                 let providerFields = fields.filter { $0.path != RoutePolicy.codexModel }
-                let helper = providerFields.first { $0.path == RoutePolicy.codexProvider + ["auth", "command"] }?.after?.string
+                let helper = providerFields.first { $0.path == policy.provider.path + ["auth", "command"] }?.after?.string
                 let expected = try? policy.fields(model: nil, key: "", helper: helper, id: selected)
                 guard let expected, providerFields.map(\.after) == Array(expected.dropFirst()) else { throw RouteProblem.damaged }
             }
@@ -199,6 +210,10 @@ struct RouteTransaction: Codable, Equatable {
         do {
             var original = try RouteValue.parse(before.bytes ?? Data(), for: tool)
             let final = try RouteValue.parse(after.bytes ?? Data(), for: tool)
+            if kind == .apply, provider == .desktop, old.active == nil {
+                try policy.validateLegacyBeeBridgeProvider(original)
+                guard try original.value(at: provider.path) == nil else { throw RouteProblem.damaged }
+            }
             if kind == .codexOfficialDefaults {
                 guard try policy.codexFieldsForOfficialDefaults(original) == fields, try policy.source(final) == .official else {
                     throw RouteProblem.damaged
@@ -346,6 +361,12 @@ extension RouteJournal {
         let state: RouteJournalState?
         let transactions: [UUID: RouteTransaction]
         let stamps: [String: String]
+    }
+
+    static func scopeNames(in directory: RouteDirectory) throws -> [String] {
+        try directory.names().filter {
+            $0.utf8.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }.sorted()
     }
 
     static func backupNames(in directory: RouteDirectory) throws -> [String] {

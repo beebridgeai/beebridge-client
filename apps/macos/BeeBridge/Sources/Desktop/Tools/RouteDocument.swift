@@ -85,12 +85,13 @@ indirect enum RouteValue: Codable, Equatable {
     }
 
     static func editManagedCodexRoute(_ data: Data, fields: [RouteField], removing parents: [[String]] = [],
-                                      expecting document: RouteValue) throws -> Data {
-        try editCodexRoute(data, fields: fields, removing: parents, expecting: document, prependRoot: false)
+                                      expecting document: RouteValue, provider: CodexProvider = .standard) throws -> Data {
+        try editCodexRoute(data, fields: fields, removing: parents, expecting: document, prependRoot: false, provider: provider)
     }
 
     private static func editCodexRoute(_ data: Data, fields: [RouteField], removing parents: [[String]] = [],
-                                       expecting document: RouteValue, prependRoot: Bool) throws -> Data {
+                                       expecting document: RouteValue, prependRoot: Bool,
+                                       provider: CodexProvider = .standard) throws -> Data {
         let bytes = Array(data)
         let newline = tomlNewline(bytes)
         let changed = fields.filter { $0.before != $0.after }
@@ -169,7 +170,7 @@ indirect enum RouteValue: Codable, Equatable {
             }
             if !anchored { addFields(in: []) }
             // Dotted keys can create parent tables implicitly. Keep an empty table from the baseline.
-            if let parent = try RoutePolicy(tool: .codex).parentPaths.first(where: {
+            if let parent = try RoutePolicy(tool: .codex, provider: provider).parentPaths.first(where: {
                 try !parents.contains($0) && document.value(at: $0) == .object([:])
             }), try parse(result, for: .codex).value(at: parent) == nil {
                 if result.last != nil && result.last != 10 { result.append(contentsOf: newline.utf8) }

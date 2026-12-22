@@ -33,14 +33,24 @@
                 </DataTemplate>
             </NavigationView.Resources>
             <NavigationView.PaneCustomContent>
-                <StackPanel Orientation="Horizontal" Spacing="10" Margin="12,20,0,24">
-                    <Border x:Name="BrandMark" Style="{StaticResource ToolMark}" Width="40" Height="40">
-                        <Image Source="ms-appx:///Assets/beebridge.png" AutomationProperties.Name="蜂桥" />
-                    </Border>
-                    <StackPanel x:Name="BrandTitle" VerticalAlignment="Center">
-                        <TextBlock Text="BeeBridge" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource UsageInkBrush}" />
-                        <TextBlock Text="蜂桥桌面端" Style="{StaticResource UsageMutedStyle}" />
+                <StackPanel Margin="12,20,10,18" Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Border x:Name="BrandMark" Style="{StaticResource ToolMark}" Width="40" Height="40">
+                            <Image Source="ms-appx:///Assets/beebridge.png" AutomationProperties.Name="蜂桥" />
+                        </Border>
+                        <StackPanel x:Name="BrandTitle" VerticalAlignment="Center">
+                            <TextBlock Text="BeeBridge" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource UsageInkBrush}" />
+                            <TextBlock Text="蜂桥桌面端" Style="{StaticResource UsageMutedStyle}" />
+                        </StackPanel>
                     </StackPanel>
+                    <DropDownButton x:Name="WorkspacePicker" HorizontalAlignment="Stretch" Padding="7,5"
+                                    AutomationProperties.Name="选择工作空间" Visibility="Collapsed">
+                        <DropDownButton.Flyout><MenuFlyout x:Name="WorkspaceMenu" Opening="WorkspaceMenuOpening" /></DropDownButton.Flyout>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE821;" FontSize="14" />
+                            <TextBlock x:Name="WorkspacePickerLabel" Text="个人空间" MaxWidth="110" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </DropDownButton>
                 </StackPanel>
             </NavigationView.PaneCustomContent>
             <NavigationView.MenuItems>
@@ -59,6 +69,7 @@
                         <Button.Flyout>
                             <MenuFlyout>
                                 <MenuFlyoutItem x:Name="AccountConnect" Text="连接账户" Click="ConnectClicked" />
+                                <MenuFlyoutItem x:Name="AccountWorkspaces" Text="授权企业空间…" Click="ConnectWorkspacesClicked" Visibility="Collapsed" />
                                 <MenuFlyoutItem x:Name="AccountUsage" Text="查看用量" Click="ViewUsageClicked" Visibility="Collapsed" />
                                 <MenuFlyoutItem x:Name="DisconnectButton" Text="断开账户" Click="DisconnectClicked" Visibility="Collapsed" />
                             </MenuFlyout>
@@ -163,7 +174,7 @@
                                                 <Button x:Name="CodexKey" Grid.Column="1" Style="{StaticResource HomeLink}" Click="CodexSetupClicked"
                                                         AutomationProperties.Name="选择 Codex API Key" IsEnabled="False">
                                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                                        <FontIcon Glyph="&#xE8D7;" FontSize="12" /><TextBlock Text="API Key…" />
+                                                        <FontIcon Glyph="&#xE8D7;" FontSize="12" /><TextBlock x:Name="CodexKeyLabel" Text="API Key…" />
                                                     </StackPanel>
                                                 </Button>
                                                 <Button x:Name="CodexContextButton" Grid.Column="2" Style="{StaticResource HomeLink}" Click="ContextClicked"
@@ -212,6 +223,8 @@
                                             </Grid>
                                             <Button x:Name="ClaudeOffline" Style="{StaticResource HomeLink}" Content="选择本地安装包" Visibility="Collapsed"
                                                     AutomationProperties.Name="选择 Claude 本地安装包" Click="OfflineInstallerClicked" />
+                                            <Button x:Name="ClaudeKey" Style="{StaticResource HomeLink}" Click="ClaudeSetupClicked"
+                                                    Content="改用工作 Key…" Visibility="Collapsed" AutomationProperties.Name="选择 Claude Desktop API Key" />
                                             <TextBlock x:Name="ClaudeNotice" Style="{StaticResource UsageMutedStyle}" Visibility="Collapsed" />
                                         </StackPanel>
                                         <Border Height="1" Background="{ThemeResource UsageRuleBrush}" />
@@ -265,13 +278,15 @@
                                     </Button>
                                 </Grid>
                                 <Border x:Name="SignInCard" Style="{StaticResource UsageCardStyle}">
-                                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto">
                                         <StackPanel Spacing="5" VerticalAlignment="Center">
                                             <TextBlock Text="连接蜂桥账户" FontWeight="SemiBold" />
                                             <TextBlock Text="授权后可查看余额、消费和请求数。" Style="{StaticResource UsageMutedStyle}" />
                                         </StackPanel>
                                         <Button x:Name="ConnectButton" Grid.Column="1" Content="连接账户" Style="{StaticResource HomeAction}"
                                                 IsEnabled="False" Click="ConnectClicked" />
+                                        <Button x:Name="ConnectWorkspacesButton" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                                                Content="连接个人与企业账号…" Style="{StaticResource HomeLink}" Click="ConnectWorkspacesClicked" />
                                     </Grid>
                                 </Border>
                                 <Grid x:Name="OverviewCards" ColumnDefinitions="*,*" ColumnSpacing="14" RowDefinitions="Auto,Auto" Visibility="Collapsed">
@@ -298,7 +313,7 @@
                                                     <TextBlock x:Name="Currency" Text="USD" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="0,0,0,7" Foreground="#D3CDA9" />
                                                 </StackPanel>
                                             </Viewbox>
-                                            <TextBlock Text="蜂桥个人钱包" FontSize="12" Foreground="#D0D3C5" />
+                                            <TextBlock x:Name="WalletScope" Text="蜂桥个人钱包" FontSize="12" Foreground="#D0D3C5" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Grid>
                                     <Border x:Name="SpendCard" Grid.Column="1" Style="{StaticResource UsageCardStyle}" MinHeight="132" Padding="17">
@@ -325,6 +340,37 @@
                             </StackPanel>
                         </StackPanel>
                         <local:UsageDashboard x:Name="UsagePage" Visibility="Collapsed" />
+                        <StackPanel x:Name="WorkUsagePage" Margin="24,22,24,30" MaxWidth="1110" Spacing="16" Visibility="Collapsed">
+                            <TextBlock Text="我的工作用量" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+                            <TextBlock x:Name="WorkUsageScope" Style="{StaticResource UsageMutedStyle}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <ComboBox x:Name="WorkUsagePeriod" SelectedIndex="0" SelectionChanged="WorkUsagePeriodChanged"
+                                          AutomationProperties.Name="工作用量统计范围">
+                                    <ComboBoxItem Content="近 7 天" /><ComboBoxItem Content="近 14 天" /><ComboBoxItem Content="近 30 天" />
+                                </ComboBox>
+                                <Button Content="刷新" Click="RefreshClicked" />
+                            </StackPanel>
+                            <TextBlock x:Name="WorkUsageNotice" Style="{StaticResource UsageMutedStyle}" AutomationProperties.LiveSetting="Polite" />
+                            <Border Style="{StaticResource UsageCardStyle}">
+                                <StackPanel Spacing="7">
+                                    <TextBlock Text="账户消费" Style="{StaticResource UsageHeadingStyle}" />
+                                    <TextBlock x:Name="WorkSpend" Text="—" FontSize="26" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="WorkRequests" Text="请求数 · —" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource UsageCardStyle}">
+                                <StackPanel Spacing="9">
+                                    <TextBlock Text="消费趋势 · 北京时间" Style="{StaticResource UsageHeadingStyle}" />
+                                    <StackPanel x:Name="WorkUsageSeries" Spacing="6" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource UsageCardStyle}">
+                                <StackPanel Spacing="9">
+                                    <TextBlock Text="模型消费分布" Style="{StaticResource UsageHeadingStyle}" />
+                                    <StackPanel x:Name="WorkUsageModels" Spacing="6" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
                         <StackPanel x:Name="SettingsPage" Margin="24,22,24,30" Visibility="Collapsed" Spacing="16">
                             <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}"
                                        AutomationProperties.HeadingLevel="Level1" />

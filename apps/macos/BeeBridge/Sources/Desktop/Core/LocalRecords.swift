@@ -7,6 +7,18 @@ struct ToolBinding: Codable, Equatable {
 
 /// Account-scoped selections and local events.
 struct LocalRecords: Codable {
+    private var workspacePreferences: [String: UUID]?
+
+    func preferredWorkspace(accountID: Int64) -> UUID? {
+        workspacePreferences?[String(accountID)]
+    }
+
+    mutating func preferWorkspace(_ id: UUID?, accountID: Int64) {
+        var update = workspacePreferences ?? [:]
+        update[String(accountID)] = id
+        workspacePreferences = update.isEmpty ? nil : update
+    }
+
     private var storedContexts: [String: DesktopToolContext]?
     var contexts: [ClientTool: DesktopToolContext] {
         Dictionary(uniqueKeysWithValues: (storedContexts ?? [:]).compactMap { key, value in

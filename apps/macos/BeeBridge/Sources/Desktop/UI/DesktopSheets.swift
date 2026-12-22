@@ -25,6 +25,8 @@ struct DesktopSheetView: View {
             DesktopCredentialMigrationSheet(store: store)
         case .bind(let tool):
             DesktopBindingSheet(store: store, tool: tool)
+        case .workBinding(let tool):
+            DesktopWorkBindingSheet(store: store, tool: tool)
         case .conflict(let tool):
             DesktopConflictSheet(store: store, tool: tool)
         case .install(let target):
@@ -140,6 +142,7 @@ private struct DesktopCredentialMigrationSheet: View {
 private struct DesktopAccountSheet: View {
     @ObservedObject var store: DesktopStore
     @State private var confirmDisconnect = false
+    @State private var requestWorkspaces = false
 
     var body: some View {
         let account = store.account
@@ -152,7 +155,7 @@ private struct DesktopAccountSheet: View {
             VStack(alignment: .leading, spacing: 11) {
                 if let account {
                     DesktopDetails(rows: [
-                        ("钱包余额", account.balance == nil ? "—" : "\(formatUSD(account.balance)) USD"),
+                        ("个人钱包余额", account.balance == nil ? "—" : "\(formatUSD(account.balance)) USD"),
                         ("最近同步", account.updatedAt == .distantPast ? "尚未同步" : desktopSyncTime(account.updatedAt))
                     ])
                 } else {
@@ -162,8 +165,19 @@ private struct DesktopAccountSheet: View {
                         ("API Key", "查看脱敏列表及读取所选 Key")
                     ])
                 }
+                if authorizing {
+                    Toggle("在浏览器中申请工作空间访问", isOn: $requestWorkspaces)
+                        .disabled(store.authorizingAccount)
+                } else if store.workspace.directory == nil {
+                    if let error = store.workspace.directoryError, error == .consentRequired || error == .unauthorized {
+                        DesktopInlineNotice(text: error.localizedDescription)
+                    }
+                    Button("重新授权工作空间…") { store.connect(requestWorkspaceAccess: true) }
+                        .buttonStyle(DesktopActionStyle())
+                        .disabled(store.busyAccount)
+                }
                 if let message = store.accountMessage { DesktopInlineNotice(text: message) }
-                if store.busyAccount && authorizing {
+                if store.authorizingAccount {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("等待在浏览器中完成授权…").foregroundStyle(.secondary)
@@ -183,7 +197,7 @@ private struct DesktopAccountSheet: View {
                 .buttonStyle(DesktopActionStyle())
                 .keyboardShortcut(.cancelAction)
             if authorizing {
-                Button(store.needsReconnect ? "重新连接" : "打开浏览器授权", action: store.connect)
+                Button(store.needsReconnect ? "重新连接" : "打开浏览器授权") { store.connect(requestWorkspaceAccess: requestWorkspaces) }
                     .buttonStyle(DesktopActionStyle(emphasis: .primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(store.busyAccount)
@@ -205,7 +219,7 @@ private struct DesktopAccountSheet: View {
     }
 
     private func close() {
-        if store.busyAccount && (store.account == nil || store.needsReconnect) { store.cancelLogin() }
+        if store.authorizingAccount { store.cancelLogin() }
         store.dismissSheet()
     }
 }
@@ -257,6 +271,9 @@ private struct DesktopBindingSheet: View {
                     Text(store.selectedModel.isEmpty ? "高级模型设置" : "高级模型设置 · \(store.selectedModel)")
                 }
                 DesktopDetails(rows: routeDetails)
+                if let preview = store.codexBindingPreview, preview.createsSeparateProvider {
+                    SeparateCodexProviderReview(wallet: "个人钱包", accepted: $store.acceptsSeparateCodexProvider)
+                }
                 if store.busyBinding {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
@@ -273,9 +290,10 @@ private struct DesktopBindingSheet: View {
                 }
             }
         } actions: {
-            if store.needsReconnect || (store.bindingMessage != nil && !store.hasVerifiedCodexKey) {
-                Button(store.needsReconnect ? "重新连接" : "重新加载") {
-                    if let id = store.selectedKeyID, !store.needsReconnect { store.selectKey(id) }
+            if store.bindingMessage != nil && !store.hasVerifiedCodexKey &&
+                (!store.codexBindingNeedsLogin || store.codexBindingPreview == nil) {
+                Button("重新加载") {
+                    if let id = store.selectedKeyID { store.selectKey(id) }
                     else { store.retryBinding(tool) }
                 }
                 .buttonStyle(DesktopActionStyle())
@@ -284,10 +302,17 @@ private struct DesktopBindingSheet: View {
             Button("取消", action: store.dismissSheet)
                 .buttonStyle(DesktopActionStyle())
                 .keyboardShortcut(.cancelAction)
-            Button("保存并接入") { store.confirmBinding(tool) }
-                .buttonStyle(DesktopActionStyle(emphasis: .primary))
-                .keyboardShortcut(.defaultAction)
-                .disabled(!store.canConfirmBinding(tool))
+            if store.codexBindingNeedsLogin, store.codexBindingPreview != nil {
+                Button(store.needsReconnect ? "重新连接" : "继续登录", action: store.continueCodexBindingLogin)
+                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!store.hasConfirmedCodexBindingPreview || store.busyBinding)
+            } else {
+                Button("保存并接入") { store.confirmBinding(tool) }
+                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!store.canConfirmBinding(tool))
+            }
         }
     }
 
@@ -295,12 +320,29 @@ private struct DesktopBindingSheet: View {
 
     private var routeDetails: [(label: String, text: String)] {
         let endpoint = ("服务地址", tool.bridgeEndpoint)
-        guard let path = store.tools[tool]?.path, !path.isEmpty else { return [endpoint] }
+        guard let path = store.codexBindingPreview?.path ?? store.tools[tool]?.path, !path.isEmpty else { return [endpoint] }
         return [endpoint, ("本机文件", path)]
     }
 
     private func keyLabel(_ key: DesktopKey) -> String {
         key.name.isEmpty ? key.masked : "\(key.name)  \(key.masked)"
+    }
+}
+
+private struct SeparateCodexProviderReview: View {
+    let wallet: String
+    @Binding var accepted: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            DesktopDetails(rows: [("接入目标", "BeeBridge Desktop · api.beeaicloud.com"), ("计费", wallet)])
+            Text("将新增 beebridge_desktop 作为默认配置。原 beebridge、凭据、Profile 和 MCP 设置都会保留。显式选择原配置的 Profile 仍使用原凭据。")
+                .font(.callout)
+            Text("部分 Codex 版本会按服务商筛选历史会话。旧会话可能暂时不在默认列表中，恢复原配置后可再次查看。")
+                .font(.callout).foregroundStyle(DesktopPalette.mutedInk)
+            Toggle("同意新增 BeeBridge Desktop 并切换 Codex 路由", isOn: $accepted)
+                .accessibilityIdentifier("codex.binding.separate-provider-consent")
+        }
     }
 }
 
@@ -317,6 +359,193 @@ private struct ClaudeGatewayProfileDocument: FileDocument {
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+}
+
+@MainActor
+private struct DesktopWorkBindingSheet: View {
+    @ObservedObject var store: DesktopStore
+    let tool: ClientTool
+    @State private var exportDocument: ClaudeGatewayProfileDocument?
+    @State private var exporting = false
+    @State private var exportMessage: String?
+
+    var body: some View {
+        if let binding = store.workBinding {
+            DesktopModal(title: "\(tool.desktopAppName) · 工作 Key",
+                         subtitle: "\(binding.membership.name) · \(binding.wallet)") {
+                DesktopMark(tool: tool, size: 43)
+            } content: {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let path = binding.routeLabel {
+                        DesktopDetails(rows: [(tool == .codex ? "配置文件" : "Profile", path)])
+                    }
+                    if let preview = store.codexBindingPreview, preview.createsSeparateProvider, tool == .codex {
+                        SeparateCodexProviderReview(wallet: binding.wallet, accepted: $store.acceptsSeparateCodexProvider)
+                            .disabled(binding.phase != .choosing && binding.phase != .reviewing)
+                    }
+                    if let current = store.toolAttribution(tool) {
+                        Text("当前配置 · \(current.walletTitle) · \(current.masked)")
+                            .font(.caption).foregroundStyle(DesktopPalette.mutedInk)
+                    }
+                    if binding.phase == .loading { ProgressView("正在读取可用工作 Key…").controlSize(.small) }
+                    if binding.phase == .authorizing {
+                        ProgressView("请在系统浏览器中使用当前蜂桥账户确认。").controlSize(.small)
+                    }
+                    if !binding.keys.isEmpty && !binding.needsKeyReload {
+                        Picker("工作 Key", selection: Binding(get: { binding.selectedKeyID }, set: { store.chooseWorkKey($0) })) {
+                            Text("请选择工作 Key").tag(nil as UUID?)
+                            ForEach(binding.keys) { key in Text(key.label).tag(Optional(key.uuid)) }
+                        }
+                        .disabled(binding.phase != .choosing && binding.phase != .reviewing || store.displayedWorkKey != nil)
+                        .accessibilityIdentifier("desktop.workspaces.binding.key")
+                    } else if binding.source?.createsDefault == true {
+                        DesktopDetails(rows: [("工作 Key", "\(WorkKeySource.defaultName) · auto"), ("计费", binding.wallet)])
+                        Text("在浏览器确认后，蜂桥会为此成员创建默认工作 Key。")
+                    } else if binding.phase == .choosing && !binding.needsKeyReload && (binding.message == nil || binding.keyList.defaultState != nil) {
+                        Text(binding.keyList.defaultState?.unavailableMessage ?? "当前没有可用的工作 Key。")
+                        Link("前往企业控制台", destination: managementURL(binding.membership))
+                    }
+                    if binding.phase == .choosing && (binding.needsKeyReload || binding.source == nil && binding.keys.isEmpty) {
+                        Button("重新读取列表", action: store.reloadWorkBinding).buttonStyle(DesktopActionStyle())
+                    }
+                    if let balance = store.workspace.active?.summary.balanceUSD?.decimal, balance <= 0 {
+                        DesktopInlineNotice(text: "工作钱包余额不足，请联系企业管理员拨款。")
+                    }
+                    if binding.phase == .reviewing { advancedSettings(binding) }
+                    if binding.useManualImport && !binding.needsKeyReload {
+                        manualInstructions(binding)
+                    } else if binding.allowsManualImport && !binding.needsKeyReload && (binding.phase == .choosing || binding.phase == .reviewing) {
+                        Button("使用 Claude 导入…", action: store.useManualWorkImport)
+                            .buttonStyle(DesktopActionStyle())
+                    }
+                    if binding.phase == .applying { ProgressView("正在核对并写入本机配置…").controlSize(.small) }
+                    if binding.phase == .complete {
+                        if tool == .codex {
+                            DesktopInlineNotice(text: "工作 Key 已写入并核对。请在新的 Codex 会话中使用。", symbol: "checkmark.circle")
+                        } else if store.claudeDesktopNeedsRestart {
+                            DesktopInlineNotice(text: "工作 Key 已写入。请先保存工作，再重新启动 Claude Desktop。", symbol: "checkmark.circle")
+                        } else {
+                            DesktopInlineNotice(text: "工作 Key 配置已回读。", symbol: "checkmark.circle")
+                        }
+                    }
+                    if let message = binding.message ?? exportMessage {
+                        DesktopInlineNotice(text: message)
+                        if binding.phase == .choosing && !binding.keys.isEmpty && !binding.needsKeyReload {
+                            Button("重新读取列表", action: store.reloadWorkBinding).buttonStyle(DesktopActionStyle())
+                        }
+                    }
+                }
+                .font(.callout)
+            } actions: {
+                actions(binding)
+            }
+            .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json,
+                          defaultFilename: ClaudeDesktopGateway.importFilename) { result in
+                exportDocument = nil
+                switch result {
+                case .success: store.didExportWorkProfile()
+                case .failure: exportMessage = "无法保存 Claude 导入文件。"
+                }
+            }
+            .interactiveDismissDisabled(binding.phase == .applying)
+            .onDisappear { store.hideDisplayedWorkKey() }
+        }
+    }
+
+    @ViewBuilder private func actions(_ binding: DesktopWorkBinding) -> some View {
+        switch binding.phase {
+        case .loading, .choosing:
+            Button("关闭", action: store.dismissSheet).buttonStyle(DesktopActionStyle()).keyboardShortcut(.cancelAction)
+            if binding.useManualImport && !binding.needsKeyReload {
+                Button("导出 JSON…", action: export).buttonStyle(DesktopActionStyle())
+                    .disabled(binding.source == nil || store.displayedWorkKey != nil)
+            } else if binding.phase == .choosing && (binding.source != nil || !binding.keys.isEmpty && !binding.needsKeyReload) {
+                Button(binding.source?.createsDefault == true ? "授权创建默认工作 Key" : "在浏览器授权") { store.authorizeWorkBinding() }
+                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(binding.source == nil || tool == .codex && !store.hasConfirmedCodexBindingPreview)
+            }
+        case .authorizing:
+            Button("取消本次授权", action: store.cancelWorkAuthorization)
+                .buttonStyle(DesktopActionStyle())
+                .keyboardShortcut(.cancelAction)
+        case .reviewing:
+            Button("取消", action: store.dismissSheet).buttonStyle(DesktopActionStyle()).keyboardShortcut(.cancelAction)
+            Button("保存工作 Key", action: store.applyWorkBinding)
+                .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                .keyboardShortcut(.defaultAction)
+                .disabled(!store.canApplyWorkBinding)
+        case .applying: EmptyView()
+        case .complete:
+            let needsRestart = tool == .claude && store.claudeDesktopNeedsRestart
+            Button(needsRestart ? "稍后重启" : "完成", action: store.dismissSheet)
+                .buttonStyle(DesktopActionStyle()).keyboardShortcut(.cancelAction)
+            if tool == .claude {
+                Button(needsRestart ? "重新启动 Claude" : "打开 Claude") {
+                    if needsRestart { store.restartConfiguredClaude() } else { store.openTool(.claude) }
+                }
+                    .buttonStyle(DesktopActionStyle(emphasis: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(store.openingTools.contains(.claude))
+            }
+        }
+    }
+
+    private func advancedSettings(_ binding: DesktopWorkBinding) -> some View {
+        DisclosureGroup("高级模型设置") {
+            VStack(alignment: .leading, spacing: 7) {
+                Picker("模型", selection: Binding(get: { binding.model }, set: { store.chooseWorkModel($0) })) {
+                    Text(binding.inheritedCodexModel.map { "沿用当前 Codex 模型（\($0)）" }
+                         ?? (tool == .codex ? "沿用 Codex 设置" : "自动发现")).tag("")
+                    if !binding.model.isEmpty && !binding.models.contains(binding.model) {
+                        Text("\(binding.model) · 待核验").tag(binding.model)
+                    }
+                    ForEach(binding.models, id: \.self) { Text($0).tag($0) }
+                }
+                if tool == .claude && !binding.model.isEmpty {
+                    TextField("模型行为（可选）", text: Binding(get: { binding.alias }, set: { store.chooseWorkAlias($0) }))
+                }
+            }
+            .padding(.top, 5)
+        }
+    }
+
+    @ViewBuilder private func manualInstructions(_ binding: DesktopWorkBinding) -> some View {
+        Text(claudeDesktopConfigurationMenu)
+        Text("导入 JSON，在 Gateway API key 字段填写授权的工作 Key，核对模型设置后应用并重启。")
+        Link("查看 Claude 导入说明", destination: ClaudeDesktopGateway.instructionsURL)
+        if binding.manualKeyDisplayed {
+            DesktopInlineNotice(text: "手动导入后的配置与计费归属待核验。")
+        }
+        if let secret = store.displayedWorkKey {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(secret).font(.system(.callout, design: .monospaced)).textSelection(.disabled).accessibilityHidden(true)
+                Text("工作 Key 最多显示 90 秒。").font(.caption)
+                Button("隐藏", action: store.hideDisplayedWorkKey)
+                    .buttonStyle(DesktopActionStyle())
+            }
+        } else if binding.profileExported {
+            Button(binding.source?.createsDefault == true ? "授权创建并查看工作 Key…" : "授权并短时显示工作 Key…") {
+                store.authorizeWorkBinding(delivery: .manualDisplay)
+            }
+            .buttonStyle(DesktopActionStyle())
+            .disabled(binding.phase != .choosing || binding.source == nil)
+        }
+    }
+
+    private func export() {
+        do {
+            exportMessage = nil
+            exportDocument = ClaudeGatewayProfileDocument(data: try store.workImportProfile())
+            exporting = true
+        } catch {
+            exportMessage = error.localizedDescription
+        }
+    }
+
+    private func managementURL(_ membership: WorkspaceMembership) -> URL {
+        URL(string: "https://beeaicloud.com/t/\(membership.tenantID.uuidString.lowercased())/keys")!
     }
 }
 
@@ -719,9 +948,7 @@ private struct DesktopConflictSheet: View {
                 DesktopDetails(rows: details(row, preview: preview))
                 if let message = store.restoreMessage { DesktopInlineNotice(text: message) }
                 if let preview {
-                    if preview.source == .bee && !previousCodexRoute {
-                        DesktopInlineNotice(text: "这份配置恢复后仍会使用蜂桥。")
-                    } else if preview.source == .unknown {
+                    if preview.source == .unknown {
                         DesktopInlineNotice(text: "可以恢复预览中的字段。恢复后请核对实际服务来源。")
                     }
                     if let note = preview.statusNote { DesktopInlineNotice(text: note) }

@@ -152,7 +152,7 @@ public sealed class CodexRouteTests : IDisposable
         environment["CODEX_PROFILE"] = "inherited";
         Assert.Throws<InvalidOperationException>(() => Paths.Resolve(context, managing: true));
         environment.Clear();
-        foreach (var name in new[] { "CODEX_MODEL_PROVIDER", "CODEX_MODEL", "OPENAI_BASE_URL" })
+        foreach (var name in new[] { "CODEX_MODEL_PROVIDER", "CODEX_MODEL", "OPENAI_BASE_URL", "WSL_DISTRO_NAME", "WSL_INTEROP" })
         {
             environment[name] = "override";
             Assert.Throws<InvalidOperationException>(() => Paths.Resolve(context, managing: true));
@@ -177,6 +177,235 @@ public sealed class CodexRouteTests : IDisposable
         Assert.False(File.Exists(Config));
         Assert.Empty(secrets.Values);
         Assert.Equal(0, helperLookups);
+    }
+
+    [Theory]
+    [InlineData("https://api.beeaicloud.com/v1", true)]
+    [InlineData("https://api.beeaicloud.com:443/v1/", true)]
+    [InlineData("http://api.beeaicloud.com/v1", false)]
+    [InlineData("https://api.beeaicloud.com:444/v1", false)]
+    [InlineData("https://user@api.beeaicloud.com/v1", false)]
+    [InlineData("https://api.beeaicloud.com/v1?trace=1", false)]
+    [InlineData("https://api.beeaicloud.com/alt/../v1", false)]
+    [InlineData("https://api.beeaicloud.com.invalid/v1", false)]
+    public void IndependentConnectRequiresTheBeeBridgeGateway(string url, bool allowed)
+    {
+        var route = new CodexToml(Utf8(LegacyRoute(false).Replace(CodexRouteManager.Gateway, url, StringComparison.Ordinal)));
+        Assert.Equal(allowed, CodexRouteManager.LegacyBeeBridge(route));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("openai", true)]
+    [InlineData("third", true)]
+    [InlineData("unconfigured", false)]
+    public void IndependentConnectRecognizesAValidDormantLegacyEntry(string? selectedProvider, bool allowed)
+    {
+        var route = new CodexToml(Utf8(LegacyRoute(inline: false, selectedProvider: selectedProvider)));
+        Assert.Equal(allowed, CodexRouteManager.LegacyBeeBridge(route));
+    }
+
+    [Theory]
+    [InlineData("http://proxy.example/v1")]
+    [InlineData("https://user@proxy.example/v1")]
+    [InlineData("https://proxy.example/v1?unexpected=1")]
+    public void DormantLegacyEntryDoesNotEnableAnAbnormalActiveRoute(string url)
+    {
+        var route = new CodexToml(Utf8(LegacyRoute(inline: false, selectedProvider: "third").Replace("https://proxy.example/v1", url, StringComparison.Ordinal)));
+        Assert.False(CodexRouteManager.LegacyBeeBridge(route));
+    }
+
+    [Theory]
+    [InlineData("env_key = 'BEEBRIDGE_API_KEY'", true)]
+    [InlineData("env_key = 'BEEBRIDGE_API_KEY'\nrequires_openai_auth = false", true)]
+    [InlineData("env_key = 'BEEBRIDGE_API_KEY'\nhttp_headers = { 'X-Client' = 'fixture' }", true)]
+    [InlineData("auth = { command = $HELPER, args = ['credential', '--id', '73137c4b-ceed-4163-b3ed-c8d9d2648be5'] }", true)]
+    [InlineData("env_key = 'BEEBRIDGE_API_KEY'\nauth = { command = $HELPER }", false)]
+    [InlineData("env_key = 'BEEBRIDGE_API_KEY'\nexperimental_bearer_token = 'synthetic'", false)]
+    [InlineData("auth = { command = $HELPER }\nrequires_openai_auth = true", false)]
+    [InlineData("env_key = 'BEEBRIDGE_API_KEY'\nenv_http_headers = { 'aUtHoRiZaTiOn' = 'SECOND_AUTH' }", false)]
+    [InlineData("auth = { command = 'relative.exe' }", false)]
+    [InlineData("auth = { command = $HELPER, args = [false] }", false)]
+    public void LegacyProviderRequiresCompatibleAuthentication(string auth, bool allowed)
+    {
+        string original = LegacyRoute(false).Replace("env_key = 'LEGACY_BEEBRIDGE_API_KEY'", auth, StringComparison.Ordinal)
+            .Replace("$HELPER", CodexToml.Quote(Helper("release")), StringComparison.Ordinal);
+        Assert.Equal(allowed, CodexRouteManager.LegacyBeeBridge(new CodexToml(Utf8(original))));
+    }
+
+    [Theory]
+    [InlineData("model = 'pinned'", false, false)]
+    [InlineData("model_provider = 'beebridge_desktop'", false, false)]
+    [InlineData("model_provider = 'beebridge'", true, false)]
+    [InlineData("model_provider = 'beebridge'", false, true)]
+    [InlineData("model_provider = 'beebridge'\nmodel = 'profile-model'", true, true)]
+    public void IndependentConnectDoesNotChangeInheritedProfileRouting(string profile, bool changesModel, bool allowed)
+    {
+        var document = new CodexToml(Utf8($"[profiles.team]\n{profile}\n"));
+        if (allowed) CodexRouteManager.CheckIndependentProfiles(document, changesModel);
+        else Assert.Throws<InvalidOperationException>(() => CodexRouteManager.CheckIndependentProfiles(document, changesModel));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AliasEditorKeepsLegacyProviderProfileMcpAndCommentsByteForByte(bool inline)
+    {
+        const string alias = CodexRouteManager.IndependentProvider;
+        var original = new CodexToml(Bom(LegacyRoute(inline)));
+        var editor = new CodexRouteTomlEditor(original);
+        editor.RootString("model_provider", alias);
+        editor.AddProvider(Helper("release"), "[\"credential\", \"--id\", \"73137c4b-ceed-4163-b3ed-c8d9d2648be5\"]", alias);
+        var applied = new CodexToml(editor.Finish());
+        Assert.Equal("BeeBridge Desktop", applied.Get("model_providers", alias, "name")?.Value);
+        Assert.Equal("LEGACY_BEEBRIDGE_API_KEY", applied.Get("model_providers", "beebridge", "env_key")?.Value);
+        var restore = new CodexRouteTomlEditor(applied);
+        restore.RestoreRootString("model_provider", original);
+        restore.RemoveProvider(alias, hadProviders: true);
+        // An appended section begins after the original newline. Only original bytes matter on an exact journal restore.
+        var restored = new CodexToml(restore.Finish());
+        Assert.Equal(original.Text, restored.Text);
+    }
+
+    [WindowsTheory]
+    [InlineData(false, "beebridge")]
+    [InlineData(true, "beebridge")]
+    [InlineData(true, "openai")]
+    [InlineData(false, null)]
+    [InlineData(false, "third")]
+    public void IndependentConnectionRotatesAndRestoresWithoutTouchingTheLegacyCredential(bool inline, string? selectedProvider) => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(DefaultHome);
+        string baseline = LegacyRoute(inline, selectedProvider);
+        byte[] original = Bom(baseline);
+        File.WriteAllBytes(Config, original);
+        var acl = ReadRouteOwnerAndDacl();
+        var auth = Path.Combine(DefaultHome, "auth.json");
+        File.WriteAllText(auth, "{\"fixture\":true}");
+        string oldCredential = $"route/{Guid.NewGuid():D}";
+        secrets.Write(oldCredential, "synthetic-legacy-credential");
+        var manager = Manager("release", other: "preview");
+        var work = new ToolWorkspaceBinding(123, Guid.NewGuid().ToString("D"), "默认工作 Key · ****2222",
+            Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"), "246", "合成企业", new string('a', 32));
+
+        var preview = manager.PreviewBinding(new());
+        Assert.True(preview.PreservesOriginalBeeBridge);
+        Assert.Equal("existing-model", preview.FixedModel);
+        Assert.Contains(preview.Changes, item => item is { Field: "model_provider", After: "beebridge_desktop" } && item.Before == selectedProvider);
+        Assert.DoesNotContain(preview.Changes, item => item.Field.StartsWith("model_providers.beebridge.", StringComparison.Ordinal));
+        Assert.Equal(original, File.ReadAllBytes(Config));
+        Assert.Equal(0, helperLookups);
+        Assert.Single(secrets.Values);
+
+        manager.ConfirmConnect(preview, Key, work);
+        var status = manager.Inspect(new());
+        Assert.True(status.CanRestore, status.Notice);
+        Assert.Equal(work, status.WorkspaceBinding?.Current);
+        Assert.Equal(acl, ReadRouteOwnerAndDacl());
+        Assert.Equal(CodexRouteSource.OtherBeeBridgeChannel, Manager("preview", other: "release").Inspect(new()).Source);
+        var first = Assert.Single(manager.ReferencedBindings());
+        var rotate = manager.PreviewBinding(new());
+        manager.ConfirmConnect(rotate, NextKey, work);
+        Assert.NotEqual(first, Assert.Single(manager.ReferencedBindings()));
+        Assert.Equal(NextKey, secrets.Read($"route/{manager.ReferencedBindings().Single():D}"));
+        Assert.Equal(Key, secrets.Read($"route/{first:D}"));
+
+        string addition = "\r\n[features]\r\nnew_feature = true\r\n";
+        File.AppendAllText(Config, addition);
+        var offline = Manager("release", other: "preview");
+        var restore = offline.PreviewRestore(preview.Scope);
+        Assert.True(restore.PreservesOriginalBeeBridge);
+        offline.ConfirmRestore(restore);
+        Assert.Equal(Bom(baseline + addition), File.ReadAllBytes(Config));
+        Assert.Equal(acl, ReadRouteOwnerAndDacl());
+        Assert.Equal("{\"fixture\":true}", File.ReadAllText(auth));
+        Assert.Empty(offline.ActiveScopes());
+        Assert.Equal("synthetic-legacy-credential", Assert.Single(secrets.Values).Value);
+        Assert.Equal("synthetic-legacy-credential", secrets.Read(oldCredential));
+    });
+
+    [WindowsFact]
+    public void IndependentPreflightRejectsAnOccupiedAliasAndRechecksBeforeSaving() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(DefaultHome);
+        const string occupied = "[model_providers.beebridge_desktop]\r\nname = 'personal'\r\n";
+        string original = LegacyRoute(inline: false, selectedProvider: "openai");
+        File.WriteAllText(Config, original);
+        var manager = Manager();
+        var preview = manager.PreviewBinding(new());
+        File.AppendAllText(Config, "# 外部修改\r\n");
+        Assert.Throws<RouteConflictException>(() => manager.ConfirmConnect(preview, Key));
+        File.WriteAllText(Config, original + occupied);
+        Assert.Contains("beebridge_desktop", Assert.Throws<InvalidOperationException>(() => manager.PreviewBinding(new())).Message);
+        Assert.Throws<InvalidOperationException>(() => manager.ConfirmConnect(preview, Key));
+        Assert.Equal(original + occupied, File.ReadAllText(Config));
+        string conflictingAuth = original + "[model_providers.beebridge.auth]\r\ncommand = " + CodexToml.Quote(Helper("release")) + "\r\n";
+        File.WriteAllText(Config, conflictingAuth);
+        Assert.Contains("认证方式", Assert.Throws<InvalidOperationException>(() => manager.PreviewBinding(new())).Message);
+        Assert.Throws<InvalidOperationException>(() => manager.ConfirmConnect(preview, Key));
+        Assert.Equal(conflictingAuth, File.ReadAllText(Config));
+        Assert.Empty(secrets.Values);
+        Assert.Equal(0, helperLookups);
+    });
+
+    [WindowsFact]
+    public void IndependentPreflightRejectsUnsafeOwnerOrAccessBeforeOpeningTheBrowser() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(DefaultHome);
+        File.WriteAllText(Config, LegacyRoute(false));
+        var file = new FileInfo(Config);
+        var acl = file.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.WriteData, AccessControlType.Allow));
+        file.SetAccessControl(acl);
+        Assert.Throws<UnauthorizedAccessException>(() => Manager().PreviewBinding(new()));
+        Assert.Equal(LegacyRoute(false), File.ReadAllText(Config));
+        Assert.Empty(secrets.Values);
+        Assert.Equal(0, helperLookups);
+    });
+
+    private static string LegacyRoute(bool inline, string? selectedProvider = "beebridge")
+    {
+        string selection = selectedProvider is null ? "" : $"model_provider = '{selectedProvider}' # 原接入\r\n";
+        const string fields = "base_url = 'https://api.beeaicloud.com/v1', env_key = 'LEGACY_BEEBRIDGE_API_KEY', wire_api = 'responses'";
+        const string third = "base_url = 'https://proxy.example/v1'";
+        string providers = inline ? $"model_providers = {{ beebridge = {{ {fields} }}, third = {{ {third} }} }} # 保留表\r\n"
+            : "[model_providers.beebridge]\r\n" + fields.Replace(", ", "\r\n", StringComparison.Ordinal) + $"\r\n[model_providers.third]\r\n{third}\r\n";
+        return "# 保留原配置\r\n" + selection + "model = 'existing-model'\r\n" + providers +
+            "[profiles.original]\r\nmodel_provider = 'beebridge'\r\n[mcp_servers.keep]\r\ncommand = 'keep'\r\n";
+    }
+
+    [WindowsFact]
+    public void WorkKeyRotationPreservesAdvancedSettingsAndRestoresTheOriginalRoute()
+    {
+        Directory.CreateDirectory(DefaultHome);
+        byte[] original = Bom("model = 'official-model' # keep\r\n[projects.'C:\\Work']\r\ntrust_level = 'trusted'\r\n");
+        File.WriteAllBytes(Config, original);
+        var manager = Manager();
+        var personal = new ToolWorkspaceBinding(123, "42", "个人 Key · ****1111");
+        var work = new ToolWorkspaceBinding(123, Guid.NewGuid().ToString("D"), "研发 · ****2222", Guid.NewGuid().ToString("D"),
+            Guid.NewGuid().ToString("D"), "246", "澄光科技", new string('a', 32));
+
+        manager.ConfirmConnect(manager.PreviewConnect(new(), "beebridge-model"), Key, personal);
+        var before = File.ReadAllBytes(Config);
+        var first = Assert.Single(secrets.Values.Keys, name => name.StartsWith("route/", StringComparison.Ordinal));
+        var preview = manager.PreviewBinding(new());
+        Assert.Equal("beebridge-model", preview.FixedModel);
+        manager.ConfirmConnect(preview, NextKey, work);
+
+        var status = manager.Inspect(new());
+        Assert.Equal(work, status.WorkspaceBinding?.Current);
+        Assert.Equal(personal, status.WorkspaceBinding?.Previous);
+        Assert.Equal(Key, secrets.Read(first));
+        var second = Assert.Single(secrets.Values.Keys, name => name.StartsWith("route/", StringComparison.Ordinal) && name != first);
+        Assert.Equal(NextKey, secrets.Read(second));
+        Assert.Equal(Encoding.UTF8.GetString(before).Replace(first[6..], second[6..], StringComparison.Ordinal),
+            Encoding.UTF8.GetString(File.ReadAllBytes(Config)));
+
+        Assert.Throws<RouteConflictException>(() => manager.ConfirmConnect(preview, Key, personal));
+        manager.ConfirmRestore(manager.PreviewRestore(new CodexContext()));
+        Assert.Equal(original, File.ReadAllBytes(Config));
+        Assert.Empty(secrets.Values);
     }
 
     [WindowsFact]

@@ -36,10 +36,14 @@ public sealed partial class MainWindow
     private async void ClaudeRestoreClicked(object sender, RoutedEventArgs args) => await RestoreAsync(DesktopTool.Claude);
     private async void ClaudeGuideClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(async token =>
     {
+        if (await ContinueWorkImportAsync(token)) return;
         await ShowClaudeGuideAsync(restore: false, token, claudeImportKey);
     });
 
-    private Task SetupAsync(DesktopTool tool) => RunOperationAsync(async token =>
+    private Task SetupAsync(DesktopTool tool) => tool != DesktopTool.WorkBuddy && visibleWorkspace is { } workspace
+        ? SetupWorkAsync(tool, workspace) : SetupPersonalAsync(tool);
+
+    private Task SetupPersonalAsync(DesktopTool tool) => RunOperationAsync(async token =>
     {
         await EnsureHomeAsync(token);
         if (!SignedIn)
@@ -59,11 +63,16 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (ToolCardFor(tool)?.Binding is not null && ToolCardFor(tool)?.NeedsRestart == true)
+        {
+            Notify("请先重新打开工具，让上一次配置生效。", InfoBarSeverity.Warning);
+            return;
+        }
         CancelRefresh();
         Feedback.IsOpen = false;
         bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide(restore: false);
         string? hint = export ? ToolCardFor(tool)?.Notice : null;
-        if (tool == DesktopTool.WorkBuddy) hint = "请先登录 WorkBuddy。应用账号保持不变，在对话中选择蜂桥模型后，该对话才使用蜂桥。";
+        if (tool == DesktopTool.WorkBuddy) hint = "请先登录 WorkBuddy。选择蜂桥模型的对话使用个人 API Key，按个人钱包计费。WorkBuddy 账号保持不变。";
         var selection = await ChooseConfigurationAsync(tool, export, hint, token);
         if (selection is not { } choice) return;
         var (key, model, selectedModels, personal) = choice;
@@ -80,7 +89,9 @@ public sealed partial class MainWindow
 
         SetProgress("正在读取配置预览…");
         var context = tool == DesktopTool.Codex ? desktop.ReadCodexContext() : new CodexContext("", "", "");
-        var preview = await desktop.PreviewAsync(new ChangeRequest(tool, key.Id, model, context, selectedModels), token);
+        bool keepModel = model is null && ToolCardFor(tool)?.Binding?.Current.TenantId is not null;
+        var preview = await desktop.PreviewAsync(new ChangeRequest(tool, key.Id, model, context,
+            KeyLabel: key.Label, PreserveModel: keepModel, WorkBuddyModels: selectedModels), token);
         token.ThrowIfCancellationRequested();
         SetProgress(null);
         var description = tool == DesktopTool.WorkBuddy ? $"API Key  {key.Label}\n{preview.Description}" : preview.Description;
@@ -127,6 +138,7 @@ public sealed partial class MainWindow
         var result = await desktop.ReadHomeAsync(token);
         token.ThrowIfCancellationRequested();
         home = result;
+        if (workspaceOwner != result.AccountId) ResetWorkspaceState();
         RenderHome();
         SetProgress(null);
     }
