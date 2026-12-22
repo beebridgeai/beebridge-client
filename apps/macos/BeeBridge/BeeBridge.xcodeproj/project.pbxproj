@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		000000000000000000000023 /* BeeBridgeCredential in Embed credential helper */ = {isa = PBXBuildFile; fileRef = 00000000000000000000001A /* BeeBridgeCredential */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		000000000000000000000027 /* TOMLDecoder in Frameworks */ = {isa = PBXBuildFile; productRef = 000000000000000000000026 /* TOMLDecoder */; };
+		00000000000000000000002A /* PostHog in Frameworks */ = {isa = PBXBuildFile; productRef = 000000000000000000000029 /* PostHog */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -82,6 +83,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				000000000000000000000027 /* TOMLDecoder in Frameworks */,
+				00000000000000000000002A /* PostHog in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -135,6 +137,7 @@
 			name = BeeBridge;
 			packageProductDependencies = (
 				000000000000000000000026 /* TOMLDecoder */,
+				000000000000000000000029 /* PostHog */,
 			);
 			productName = BeeBridge;
 			productReference = 000000000000000000000007 /* BeeBridge.app */;
@@ -198,6 +201,7 @@
 			mainGroup = 000000000000000000000002;
 			packageReferences = (
 				000000000000000000000025 /* XCRemoteSwiftPackageReference "TOMLDecoder" */,
+				00000000000000000000002B /* XCRemoteSwiftPackageReference "posthog-ios" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 000000000000000000000006 /* Products */;
@@ -421,6 +425,14 @@
 				revision = a2bbd2796fe3064e107de18cb56031052c4fa899;
 			};
 		};
+		00000000000000000000002B /* XCRemoteSwiftPackageReference "posthog-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/PostHog/posthog-ios.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 4.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -428,6 +440,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 000000000000000000000025 /* XCRemoteSwiftPackageReference "TOMLDecoder" */;
 			productName = TOMLDecoder;
+		};
+		000000000000000000000029 /* PostHog */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 00000000000000000000002B /* XCRemoteSwiftPackageReference "posthog-ios" */;
+			productName = PostHog;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

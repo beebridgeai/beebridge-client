@@ -23,6 +23,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Analytics.start()
         let atLogin = launchedAtLogin()
         store.start()
         if atLogin { stayInMenuBar() }
