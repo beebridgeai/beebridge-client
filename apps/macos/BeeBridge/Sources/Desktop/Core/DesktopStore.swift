@@ -89,6 +89,9 @@ final class DesktopStore: ObservableObject {
                 for tool in ClientTool.allCases where tools[tool]?.canReactivate == true {
                     tools[tool]?.canReactivate = false
                 }
+                // Identity follows the account: identify when one connects or changes, reset on disconnect.
+                if let user = session { Analytics.identify(accountID: user.id, name: user.name) }
+                else { Analytics.reset() }
             }
         }
     }
@@ -389,6 +392,7 @@ final class DesktopStore: ObservableObject {
             defer { openingTools.remove(tool) }
             do {
                 try await installer.open(tool, context: context)
+                Analytics.capture("tool_opened", properties: ["tool": tool.id, "kind": "app"])
                 if tool == .claude { refreshClaudeDesktopGateway() }
             } catch is CancellationError {
                 return
@@ -413,7 +417,10 @@ final class DesktopStore: ObservableObject {
         let context = contexts[tool] ?? DesktopToolContext()
         Task {
             defer { openingCLIs.remove(tool) }
-            do { try await installer.openCLI(tool, context: context) }
+            do {
+                try await installer.openCLI(tool, context: context)
+                Analytics.capture("tool_opened", properties: ["tool": tool.id, "kind": "cli"])
+            }
             catch is CancellationError { return }
             catch {
                 notice = error.localizedDescription
@@ -451,6 +458,7 @@ final class DesktopStore: ObservableObject {
             state.busy = true
             state.detail = "准备从指定来源下载安装程序…"
         }
+        Analytics.capture("tool_install_started", properties: ["target": target.id])
         sheet = .install(target)
         installTasks[target] = Task {
             let reportProgress: @Sendable (InstallProgress) -> Void = { [weak self] progress in
@@ -557,6 +565,8 @@ final class DesktopStore: ObservableObject {
                 guard generation == epoch else { return }
                 let requestedBinding = pendingBinding
                 accept(newSession, at: Date(), reauthorized: true); lastAccountAttempt = Date()
+                Analytics.capture("account_connected")
+                Analytics.logInfo("account connected")
                 pendingBinding = nil
                 sheet = nil
                 notice = "已连接蜂桥账户。"
@@ -582,6 +592,9 @@ final class DesktopStore: ObservableObject {
         cancelLogin()
         do {
             try accounts.disconnect()
+            // Captured before `session = nil` below resets the analytics identity.
+            Analytics.capture("account_disconnected")
+            Analytics.logInfo("account disconnected")
             if let id = account?.id { records.forget(accountID: id); saveRecords() }
             account = nil; session = nil; accountMessage = nil; needsReconnect = false; sheet = nil
             notice = "账户已在此 Mac 断开。已配置工具可以从连接中心恢复。"
@@ -938,6 +951,7 @@ final class DesktopStore: ObservableObject {
             }
             if matches && status.canApply && !status.conflict && !status.canRecover {
                 claudeDesktopResult = operation
+                Analytics.capture("claude_desktop_gateway_changed", properties: ["operation": String(describing: operation)])
                 claudeDesktopProcessesNeedingRestart = status.runningProcessIDs
                 claudeDesktopNeedsRestart = status.isRunning
             } else {
@@ -1317,6 +1331,12 @@ final class DesktopStore: ObservableObject {
                 } else {
                     message = tool == .claude ? "Claude Code CLI 配置已恢复并回读。" : "本机配置已回读，请在新会话中使用。"
                 }
+                Analytics.capture("tool_route_switched", properties: [
+                    "tool": tool.id, "from_source": before.rawValue, "to_source": next.source.rawValue
+                ])
+                Analytics.logInfo("tool route switched", attributes: [
+                    "tool": tool.id, "from_source": before.rawValue, "to_source": next.source.rawValue
+                ])
                 records.record(.init(date: Date(), tool: tool, from: before, to: next.source, detail: message))
                 history = records.events; notice = message; saveRecords()
             } catch is CancellationError {
