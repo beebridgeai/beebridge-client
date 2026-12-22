@@ -5,6 +5,8 @@ import CredentialVault
 #endif
 
 struct CredentialHelper: Sendable {
+    enum Preparation: Sendable { case preview, install, verify }
+
     static let name = "BeeBridgeCredential"
     private static let appIdentifier = "com.beeaicloud.BeeBridge"
     private static let helperIdentifier = "com.beeaicloud.BeeBridge.Credential"
@@ -19,8 +21,25 @@ struct CredentialHelper: Sendable {
         self.verify = verify ?? { try Self.verifySignature(at: $0) }
     }
 
-    static func location(in storage: String) -> URL {
-        URL(fileURLWithPath: storage).appendingPathComponent("Credentials/" + name)
+    static func location(in storage: String, provider: CodexProvider = .standard) -> URL {
+        let directory = provider == .desktop ? "Credentials/Desktop/" : "Credentials/"
+        return URL(fileURLWithPath: storage).appendingPathComponent(directory + name)
+    }
+
+    func prepareDesktopCopy(at target: URL, for preparation: Preparation) throws -> URL {
+        if preparation == .install { return try install(at: target) }
+        let requirement = try verify(source)
+        let parent = target.deletingLastPathComponent()
+        let directory = try RouteDirectory.open(parent.path, privateMode: true)
+        let path = try directory?.path ?? RouteDirectory.scopedPath(parent.path)
+        let resolved = URL(fileURLWithPath: path).appendingPathComponent(target.lastPathComponent)
+        let file = try directory?.read(target.lastPathComponent, limit: Self.sizeLimit, privateMode: 0o700)
+        if file?.version.bytes != nil {
+            guard try verify(resolved) == requirement else { throw FileCredentialVault.VaultError.invalidHelper }
+        } else if preparation == .verify {
+            throw FileCredentialVault.VaultError.invalidHelper
+        }
+        return resolved
     }
 
     func install(at target: URL, createIfMissing: Bool = true) throws -> URL {

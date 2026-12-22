@@ -40,10 +40,10 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
         edits.Add(new(statement.Start, statement.CommentStart < 0 ? statement.End : statement.ValueEnd, ""));
     }
 
-    internal void RemoveProvider(bool hadProviders)
+    internal void RemoveProvider(string providerName, bool hadProviders)
     {
         var providers = document.Get("model_providers")!;
-        var provider = providers.Children["beebridge"];
+        var provider = providers.Children[providerName];
         if (providers.Type != CodexToml.Kind.Inline)
         {
             RemoveStatements(provider);
@@ -66,6 +66,13 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
             int end = entries[i].End;
             if (i + 1 < entries.Length) end = document.Text.IndexOf(',', end) + 1;
             else if (first > 0) start = document.Text.IndexOf(',', entries[first - 1].End);
+            if (providerName == CodexRouteManager.IndependentProvider && first == 0 && i == 0 && end < document.Text.Length &&
+                start == providers.Start + 2 && document.Text[start - 1] == ' ' && document.Text[end - 1] == ',' && document.Text[end] == ' ')
+            {
+                // Include the spaces inserted by AddProvider around the first inline member.
+                start--;
+                end++;
+            }
             edits.Add(new(start, end, ""));
         }
     }
@@ -79,22 +86,24 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
     private static IEnumerable<CodexToml.Node> InlineEntries(CodexToml.Node node) => node.Type == CodexToml.Kind.Dotted
         ? node.Children.Values.SelectMany(InlineEntries) : [node];
 
-    internal void AddProvider(string helper, string args)
+    internal void AddProvider(string helper, string args, string providerName = CodexRouteManager.DefaultProvider)
     {
+        string name = providerName == CodexRouteManager.IndependentProvider ? "BeeBridge Desktop" : "BeeBridge";
         string command = CodexToml.Quote(helper);
         if (document.Get("model_providers") is { Type: CodexToml.Kind.Inline } inline)
         {
             string separator = inline.Children.Count > 0 ? ", " : "";
             // Insert as the first member so the existing members, spacing and order are identical.
-            string member = " beebridge = { name = \"BeeBridge\", base_url = \"" + CodexRouteManager.Gateway +
+            string member = $" {providerName} = {{ name = \"{name}\", base_url = \"{CodexRouteManager.Gateway}" +
                 "\", wire_api = \"responses\", auth = { command = " + command + ", args = " + args +
                 ", timeout_ms = 5000, refresh_interval_ms = 0 } }" + separator;
             edits.Add(new(inline.Start + 1, inline.Start + 1, member));
             return;
         }
+        string separatorLine = providerName == CodexRouteManager.IndependentProvider ? "" : document.NewLine;
         newProviderTables = string.Join(document.NewLine,
-            "[model_providers.beebridge]", "name = \"BeeBridge\"", $"base_url = \"{CodexRouteManager.Gateway}\"", "wire_api = \"responses\"",
-            "", "[model_providers.beebridge.auth]", "command = " + command, "args = " + args,
+            $"[model_providers.{providerName}]", $"name = \"{name}\"", $"base_url = \"{CodexRouteManager.Gateway}\"", "wire_api = \"responses\"",
+            $"{separatorLine}[model_providers.{providerName}.auth]", "command = " + command, "args = " + args,
             "timeout_ms = 5000", "refresh_interval_ms = 0", "");
     }
 

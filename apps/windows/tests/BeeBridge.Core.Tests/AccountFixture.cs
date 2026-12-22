@@ -121,11 +121,13 @@ internal sealed class AccountFixture : IDisposable
             var auth = request.Headers.Authorization;
             Assert.False(request.Headers.Contains("Cookie"));
             Assert.False(request.Headers.Contains("New-Api-User"));
-            Assert.Equal(path == "/oauth/token" ? Issuer : Resource, uri.GetLeftPart(UriPartial.Authority));
+            Assert.Equal(path is "/oauth/token" or "/.well-known/oauth-authorization-server" ? Issuer : Resource, uri.GetLeftPart(UriPartial.Authority));
             fixture.Requests.Enqueue(new Request(path, uri, auth?.ToString()));
             if (fixture.Respond is { } handle && await handle(request, cancellationToken) is HttpResponseMessage custom) return custom;
             return path switch
             {
+                "/.well-known/oauth-authorization-server" => Json(new { issuer = Issuer, authorization_endpoint = Issuer + "/oauth/authorize",
+                    desktop_workspace_clients_supported = new[] { "beebridge-windows" } }),
                 "/oauth/token" => Json(new { access_token = fixture.NextAccount == 123 ? PatA : PatB, token_type = "Bearer",
                     expires_in = 86400, scope = fixture.Scopes }),
                 "/api/user/self" => Profile(fixture.Username, auth?.Parameter == PatA ? 123 : 456),

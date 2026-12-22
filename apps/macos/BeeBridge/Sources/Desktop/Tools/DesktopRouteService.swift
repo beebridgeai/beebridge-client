@@ -12,9 +12,12 @@ struct RouteSnapshot: Sendable {
     let canReactivate: Bool
     let restoreDestination: ToolSource?
     let configurationFingerprint: String?
+    let attribution: ToolKeyAttribution?
+    let explicitModel: String?
 
     init(source: ToolSource, path: String, detail: String, canRestore: Bool, canReactivate: Bool = false,
-         restoreDestination: ToolSource? = nil, configurationFingerprint: String? = nil) {
+         restoreDestination: ToolSource? = nil, configurationFingerprint: String? = nil,
+         attribution: ToolKeyAttribution? = nil, explicitModel: String? = nil) {
         self.source = source
         self.path = path
         self.detail = detail
@@ -22,7 +25,18 @@ struct RouteSnapshot: Sendable {
         self.canReactivate = canReactivate
         self.restoreDestination = restoreDestination
         self.configurationFingerprint = configurationFingerprint
+        self.attribution = attribution
+        self.explicitModel = explicitModel
     }
+}
+
+struct CodexBindingPreview: Equatable, Sendable {
+    let path: String
+    let fingerprint: String
+    let provider: CodexProvider
+    let createsSeparateProvider: Bool
+    let explicitModel: String?
+    let inheritedModel: String?
 }
 
 enum RouteCheckpoint: String, CaseIterable, Sendable {
@@ -43,6 +57,7 @@ actor DesktopRouteService {
     private let systemPolicies: Bool
     private let secrets: RouteSecrets
     private let helper: @Sendable () throws -> URL
+    private let desktopHelper: @Sendable (CredentialHelper.Preparation) throws -> URL
     private let checkpoint: @Sendable (RouteCheckpoint) throws -> Void
 
     init() {
@@ -52,12 +67,16 @@ actor DesktopRouteService {
                   systemPolicies: true,
                   secrets: .file(FileCredentialVault(home: home)), helper: {
                       try CredentialHelper().install(at: CredentialHelper.location(in: storage))
+                  }, desktopHelper: { preparation in
+                      try CredentialHelper().prepareDesktopCopy(at: CredentialHelper.location(in: storage, provider: .desktop), for: preparation)
                   })
     }
 
     init(home: String, storage: String, environment: [String: String] = [:], projectDirectory: String? = nil,
          systemPolicies: Bool = false, secrets: RouteSecrets, helper: @escaping @Sendable () throws -> URL,
-         checkpoint: @escaping @Sendable (RouteCheckpoint) throws -> Void = { _ in }) {
+         desktopHelper: @escaping @Sendable (CredentialHelper.Preparation) throws -> URL = { _ in
+             throw FileCredentialVault.VaultError.invalidHelper
+         }, checkpoint: @escaping @Sendable (RouteCheckpoint) throws -> Void = { _ in }) {
         self.home = home
         self.storage = storage
         self.environment = environment
@@ -65,6 +84,7 @@ actor DesktopRouteService {
         self.systemPolicies = systemPolicies
         self.secrets = secrets
         self.helper = helper
+        self.desktopHelper = desktopHelper
         self.checkpoint = checkpoint
     }
 
@@ -120,11 +140,24 @@ actor DesktopRouteService {
         }
     }
 
-    func apply(_ tool: ClientTool, model: String?, key: String, accountID: Int64? = nil) throws -> RouteSnapshot {
-        guard RoutePolicy.validSelectionModel(model, for: tool), FileCredentialVault.validKey(key), (accountID ?? 1) > 0 else {
+    func previewCodexBinding() throws -> CodexBindingPreview {
+        try codexBindingPreview(context(policy: RoutePolicy(tool: .codex)))
+    }
+
+    func apply(_ tool: ClientTool, model: String?, key: String, accountID: Int64? = nil,
+               attribution: ToolKeyAttribution? = nil, expecting fingerprint: String? = nil,
+               confirming preview: CodexBindingPreview? = nil) throws -> RouteSnapshot {
+        guard RoutePolicy.validSelectionModel(model, for: tool), FileCredentialVault.validKey(key), (accountID ?? 1) > 0,
+              attribution?.isSafe(for: accountID, excluding: key) != false else {
             throw RouteProblem("模型或 API Key 格式无效。")
         }
-        return try withMutation(tool) { context in try self.apply(context, model: model, key: key, accountID: accountID, reusing: nil) }
+        return try withMutation(tool) { context in
+            if let fingerprint, try snapshot(context, didWrite: false, accountID: accountID).configurationFingerprint != fingerprint {
+                throw RouteProblem.drift
+            }
+            return try self.apply(context, model: model, key: key, accountID: accountID, attribution: attribution,
+                                  reusing: nil, confirming: preview)
+        }
     }
 
     /// Authenticated ownership in the current CLI config scope, independent of installation and login.
@@ -141,10 +174,10 @@ actor DesktopRouteService {
     func reactivate(_ tool: ClientTool, accountID: Int64? = nil) throws -> RouteSnapshot {
         try withMutation(tool) { context in
             guard let id = context.state.pointers.selections[accountScope(accountID)], let saved = try self.savedSelection(id, for: tool),
-                  saved.accountID == accountID else {
+                  saved.accountID == accountID, saved.attribution?.isWork != true else {
                 throw RouteProblem("本机没有可用的已选模型和 Key。请重新选择。")
             }
-            return try self.apply(context, model: saved.model, key: saved.key, accountID: accountID, reusing: id)
+            return try self.apply(context, model: saved.model, key: saved.key, accountID: accountID, attribution: saved.attribution, reusing: id)
         }
     }
 
@@ -305,7 +338,13 @@ actor DesktopRouteService {
                 stateFile = try journal.saveState(state, expecting: stateFile)
                 if let account = transaction.newSelectionAccount {
                     let unused = state.pointers == transaction.next ? transaction.old.selections[account] : transaction.id
-                    if let unused { removeSelection(unused, for: policy.tool) }
+                    if let unused {
+                        if state.pointers == transaction.next {
+                            removeSupersededSelection(unused, transaction: transaction, journal: journal, live: document)
+                        } else {
+                            removeSelection(unused, for: policy.tool)
+                        }
+                    }
                 }
             }
         }
@@ -324,7 +363,8 @@ actor DesktopRouteService {
             try restore.validateCodexModelOrigin(journal.transaction)
             return restore
         }
-        return Context(policy: policy, root: root, path: path, config: config, file: file, document: document,
+        let effectivePolicy = RoutePolicy(tool: policy.tool, provider: state.pointers.codexProvider ?? .standard)
+        return Context(policy: effectivePolicy, root: root, path: path, config: config, file: file, document: document,
                        journal: journal, state: state, stateFile: stateFile, confirmationStateStamp: confirmationStateStamp,
                        active: active, baseline: baseline, modelOrigin: modelOrigin, restored: restored)
     }
@@ -341,7 +381,8 @@ actor DesktopRouteService {
     private func validateRestorePointers(_ pointers: RoutePointers, active: RouteTransaction?, baseline: RouteTransaction?) throws {
         if let active, let baseline {
             guard active.kind == .apply, baseline.kind == .apply, active.next == pointers,
-                  baseline.old.active == nil, baseline.next.baseline == baseline.id else { throw RouteProblem.damaged }
+                  baseline.old.active == nil, baseline.next.baseline == baseline.id,
+                  baseline.next.codexProvider == pointers.codexProvider else { throw RouteProblem.damaged }
         }
     }
 
@@ -350,14 +391,20 @@ actor DesktopRouteService {
         let root = try configRoot(for: policy)
         try validateOverrides(policy, root: root)
         let path = root + "/" + policy.fileName
-        let scope = RouteJournal.scope(path: path, tool: tool)
-        guard let directory = try RouteDirectory.open(storage + "/Routes/" + scope, create: true, privateMode: true) else {
-            throw RouteProblem.io
+        let scope = RouteJournal.scope(path: path, tool: policy.tool)
+        guard let routes = try RouteDirectory.open(storage + "/Routes", create: true) else { throw RouteProblem.io }
+        func mutate() throws -> T {
+            guard let directory = try RouteDirectory.open(routes.path + "/" + scope, create: true, privateMode: true) else {
+                throw RouteProblem.io
+            }
+            let journal = RouteJournal(directory: directory, scope: scope, policy: policy, path: path, secrets: secrets)
+            return try directory.withLock("lock") {
+                try write(context(policy: policy, root: root, journal: journal, reconcile: true))
+            }
         }
-        let journal = RouteJournal(directory: directory, scope: scope, policy: policy, path: path, secrets: secrets)
-        return try directory.withLock("lock") {
-            try write(context(policy: policy, root: root, journal: journal, reconcile: true))
-        }
+        // A different Codex config root can publish a baseline that references the superseded UUID.
+        if tool == .codex { return try routes.withLock("codex.lock", mutate) }
+        return try mutate()
     }
 
     private func snapshot(_ context: Context, didWrite: Bool, accountID: Int64? = nil) throws -> RouteSnapshot {
@@ -373,7 +420,7 @@ actor DesktopRouteService {
                 if try !hasMatchingRouteFields(active, in: context.document) ||
                     unsafeProviderMix(context.document, policy: policy) || source != .bee {
                     source = .conflict
-                } else if policy.tool == .codex, let command = try context.document.value(at: RoutePolicy.codexProvider + ["auth", "command"])?.string {
+                } else if policy.tool == .codex, let command = try context.document.value(at: policy.provider.path + ["auth", "command"])?.string {
                     detectHelperFailure = systemPolicies && !FileManager.default.isExecutableFile(atPath: command)
                 }
             } catch {
@@ -392,7 +439,10 @@ actor DesktopRouteService {
         }
         let selection = context.active == nil && source != .conflict && source != .unknown
             ? context.state.pointers.selections[accountScope(accountID)].flatMap { try? savedSelection($0, for: policy.tool) } : nil
-        let canReactivate = selection.map { $0.accountID == accountID } ?? false
+        let canReactivate = context.restored?.old.codexProvider != .desktop
+            && (selection.map { $0.accountID == accountID && $0.attribution?.isWork != true } ?? false)
+        let activeSelection = source == .bee && !detectHelperFailure
+            ? context.active.flatMap { try? verifyActiveSelection($0) } : nil
         let detail: String
         if didWrite {
             detail = "本机配置已写入。请重新打开此工具，使设置生效。"
@@ -426,7 +476,8 @@ actor DesktopRouteService {
             fingerprint = routeDigest(Data(parts.joined(separator: "\0").utf8))
         }
         return .init(source: source, path: context.path, detail: detail + scopeDetail, canRestore: canRestore,
-                     canReactivate: canReactivate, restoreDestination: destination, configurationFingerprint: fingerprint)
+                     canReactivate: canReactivate, restoreDestination: destination, configurationFingerprint: fingerprint,
+                     attribution: activeSelection?.attribution, explicitModel: activeSelection?.model)
     }
 
     private func hasMatchingRouteFields(_ active: RouteTransaction, in document: RouteValue) throws -> Bool {
@@ -436,47 +487,129 @@ actor DesktopRouteService {
         }
     }
 
-    private func apply(_ context: Context, model: String?, key: String, accountID: Int64?, reusing: UUID?) throws -> RouteSnapshot {
-        let policy = context.policy
+    private func codexBindingPreview(_ context: Context) throws -> CodexBindingPreview {
         try Task.checkCancellation()
         try checkWritable(context)
-        let source = try policy.source(context.document)
-        guard source != .unknown else { throw RouteProblem("当前工具路由不明确。请检查配置后重试。") }
+        let current = context.policy
+        let source = try current.source(context.document)
+        guard source != .unknown else { throw RouteProblem("当前 Codex 路由不明确。请先检查配置。") }
+        let provider: CodexProvider
+        let createsSeparateProvider: Bool
         if let active = context.active {
-            guard source == .bee, !unsafeProviderMix(context.document, policy: policy),
+            guard source == .bee, !unsafeProviderMix(context.document, policy: current),
                   try hasMatchingRouteFields(active, in: context.document) else {
                 throw RouteProblem("受管配置已由其它程序修改。请先查看恢复预览。")
             }
-        } else if policy.tool == .codex, try context.document.value(at: RoutePolicy.codexProvider) != nil,
-                  try !canReuseRestoredProvider(context) {
-            throw RouteProblem("已有蜂桥 provider，当前应用无法确认其来源。请先处理原有 provider。")
+            provider = current.provider
+            createsSeparateProvider = false
+        } else if try context.document.value(at: CodexProvider.standard.path) != nil, try !canReuseRestoredProvider(context) {
+            try current.validateLegacyBeeBridgeProvider(context.document)
+            guard try context.document.value(at: CodexProvider.desktop.path) == nil else {
+                throw RouteProblem("beebridge_desktop 已被现有配置占用。请先检查该 provider。")
+            }
+            provider = .desktop
+            createsSeparateProvider = true
+        } else {
+            guard try context.document.value(at: ["model_provider"]) != .string(CodexProvider.desktop.rawValue) else {
+                throw RouteProblem("无法验证现有 beebridge_desktop 的来源。请先检查该 provider。")
+            }
+            provider = .standard
+            createsSeparateProvider = false
+        }
+        if provider == .desktop {
+            let policy = RoutePolicy(tool: .codex, provider: provider)
+            try policy.validateDesktopProviderProfiles(context.document, changingModel: false)
+            let target = try desktopHelper(.preview)
+            let providers = try context.document.value(at: ["model_providers"])?.object ?? [:]
+            for (id, original) in providers where id != provider.rawValue {
+                if let command = try original.value(at: ["auth", "command"])?.string, command.hasPrefix("/"),
+                   URL(fileURLWithPath: command).resolvingSymlinksInPath().path.caseInsensitiveCompare(target.path) == .orderedSame {
+                    throw RouteProblem("现有 provider 已引用 BeeBridge Desktop 的凭据助手位置。请先检查配置。")
+                }
+            }
+            if createsSeparateProvider {
+                // Confirm the alias can be added without rewriting unrelated TOML.
+                let values = try policy.fields(model: nil, key: "", helper: target.path, id: UUID())
+                let fields = try zip(policy.codexFollowPaths, values.dropFirst()).map { path, value in
+                    RouteField(path: path, before: try context.document.value(at: path), after: value)
+                }
+                var next = context.document
+                for field in fields { try next.set(field.after, at: field.path[...]) }
+                _ = try RouteValue.editManagedCodexRoute(context.file.version.bytes ?? Data(), fields: fields,
+                                                         expecting: next, provider: provider)
+            } else {
+                _ = try restoration(context)
+                let command = try context.document.value(at: provider.path + ["auth", "command"])?.string
+                guard command == target.path else { throw RouteProblem.unsafe }
+            }
+        }
+        let parts = [context.path, project(for: .codex) ?? "", context.file.stamp, context.confirmationStateStamp]
+        let savedModel = context.active.flatMap { try? verifyActiveSelection($0).model }
+        let inheritedModel = try provider == .desktop ? current.codexTopLevelModel(codexFollowModel(context)) : nil
+        return .init(path: context.path, fingerprint: routeDigest(Data(parts.joined(separator: "\0").utf8)),
+                     provider: provider, createsSeparateProvider: createsSeparateProvider, explicitModel: savedModel,
+                     inheritedModel: inheritedModel)
+    }
+
+    private func codexFollowModel(_ context: Context) throws -> RouteValue? {
+        if let origin = context.modelOrigin { return origin.fields.first?.before }
+        return try context.document.value(at: RoutePolicy.codexModel)
+    }
+
+    private func apply(_ context: Context, model: String?, key: String, accountID: Int64?,
+                       attribution: ToolKeyAttribution?, reusing: UUID?, confirming preview: CodexBindingPreview? = nil) throws -> RouteSnapshot {
+        try Task.checkCancellation()
+        try checkWritable(context)
+        let policy: RoutePolicy
+        let createsSeparateProvider: Bool
+        if context.policy.tool == .codex {
+            let current = try codexBindingPreview(context)
+            if let preview, current != preview { throw RouteProblem.drift }
+            createsSeparateProvider = current.createsSeparateProvider
+            guard !createsSeparateProvider || preview != nil && reusing == nil else {
+                throw RouteProblem("请先核对并确认新增 BeeBridge Desktop provider。")
+            }
+            policy = .init(tool: .codex, provider: current.provider)
+        } else {
+            createsSeparateProvider = false
+            policy = context.policy
+            let source = try policy.source(context.document)
+            guard source != .unknown else { throw RouteProblem("当前工具路由不明确。请检查配置后重试。") }
+            if let active = context.active {
+                guard source == .bee, try hasMatchingRouteFields(active, in: context.document) else {
+                    throw RouteProblem("受管配置已由其它程序修改。请先查看恢复预览。")
+                }
+            }
         }
         var reuse = reusing
-        if reuse == nil, let current = context.state.pointers.selections[accountScope(accountID)],
-           let choice = try savedSelection(current, for: policy.tool), choice.accountID == accountID, choice.model == model, choice.key == key {
+        if !createsSeparateProvider, reuse == nil, let current = context.state.pointers.selections[accountScope(accountID)],
+           let choice = try savedSelection(current, for: policy.tool), choice.accountID == accountID, choice.model == model, choice.key == key, choice.attribution == attribution {
             reuse = current
         }
         if context.active != nil, let reuse, reuse == context.state.pointers.activeSelection {
             if policy.tool == .codex {
-                let installed = try helper()
-                guard let command = try context.document.value(at: RoutePolicy.codexProvider + ["auth", "command"])?.string,
+                let installed = try installHelper(for: policy.provider)
+                guard let command = try context.document.value(at: policy.provider.path + ["auth", "command"])?.string,
                       Data(command.utf8) == Data(installed.path.utf8) else { throw RouteProblem.unsafe }
             }
             try recheck(context)
             return try snapshot(context, didWrite: false, accountID: accountID)
         }
-        let installedHelper = policy.tool == .codex ? try helper() : nil
+        let helperPath: String?
+        if policy.tool == .codex {
+            helperPath = try (policy.provider == .desktop ? desktopHelper(.preview) : helper()).path
+        } else { helperPath = nil }
         let id = UUID()
         let selection = reuse ?? id
         let pointers = context.state.pointers
         let modelOwnership: CodexModelOwnership? = policy.tool == .codex
             ? model.map { _ in .explicit(origin: pointers.codexModelOrigin ?? id) } ?? .follow : nil
-        let values = try policy.fields(model: model, key: key, helper: installedHelper?.path, id: selection)
+        let values = try policy.fields(model: model, key: key, helper: helperPath, id: selection)
         let fields = try zip(policy.ownedPaths, values).compactMap { path, value -> RouteField? in
             let before = try context.document.value(at: path)
             if policy.tool == .codex && path == RoutePolicy.codexModel && model == nil {
-                guard let origin = context.modelOrigin else { return nil }
-                return RouteField(path: path, before: before, after: origin.fields.first?.before)
+                guard context.modelOrigin != nil else { return nil }
+                return RouteField(path: path, before: before, after: try codexFollowModel(context))
             }
             return RouteField(path: path, before: before, after: value)
         }
@@ -485,11 +618,15 @@ actor DesktopRouteService {
         guard try policy.source(document) == .bee else {
             throw RouteProblem("现有自定义设置会覆盖蜂桥路由。请检查配置后重试。")
         }
+        if policy.tool == .codex, policy.provider == .desktop {
+            let model = fields.first { $0.path == RoutePolicy.codexModel }
+            try policy.validateDesktopProviderProfiles(context.document, changingModel: model?.before != model?.after)
+        }
         let mode: UInt16 = policy.tool == .claude ? 0o600 : context.file.version.mode ?? 0o600
         let bytes: Data
         if document == context.document, let original = context.file.version.bytes { bytes = original }
         else if policy.tool == .codex {
-            bytes = try RouteValue.editManagedCodexRoute(context.file.version.bytes ?? Data(), fields: fields, expecting: document)
+            bytes = try RouteValue.editManagedCodexRoute(context.file.version.bytes ?? Data(), fields: fields, expecting: document, provider: policy.provider)
         } else { bytes = try document.encode(for: policy.tool) }
         let after = RouteFileVersion(bytes, mode: mode)
         let selectionAccount = reuse == nil ? accountScope(accountID) : nil
@@ -498,18 +635,26 @@ actor DesktopRouteService {
         let transaction = RouteTransaction(id: id, tool: policy.tool, path: context.path, kind: .apply,
                                            before: context.file.version, after: after, old: pointers,
                                            next: .init(active: id, baseline: pointers.baseline ?? id, activeSelection: selection,
-                                                       selections: selections, codexModel: modelOwnership),
+                                                       selections: selections, codexModel: modelOwnership,
+                                                       codexProvider: policy.provider == .desktop ? .desktop : nil),
                                            fields: fields, removedParents: [], newSelectionAccount: selectionAccount)
         try commit(transaction, context: context) {
+            if policy.tool == .codex, policy.provider == .desktop {
+                guard try self.installHelper(for: policy.provider).path == helperPath else { throw RouteProblem.unsafe }
+            }
             if transaction.newSelectionAccount != nil {
-                try self.saveSelection(model: model, key: key, accountID: accountID, id: id, for: policy.tool)
+                try self.saveSelection(model: model, key: key, accountID: accountID, attribution: attribution, id: id, for: policy.tool)
             }
         }
         let committed = try self.context(policy: policy, root: context.root, journal: context.journal)
         guard committed.state.pointers == transaction.next, committed.state.pending == nil else { throw RouteProblem.drift }
         let verified = try verifyActiveSelection(transaction)
-        guard verified.accountID == accountID, verified.key == key else { throw RouteProblem.drift }
+        guard verified.accountID == accountID, verified.key == key, verified.attribution == attribution else { throw RouteProblem.drift }
         return try snapshot(committed, didWrite: transaction.before != transaction.after, accountID: accountID)
+    }
+
+    private func installHelper(for provider: CodexProvider) throws -> URL {
+        try provider == .desktop ? desktopHelper(.install) : helper()
     }
 
     private func restore(_ tool: ClientTool, expecting source: ToolSource?, preview: RouteRestorePreview?, accountID: Int64?) throws -> RouteSnapshot {
@@ -708,9 +853,8 @@ actor DesktopRouteService {
 
     private func unsafeProviderMix(_ document: RouteValue, policy: RoutePolicy) -> Bool {
         guard policy.tool == .codex,
-              let provider = (try? document.value(at: RoutePolicy.codexProvider))?.object else { return false }
-        return ["env_key", "experimental_bearer_token", "requires_openai_auth", "http_headers",
-                "env_http_headers", "aws", "gcp", "gateway_oauth"].contains { provider[$0] != nil }
+              let provider = (try? document.value(at: policy.provider.path))?.object else { return false }
+        return RoutePolicy.codexAlternateAuthFields.contains { provider[$0] != nil }
     }
 
     private func checkWritable(_ context: Context) throws {
@@ -758,6 +902,10 @@ actor DesktopRouteService {
                                        try mark(.staged)
                                        try Task.checkCancellation()
                                        try self.validateOverrides(context.policy, root: context.root)
+                                       if transaction.next.codexProvider == .desktop {
+                                           try journal.verifyPrepared(transaction)
+                                           try self.verifyActiveSelection(transaction)
+                                       }
                                        try beforePublish?()
                                    }, didPublish: { published = true })
             } else {
@@ -769,12 +917,12 @@ actor DesktopRouteService {
             try mark(.replaced)
             let readback = try config.read(context.policy.fileName)
             guard readback.version == transaction.after else { throw RouteProblem.drift }
-            _ = try RouteValue.parse(readback.version.bytes ?? Data(), for: context.policy.tool)
+            let document = try RouteValue.parse(readback.version.bytes ?? Data(), for: context.policy.tool)
             try mark(.verified)
             if transaction.kind == .apply { try verifyActiveSelection(transaction) }
             try journal.saveState(.init(pointers: transaction.next, pending: nil), expecting: prepared)
             if let account = transaction.newSelectionAccount, let superseded = transaction.old.selections[account] {
-                removeSelection(superseded, for: context.policy.tool)
+                removeSupersededSelection(superseded, transaction: transaction, journal: journal, live: document)
             }
         } catch {
             if !published && !interrupted {
@@ -790,30 +938,38 @@ actor DesktopRouteService {
     }
 
     @discardableResult
-    private func verifyActiveSelection(_ transaction: RouteTransaction) throws -> (model: String?, key: String, accountID: Int64?) {
+    private func verifyActiveSelection(_ transaction: RouteTransaction) throws -> (model: String?, key: String, accountID: Int64?, attribution: ToolKeyAttribution?) {
         let pointers = transaction.next
         guard let id = pointers.activeSelection, let saved = try savedSelection(id, for: transaction.tool),
               pointers.selections[accountScope(saved.accountID)] == id else { throw RouteProblem.damaged }
         if transaction.tool == .codex {
             let expected = pointers.codexModelOrigin == nil ? nil : transaction.fields.first?.after?.string
             guard saved.model.map({ Data($0.utf8) }) == expected.map({ Data($0.utf8) }) else { throw RouteProblem.damaged }
+            if pointers.codexProvider == .desktop {
+                let command = CodexProvider.desktop.path + ["auth", "command"]
+                let helper = try desktopHelper(.verify)
+                guard transaction.fields.first(where: { $0.path == command })?.after?.string == helper.path else {
+                    throw RouteProblem.unsafe
+                }
+            }
         }
         return saved
     }
 
-    private func saveSelection(model: String?, key: String, accountID: Int64?, id: UUID, for tool: ClientTool) throws {
+    private func saveSelection(model: String?, key: String, accountID: Int64?, attribution: ToolKeyAttribution?,
+                               id: UUID, for tool: ClientTool) throws {
         let account = id.uuidString.lowercased()
-        let selection = RouteSelection(model: model, accountID: accountID, claudeKey: tool == .claude ? key : nil)
+        let selection = RouteSelection(model: model, accountID: accountID, claudeKey: tool == .claude ? key : nil, attribution: attribution)
         let bytes = try JSONEncoder().encode(selection)
         try secrets.add(bytes, .binding, account)
         if tool == .codex { try secrets.add(Data(key.utf8), .codexKey, account) }
         guard let readback = try savedSelection(id, for: tool), readback.model == model, readback.key == key,
-              readback.accountID == accountID else {
+              readback.accountID == accountID, readback.attribution == attribution else {
             throw FileCredentialVault.VaultError.unavailable
         }
     }
 
-    private func savedSelection(_ id: UUID, for tool: ClientTool) throws -> (model: String?, key: String, accountID: Int64?)? {
+    private func savedSelection(_ id: UUID, for tool: ClientTool) throws -> (model: String?, key: String, accountID: Int64?, attribution: ToolKeyAttribution?)? {
         let account = id.uuidString.lowercased()
         guard let bytes = try secrets.read(.binding, account),
               let selection = try? JSONDecoder().decode(RouteSelection.self, from: bytes),
@@ -827,7 +983,58 @@ actor DesktopRouteService {
             key = selection.claudeKey
         }
         guard let key, FileCredentialVault.validKey(key) else { return nil }
-        return (selection.model, key, selection.accountID)
+        let attribution = selection.attribution.flatMap { $0.isSafe(for: selection.accountID, excluding: key) ? $0 : nil }
+        return (selection.model, key, selection.accountID, attribution)
+    }
+
+    private func removeSupersededSelection(_ id: UUID, transaction: RouteTransaction, journal: RouteJournal, live: RouteValue) {
+        if transaction.tool == .codex {
+            guard let baselineID = transaction.next.baseline,
+                  let baseline = try? baselineID == transaction.id ? transaction : journal.transaction(baselineID),
+                  let original = try? RouteValue.parse(baseline.before.bytes ?? Data(), for: .codex),
+                  let originalIDs = try? RoutePolicy.referencedCodexBindings(in: original),
+                  let liveIDs = try? RoutePolicy.referencedCodexBindings(in: live),
+                  !originalIDs.contains(id), !liveIDs.contains(id),
+                  (try? otherCodexJournalsReference(id, excluding: journal.directory.path)) == false else { return }
+        }
+        removeSelection(id, for: transaction.tool)
+    }
+
+    private func otherCodexJournalsReference(_ id: UUID, excluding currentPath: String) throws -> Bool {
+        func fileReferencesSelection(_ version: RouteFileVersion) throws -> Bool {
+            let document = try RouteValue.parse(version.bytes ?? Data(), for: .codex)
+            return try RoutePolicy.referencedCodexBindings(in: document).contains(id)
+        }
+        guard let routes = try RouteDirectory.open(storage + "/Routes") else { throw RouteProblem.damaged }
+        for scope in try RouteJournal.scopeNames(in: routes) {
+            let path = routes.path + "/" + scope
+            guard path != currentPath else { continue }
+            guard let directory = try RouteDirectory.open(path, privateMode: true) else { throw RouteProblem.damaged }
+            let names = try RouteJournal.backupNames(in: directory)
+            guard !names.isEmpty else { continue }
+            guard let key = try secrets.read(.journalKey, scope) else { throw RouteProblem.damaged }
+            let backup = try RouteJournal.verifyBackups(in: directory, scope: scope, key: key, names: names)
+            guard let state = backup.state else { continue }
+            guard let configPath = backup.transactions.values.first(where: { $0.tool == .codex })?.path else { continue }
+            let parent = (configPath as NSString).deletingLastPathComponent
+            let live = try RouteDirectory.open(parent)?.read("config.toml") ?? .missing
+            if try fileReferencesSelection(live.version) { return true }
+            // Check both sides of an interrupted operation and every still-reachable restore target.
+            let pending = state.pending.flatMap { backup.transactions[$0] }
+            let pointerStates = [state.pointers] + (pending.map { [$0.next] } ?? [])
+            for pointers in pointerStates {
+                if pointers.selections.values.contains(id) { return true }
+                let restoreTargets = [pointers.baseline, pointers.restored].compactMap { $0 }
+                for target in restoreTargets {
+                    guard let saved = backup.transactions[target] else { throw RouteProblem.damaged }
+                    if try fileReferencesSelection(saved.before) || fileReferencesSelection(saved.after) { return true }
+                }
+            }
+            if let pending, try fileReferencesSelection(pending.before) || fileReferencesSelection(pending.after) {
+                return true
+            }
+        }
+        return false
     }
 
     private func removeSelection(_ id: UUID, for tool: ClientTool) {

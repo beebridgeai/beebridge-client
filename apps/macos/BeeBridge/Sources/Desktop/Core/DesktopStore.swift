@@ -18,8 +18,14 @@ final class DesktopStore: ObservableObject {
     @Published private(set) var account: DesktopAccountInfo?
     @Published private(set) var accountMessage: String?
     @Published private(set) var busyAccount = false
+    @Published private(set) var authorizingAccount = false
     @Published private(set) var needsReconnect = false
     @Published private(set) var overview: UsageReport?
+    @Published private(set) var workspace = DesktopWorkspaceState()
+    @Published private(set) var workBinding: DesktopWorkBinding?
+    @Published private(set) var displayedWorkKey: String?
+    @Published private(set) var codexBindingPreview: CodexBindingPreview?
+    @Published var acceptsSeparateCodexProvider = false
     @Published private(set) var restorePreview: RouteRestorePreview?
     @Published private(set) var restoreOptions: RouteRestoreOptions?
     @Published private(set) var restoreMessage: String?
@@ -101,15 +107,33 @@ final class DesktopStore: ObservableObject {
     private var initializedContexts = Set<ClientTool>()
     private var started = false
     private var pendingBinding: DesktopSheet?
+    private var pendingCodexLoginPreview: CodexBindingPreview?
     private var generation = UUID()
     private var bindID = UUID()
     private var usageID = UUID()
     private var accountTask: Task<Void, Never>?
+    private var directoryTask: Task<Void, Never>?
+    private var workspaceTask: Task<Void, Never>?
+    private var pendingWorkspaceRange: WorkspaceRange?
+    private var directoryID = UUID()
+    private var workspaceID = UUID()
+    private var restoreWorkspacePreference = true
+    private struct WorkspaceCacheKey: Hashable {
+        let identity: WorkspaceIdentity
+        let range: WorkspaceRange
+    }
+    private var workspaceCache: [WorkspaceCacheKey: WorkspaceSnapshot] = [:]
     private var usageTask: Task<Void, Never>?
     private var overviewTask: Task<Void, Never>?
     private var overviewID = UUID()
     private var previewID = UUID()
     private var bindTask: Task<Void, Never>?
+    private var workBindingID = UUID()
+    private var workBindingTask: Task<Void, Never>?
+    private var workKeyExpiry: Task<Void, Never>?
+    private var displayedWorkKeyExpiry: Task<Void, Never>?
+    private var workKeyMaterial: (secret: String, expiresAt: Date)?
+    private var workClaudePreview: ClaudeDesktopGatewayStatus?
     private var detectionTask: Task<Void, Never>?
     private var claudeAppDetectionTask: Task<Void, Never>?
     private var verifiedBindingKeyFingerprint: String?
@@ -196,10 +220,11 @@ final class DesktopStore: ObservableObject {
     }
     func menuOpened() {
         start(); activated()
-        if session != nil && Date().timeIntervalSince(lastAccountAttempt) > 60 { refreshAccount() }
+        if session != nil && Date().timeIntervalSince(lastAccountAttempt) > 60 { refresh() }
     }
     func openPage(_ requested: DesktopPage) {
         page = requested
+        guard workspace.active == nil else { return }
         if requested == .usage { fetchUsage() }
         if requested == .home { fetchOverview() }
     }
@@ -299,6 +324,7 @@ final class DesktopStore: ObservableObject {
         state.path = route.path
         state.detail = route.detail
         state.canRestore = route.canRestore
+        state.attribution = route.attribution
         state.canReactivate = route.canReactivate && accountID == session?.id
         state.restoreDestination = route.restoreDestination
     }
@@ -307,6 +333,7 @@ final class DesktopStore: ObservableObject {
         state.source = .unknown
         state.detail = detail
         state.canRestore = false
+        state.attribution = nil
         state.canReactivate = false
         state.restoreDestination = nil
     }
@@ -544,6 +571,7 @@ final class DesktopStore: ObservableObject {
         if newAuthorization || expired {
             resetUsage()
             usageAccessDenied = false
+            resetWorkspaces()
         }
         if session?.id != value.id || (newAuthorization && sheet == .claudeDesktopGateway) { clearBinding() }
         session = value; needsReconnect = expired || (needsReconnect && !newAuthorization)
@@ -553,28 +581,38 @@ final class DesktopStore: ObservableObject {
         let usd = rate.flatMap { $0 > 0 ? Decimal(quota) / $0 : nil }
         return .init(id: id, name: name, balance: usd, updatedAt: date)
     }
-    func connect() {
+    func connect(requestWorkspaceAccess: Bool = false) {
         guard credentialsReady else { showCredentialMigration(); return }
         guard !busyAccount else { return }
         generation = UUID(); let epoch = generation
-        accountMessage = nil; busyAccount = true
+        let codexLoginPreview = pendingBinding == .bind(.codex) ? pendingCodexLoginPreview : nil
+        accountMessage = nil; busyAccount = true; authorizingAccount = true
         accountTask = Task {
-            defer { if generation == epoch { busyAccount = false; accountTask = nil } }
+            defer {
+                if generation == epoch {
+                    busyAccount = false; authorizingAccount = false; accountTask = nil
+                }
+            }
             do {
-                let newSession = try await accounts.connect()
+                if let codexLoginPreview, try await routes.previewCodexBinding() != codexLoginPreview {
+                    throw RouteProblem("Codex 配置在核对后发生变化。请重新打开接入面板。")
+                }
+                let newSession = try await accounts.connect(requestWorkspaceAccess: requestWorkspaceAccess)
                 guard generation == epoch else { return }
                 let requestedBinding = pendingBinding
                 accept(newSession, at: Date(), reauthorized: true); lastAccountAttempt = Date()
                 Analytics.capture("account_connected")
                 Analytics.logInfo("account connected")
                 pendingBinding = nil
+                pendingCodexLoginPreview = nil
                 sheet = nil
                 notice = "已连接蜂桥账户。"
                 switch requestedBinding {
-                case .bind(let tool): retryBinding(tool)
+                case .bind(let tool): retryBinding(tool, previouslyReviewed: codexLoginPreview)
                 case .claudeDesktopGateway: openClaudeDesktopGateway()
                 default: break
                 }
+                refreshWorkspaceDirectory()
                 if page == .usage { fetchUsage() } else { fetchOverview() }
             } catch {
                 guard generation == epoch, !Task.isCancelled else { return }
@@ -584,8 +622,10 @@ final class DesktopStore: ObservableObject {
     }
     func cancelLogin() {
         pendingBinding = nil
+        pendingCodexLoginPreview = nil
         generation = UUID(); accounts.cancel(); accountTask?.cancel(); accountTask = nil; busyAccount = false
-        resetUsage(); clearBinding()
+        authorizingAccount = false
+        resetUsage(); clearBinding(); resetWorkspaces()
     }
     func disconnect() {
         guard credentialsReady else { return }
@@ -602,6 +642,12 @@ final class DesktopStore: ObservableObject {
     }
     func refresh() {
         refreshAccount()
+        refreshWorkspaceDirectory()
+        guard workspace.pending == nil else { return }
+        if let membership = workspace.membership {
+            selectWorkspace(membership, range: workspace.range, force: true)
+            return
+        }
         if page == .usage { fetchUsage(.manual) }
         else if page == .home { fetchOverview(force: true) }
     }
@@ -618,11 +664,190 @@ final class DesktopStore: ObservableObject {
                 guard generation == epoch, !Task.isCancelled else { return }
                 accountMessage = error.localizedDescription
                 if (error as? DesktopAccountError)?.requiresReconnect == true {
-                    needsReconnect = true; resetUsage()
+                    needsReconnect = true; resetUsage(); resetWorkspaces()
                 }
             }
         }
     }
+    func refreshWorkspaceDirectory() {
+        guard let user = session, !needsReconnect, user.expiresAt > Date(), directoryTask == nil else { return }
+        let epoch = generation
+        directoryID = UUID()
+        let request = directoryID
+        directoryTask = Task {
+            defer { if directoryID == request { directoryTask = nil } }
+            do {
+                guard let directory = try await accounts.workspaceDirectory(user) else { return }
+                guard directoryID == request, generation == epoch, !Task.isCancelled else { return }
+                applyWorkspaceDirectory(directory, user: user)
+            } catch {
+                guard directoryID == request, generation == epoch, !Task.isCancelled else { return }
+                let problem = error as? WorkspaceError ?? .unavailable
+                workspace.directoryError = problem
+                if problem == .consentRequired || problem == .unauthorized {
+                    stopWorkspaceRequest()
+                    workspaceCache = [:]
+                    let message = workspace.active != nil ? problem.localizedDescription : nil
+                    workspace = .init(directoryError: problem, message: message)
+                    clearWorkBindingAccess()
+                }
+            }
+        }
+    }
+
+    private func applyWorkspaceDirectory(_ directory: WorkspaceDirectory, user: AccountConnection) {
+        let members = Set(directory.items.map { $0.identity(accountID: user.id) })
+        workspaceCache = workspaceCache.filter { members.contains($0.key.identity) }
+        var next = workspace
+        next.directory = directory
+        next.directoryError = nil
+        var reload: (membership: WorkspaceMembership, range: WorkspaceRange)?
+        if let pending = next.pending, !directory.items.contains(pending) {
+            if let refreshed = directory.items.first(where: pending.matchesMember) {
+                reload = (refreshed, pendingWorkspaceRange ?? next.range)
+            }
+            stopWorkspaceRequest()
+            next.pending = nil
+            next.failed = nil
+            next.failedRange = nil
+        }
+        if let active = next.active, !directory.items.contains(active.membership) {
+            if let refreshed = directory.items.first(where: active.membership.matchesMember) {
+                // The work account is the same. Keep its last snapshot visible while the new member version is read.
+                next.stale = true
+                if next.pending == nil, reload == nil { reload = (refreshed, active.range) }
+            } else {
+                next.active = nil
+                next.stale = false
+                next.message = "此工作空间的成员资格已失效，已切回个人空间。"
+                if records.preferredWorkspace(accountID: user.id) == active.membership.id {
+                    records.preferWorkspace(nil, accountID: user.id)
+                    saveRecords()
+                }
+            }
+        }
+        let lostActive = workspace.active != nil && next.active == nil
+        workspace = next
+        if let binding = workBinding, !directory.items.contains(binding.membership) || !directory.workKeysEnabled {
+            clearWorkBindingAccess()
+        }
+        if restoreWorkspacePreference {
+            restoreWorkspacePreference = false
+            if let preferred = records.preferredWorkspace(accountID: user.id),
+               let membership = directory.items.first(where: { $0.id == preferred }) {
+                selectWorkspace(membership)
+            }
+        } else if let reload {
+            selectWorkspace(reload.membership, range: reload.range, force: true)
+        } else if lostActive {
+            if page == .usage { fetchUsage() } else { fetchOverview() }
+        }
+    }
+
+    var canSelectWorkspace: Bool { sheet == nil && !authorizingAccount }
+
+    func selectWorkspace(_ requestedMembership: WorkspaceMembership?, range: WorkspaceRange = .week, force: Bool = false) {
+        guard let user = session, !needsReconnect, user.expiresAt > Date() else { return }
+        guard let requestedMembership else {
+            stopWorkspaceRequest()
+            workspace = .init(directory: workspace.directory, directoryError: workspace.directoryError)
+            restoreWorkspacePreference = false
+            rememberWorkspace(nil, accountID: user.id)
+            if page == .usage { fetchUsage() } else { fetchOverview() }
+            return
+        }
+        guard let membership = workspace.items.first(where: requestedMembership.matchesMember) else { return }
+        if !force && workspace.pending == nil && workspace.membership == membership && workspace.range == range { return }
+        let changedSpace = workspace.membership?.matchesMember(membership) != true
+        stopWorkspaceRequest()
+        pendingWorkspaceRange = range
+        let request = workspaceID
+        let epoch = generation
+        let cacheKey = WorkspaceCacheKey(identity: membership.identity(accountID: user.id), range: range)
+        workspace.pending = membership
+        workspace.failed = nil
+        workspace.failedRange = nil
+        workspace.message = nil
+        workspaceTask = Task {
+            defer {
+                if workspaceID == request {
+                    workspaceTask = nil
+                    pendingWorkspaceRange = nil
+                }
+            }
+            do {
+                let value = try await accounts.workspaceSummary(user, workspace: membership, range: range)
+                guard workspaceID == request, generation == epoch, workspace.items.contains(membership), !Task.isCancelled else { return }
+                let snapshot = WorkspaceSnapshot(membership: membership, summary: value, range: range, updatedAt: Date())
+                workspaceCache[cacheKey] = snapshot
+                var complete = workspace
+                complete.active = snapshot
+                complete.pending = nil
+                complete.stale = false
+                if changedSpace { complete.message = "已切换至\(membership.name)。" }
+                workspace = complete
+                if changedSpace {
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(3))
+                        guard let self, self.workspaceID == request, self.workspace.failed == nil else { return }
+                        self.workspace.message = nil
+                    }
+                }
+                restoreWorkspacePreference = false
+                rememberWorkspace(membership.id, accountID: user.id)
+            } catch {
+                guard workspaceID == request, generation == epoch, !Task.isCancelled else { return }
+                var failed = workspace
+                failed.pending = nil
+                failed.failed = membership
+                failed.failedRange = range
+                failed.message = error.localizedDescription
+                if failed.membership == membership && failed.range == range, let cached = workspaceCache[cacheKey],
+                   (error as? WorkspaceError) == .unavailable {
+                    failed.active = cached
+                    failed.stale = true
+                }
+                workspace = failed
+                if let failure = error as? WorkspaceError,
+                   [.membershipLost, .consentRequired, .unauthorized].contains(failure) {
+                    refreshWorkspaceDirectory()
+                }
+            }
+        }
+    }
+
+    func retryWorkspace() {
+        if let target = workspace.failed, let range = workspace.failedRange {
+            selectWorkspace(target, range: range, force: true)
+        } else {
+            refreshWorkspaceDirectory()
+        }
+    }
+
+    private func rememberWorkspace(_ id: UUID?, accountID: Int64) {
+        guard records.preferredWorkspace(accountID: accountID) != id else { return }
+        records.preferWorkspace(id, accountID: accountID)
+        saveRecords()
+    }
+
+    private func stopWorkspaceRequest() {
+        workspaceID = UUID()
+        workspaceTask?.cancel()
+        workspaceTask = nil
+        pendingWorkspaceRange = nil
+    }
+
+    private func resetWorkspaces() {
+        clearWorkBindingAccess()
+        stopWorkspaceRequest()
+        directoryID = UUID()
+        directoryTask?.cancel()
+        directoryTask = nil
+        workspaceCache = [:]
+        workspace = .init()
+        restoreWorkspacePreference = true
+    }
+
     private func usableUsageSession() -> AccountConnection? {
         guard let user = session, !needsReconnect else { return nil }
         guard user.expiresAt > Date() else {
@@ -669,7 +894,18 @@ final class DesktopStore: ObservableObject {
         fetchUsage(selectionChanged: true)
     }
     func autoRefreshUsage() {
-        guard page == .usage else { return }
+        guard page == .usage, workspace.pending == nil else { return }
+        if workspace.active != nil {
+            if let session, session.expiresAt <= Date() {
+                needsReconnect = true
+                resetUsage()
+                resetWorkspaces()
+                accountMessage = DesktopAccountError.invalidPAT.localizedDescription
+            } else {
+                refresh()
+            }
+            return
+        }
         fetchUsage(.periodic)
     }
 
@@ -714,7 +950,7 @@ final class DesktopStore: ObservableObject {
         if let failure = error as? DesktopUsageError, failure.invalidatesAccount {
             resetUsage()
             if failure == .forbidden { usageAccessDenied = true }
-            else { needsReconnect = true }
+            else { needsReconnect = true; resetWorkspaces() }
         }
         usageMessage = error.localizedDescription
     }
@@ -723,15 +959,24 @@ final class DesktopStore: ObservableObject {
         keys = []; selectedKeyID = nil; selectedModel = ""; models = []; bindingMessage = nil
         hasVerifiedCodexKey = false; hasVerifiedClaudeDesktopKey = false; claudeDesktopAliasTarget = ""
         verifiedBindingKeyFingerprint = nil
+        clearCodexBindingPreview()
     }
+
+    private func clearCodexBindingPreview() {
+        codexBindingPreview = nil
+        acceptsSeparateCodexProvider = false
+    }
+
     private func clearRestorePreview() {
         previewID = UUID(); restorePreview = nil; restoreOptions = nil; restoreMessage = nil; busyRestorePreview = false
     }
 
     func dismissSheet() {
-        guard !migratingCredentials else { return }
+        guard !migratingCredentials, workBinding?.phase != .applying else { return }
+        closeWorkBinding()
         guard sheet?.isClaudeDesktopGateway != true || claudeDesktopOperation == nil else { return }
         pendingBinding = nil
+        pendingCodexLoginPreview = nil
         clearBinding()
         clearRestorePreview()
         sheet = nil
@@ -824,7 +1069,7 @@ final class DesktopStore: ObservableObject {
             } else {
                 claudeDesktopProcessesNeedingRestart.removeAll()
             }
-            claudeDesktopNeedsRestart = !claudeDesktopProcessesNeedingRestart.isEmpty
+            claudeDesktopNeedsRestart = status.waitingForRelaunch || !claudeDesktopProcessesNeedingRestart.isEmpty
             claudeDesktopStatus = status
         } catch {
             claudeDesktopProcessesNeedingRestart.removeAll()
@@ -855,7 +1100,7 @@ final class DesktopStore: ObservableObject {
     func applyClaudeDesktopGateway() {
         guard canApplyClaudeDesktopGateway, let library = claudeDesktopLibrary,
               let expected = claudeDesktopStatus,
-              let user = session, let id = selectedKeyID else { return }
+              let user = session, let id = selectedKeyID, let selected = keys.first(where: { $0.id == id }) else { return }
         let target = DesktopSheet.claudeDesktopGateway
         guard user.expiresAt > Date() else { reportBindingError(DesktopAccountError.invalidPAT, target: target); return }
         let model = claudeDesktopExplicitModel, request = bindID, epoch = generation
@@ -886,8 +1131,10 @@ final class DesktopStore: ObservableObject {
                 }
                 return
             }
+            let attribution = ToolKeyAttribution.personal(accountID: user.id, key: selected, excluding: key)
             await finishClaudeDesktopOperation(.apply, library: library, expected: expected, model: model?.name) {
-                try await library.apply(model: model?.name, behavesAs: model?.behavesAs, key: key, expecting: expected)
+                try await library.apply(model: model?.name, behavesAs: model?.behavesAs, key: key, expecting: expected,
+                                        attribution: attribution)
             }
         }
     }
@@ -953,7 +1200,7 @@ final class DesktopStore: ObservableObject {
                 claudeDesktopResult = operation
                 Analytics.capture("claude_desktop_gateway_changed", properties: ["operation": String(describing: operation)])
                 claudeDesktopProcessesNeedingRestart = status.runningProcessIDs
-                claudeDesktopNeedsRestart = status.isRunning
+                claudeDesktopNeedsRestart = status.waitingForRelaunch || status.isRunning
             } else {
                 claudeDesktopOperationError = "Claude Desktop 配置回读与预期不符。请核对当前 Profile。"
             }
@@ -1137,12 +1384,28 @@ final class DesktopStore: ObservableObject {
     }
 
     private func requestBindingLogin(_ target: DesktopSheet) {
+        pendingCodexLoginPreview = target == .bind(.codex) ? codexBindingPreview : nil
         clearBinding()
         pendingBinding = target
         sheet = .account
     }
 
-    func retryBinding(_ tool: ClientTool) {
+    var codexBindingNeedsLogin: Bool {
+        guard let session else { return true }
+        return needsReconnect || session.expiresAt <= Date()
+    }
+
+    var hasConfirmedCodexBindingPreview: Bool {
+        guard let codexBindingPreview else { return false }
+        return !codexBindingPreview.createsSeparateProvider || acceptsSeparateCodexProvider
+    }
+
+    func continueCodexBindingLogin() {
+        guard sheet == .bind(.codex), !busyBinding, codexBindingNeedsLogin, hasConfirmedCodexBindingPreview else { return }
+        requestBindingLogin(.bind(.codex))
+    }
+
+    func retryBinding(_ tool: ClientTool, previouslyReviewed: CodexBindingPreview? = nil) {
         guard tool == .codex, let row = availableBindingRoute(tool),
               sheet == nil || sheet == .account || (sheet == .bind(tool) && !busyBinding) else { return }
         if row.source == .conflict {
@@ -1151,16 +1414,23 @@ final class DesktopStore: ObservableObject {
             return
         }
         let target = DesktopSheet.bind(tool)
-        guard let user = session, !needsReconnect, user.expiresAt > Date() else { requestBindingLogin(target); return }
         clearBinding()
         pendingBinding = nil
+        pendingCodexLoginPreview = nil
         sheet = target
         busyBinding = true
         let request = bindID, epoch = generation
         bindTask = Task {
             defer { finishBindingRequest(request) }
             do {
-                guard isCurrentBinding(target, request: request, epoch: epoch) else { return }
+                let preview = try await routes.previewCodexBinding()
+                guard request == bindID, epoch == generation, sheet == target, !Task.isCancelled else { return }
+                codexBindingPreview = preview
+                acceptsSeparateCodexProvider = preview.createsSeparateProvider && preview == previouslyReviewed
+                guard let user = session, !codexBindingNeedsLogin else {
+                    if hasConfirmedCodexBindingPreview { requestBindingLogin(target) }
+                    return
+                }
                 let list = try await accounts.keys(user)
                 guard isCurrentBinding(target, request: request, epoch: epoch) else { return }
                 keys = list
@@ -1172,7 +1442,7 @@ final class DesktopStore: ObservableObject {
                 }
                 selectKey(key.id)
             } catch {
-                guard isCurrentBinding(target, request: request, epoch: epoch) else { return }
+                guard request == bindID, epoch == generation, sheet == target, !Task.isCancelled else { return }
                 reportBindingError(error, target: target)
             }
         }
@@ -1240,22 +1510,30 @@ final class DesktopStore: ObservableObject {
         if (error as? DesktopAccountError)?.requiresReconnect == true {
             needsReconnect = true
             resetUsage()
+            resetWorkspaces()
             accountMessage = error.localizedDescription
-            requestBindingLogin(target)
+            if target == .bind(.codex), codexBindingPreview?.createsSeparateProvider == true, !acceptsSeparateCodexProvider {
+                keys = []; selectedKeyID = nil; models = []; hasVerifiedCodexKey = false
+                bindingMessage = error.localizedDescription
+            } else {
+                requestBindingLogin(target)
+            }
         } else {
             bindingMessage = error.localizedDescription
         }
     }
 
     func canConfirmBinding(_ tool: ClientTool) -> Bool {
-        guard tool == .codex, sheet == .bind(tool), !busyBinding, session != nil, !needsReconnect, hasVerifiedCodexKey,
+        guard tool == .codex, sheet == .bind(tool), !busyBinding, !codexBindingNeedsLogin, hasVerifiedCodexKey,
+              hasConfirmedCodexBindingPreview,
               let row = availableBindingRoute(tool), row.source != .conflict,
               let id = selectedKeyID, keys.contains(where: { $0.id == id && $0.usable }) else { return false }
         return selectedModel.isEmpty || models.contains(selectedModel)
     }
 
     func confirmBinding(_ tool: ClientTool) {
-        guard canConfirmBinding(tool), let user = session, let keyID = selectedKeyID else { return }
+        guard canConfirmBinding(tool), let user = session, let keyID = selectedKeyID, let preview = codexBindingPreview,
+              let selected = keys.first(where: { $0.id == keyID }) else { return }
         guard user.expiresAt > Date() else { reportBindingError(DesktopAccountError.invalidPAT, target: .bind(tool)); return }
         let binding = ToolBinding(keyID: keyID, model: selectedModel.isEmpty ? nil : selectedModel)
         do {
@@ -1266,9 +1544,10 @@ final class DesktopStore: ObservableObject {
             guard Self.keyFingerprint(key) == verifiedBindingKeyFingerprint else {
                 throw RouteProblem("所选 API Key 已变化。请重新验证。")
             }
+            let attribution = ToolKeyAttribution.personal(accountID: user.id, key: selected, excluding: key)
             dismissSheet()
             performSwitch(tool, to: .bee, binding: binding) { owner in
-                try await self.routes.apply(tool, model: binding.model, key: key, accountID: owner)
+                try await self.routes.apply(tool, model: binding.model, key: key, accountID: owner, attribution: attribution, confirming: preview)
             }
         } catch {
             models = []; selectedModel = ""; hasVerifiedCodexKey = false
@@ -1361,6 +1640,424 @@ final class DesktopStore: ObservableObject {
             }
         }
     }
+    var hasWorkBindingTarget: Bool {
+        guard let active = workspace.membership else { return false }
+        return workspace.canConfigureWorkKeys && workspace.items.contains(active)
+    }
+
+    func toolAttribution(_ tool: ClientTool) -> ToolKeyAttribution? {
+        guard let owner = account?.id else { return nil }
+        let binding: ToolKeyAttribution?
+        if tool == .codex {
+            binding = tools[tool]?.attribution
+        } else if let status = claudeDesktopStatus, status.waitingForRelaunch {
+            binding = status.previousAttribution
+        } else {
+            binding = claudeDesktopStatus?.attribution
+        }
+        return binding?.accountID == owner ? binding : nil
+    }
+
+    var pendingClaudeAttribution: ToolKeyAttribution? {
+        guard let owner = account?.id, let status = claudeDesktopStatus,
+              status.waitingForRelaunch || status.waitingForLaunch,
+              status.attribution?.accountID == owner else { return nil }
+        return status.attribution
+    }
+
+    func attributionUnavailable(_ binding: ToolKeyAttribution) -> Bool {
+        guard binding.isWork, workspace.directory != nil else { return false }
+        return !workspace.items.contains(where: binding.belongs(to:))
+    }
+
+    func openWorkBinding(_ tool: ClientTool) {
+        guard sheet == nil, let membership = workspace.membership, let user = session, !needsReconnect,
+              user.expiresAt > Date(), hasWorkBindingTarget else { return }
+        if tool == .codex {
+            guard let row = availableBindingRoute(tool), row.source != .conflict else { return }
+        } else {
+            guard claudeApp.installed == true, !hasBusyDesktopTool(.claude), claudeDesktopLibrary != nil else { return }
+        }
+        sheet = .workBinding(tool)
+        loadWorkBinding(tool, membership: membership, user: user)
+    }
+
+    func reloadWorkBinding() {
+        guard let binding = workBinding, let user = session, binding.phase == .choosing else { return }
+        loadWorkBinding(binding.tool, membership: binding.membership, user: user)
+    }
+
+    private func loadWorkBinding(_ tool: ClientTool, membership: WorkspaceMembership, user: AccountConnection,
+                                 message: String? = nil) {
+        let createdDefaultKey = workBinding?.createdDefaultKey == true
+        let manualKeyDisplayed = workBinding?.manualKeyDisplayed == true
+        let attemptedSave = workBinding?.attemptedSave == true
+        stopWorkAuthorization()
+        let request = workBindingID
+        let epoch = generation
+        workBinding = .init(tool: tool, membership: membership)
+        workBinding?.createdDefaultKey = createdDefaultKey
+        workBinding?.manualKeyDisplayed = manualKeyDisplayed
+        workBinding?.attemptedSave = attemptedSave
+        clearCodexBindingPreview()
+        workClaudePreview = nil
+        workBindingTask = Task {
+            do {
+                var draft = DesktopWorkBinding(tool: tool, membership: membership)
+                draft.createdDefaultKey = createdDefaultKey
+                draft.manualKeyDisplayed = manualKeyDisplayed
+                draft.attemptedSave = attemptedSave
+                draft.message = message
+                if tool == .codex {
+                    let preview = try await routes.previewCodexBinding()
+                    guard currentWorkBinding(request, epoch, user: user, membership: membership) else { return }
+                    codexBindingPreview = preview
+                    draft.routeLabel = preview.path
+                    draft.model = preview.explicitModel ?? ""
+                    draft.inheritedCodexModel = preview.inheritedModel
+                } else if let library = claudeDesktopLibrary {
+                    let preview = try await library.inspect()
+                    guard currentWorkBinding(request, epoch, user: user, membership: membership) else { return }
+                    guard preview.canApply || preview.allowsManualImport else {
+                        throw RouteProblem(preview.detail ?? "请先核对当前 Claude Desktop Profile。")
+                    }
+                    workClaudePreview = preview.canApply ? preview : nil
+                    draft.useManualImport = !preview.canApply
+                    draft.allowsManualImport = true
+                    draft.routeLabel = preview.activeProfileName
+                    draft.model = preview.model ?? ""
+                    draft.alias = preview.modelAlias ?? ""
+                }
+                draft.keyList = try await accounts.workspaceKeys(user, workspace: membership)
+                if draft.keys.count == 1 { draft.selectedKeyID = draft.keys.first?.uuid }
+                guard currentWorkBinding(request, epoch, user: user, membership: membership) else { return }
+                draft.phase = .choosing
+                workBinding = draft
+            } catch {
+                reportWorkFailure(error, request: request, epoch: epoch, user: user, membership: membership)
+            }
+        }
+    }
+
+    func chooseWorkKey(_ id: UUID?) {
+        guard var binding = workBinding, binding.phase == .choosing || binding.phase == .reviewing,
+              id == nil || binding.keys.contains(where: { $0.uuid == id }), binding.selectedKeyID != id else { return }
+        stopWorkAuthorization()
+        binding.selectedKeyID = id
+        binding.profileExported = false
+        binding.phase = .choosing
+        binding.models = []
+        binding.message = nil
+        workBinding = binding
+    }
+
+    func chooseWorkModel(_ model: String) {
+        guard var binding = workBinding, binding.phase == .reviewing else { return }
+        if binding.model != model { binding.alias = "" }
+        binding.model = model
+        binding.message = binding.modelCompatibilityMessage
+        workBinding = binding
+    }
+
+    func chooseWorkAlias(_ alias: String) {
+        guard workBinding?.phase == .reviewing else { return }
+        workBinding?.alias = alias
+    }
+
+    func useManualWorkImport() {
+        guard var binding = workBinding, binding.allowsManualImport,
+              binding.phase == .choosing || binding.phase == .reviewing else { return }
+        stopWorkAuthorization()
+        binding.useManualImport = true
+        binding.phase = .choosing
+        binding.models = []
+        binding.message = nil
+        workBinding = binding
+    }
+
+    func workImportProfile() throws -> Data {
+        guard let binding = workBinding, binding.tool == .claude, binding.useManualImport,
+              binding.phase == .choosing, binding.source != nil else { throw WorkspaceError.keyChanged }
+        return try ClaudeDesktopGateway.importProfile()
+    }
+
+    func didExportWorkProfile() {
+        guard workBinding?.tool == .claude, workBinding?.useManualImport == true else { return }
+        workBinding?.profileExported = true
+    }
+
+    func authorizeWorkBinding(delivery: WorkKeyDelivery = .configure) {
+        guard let draft = workBinding, let source = draft.source, let user = session, draft.phase == .choosing,
+              displayedWorkKey == nil, draft.tool != .codex || hasConfirmedCodexBindingPreview,
+              workspace.items.contains(draft.membership), workspace.canConfigureWorkKeys, !needsReconnect, user.expiresAt > Date(),
+              delivery == .configure ? !draft.useManualImport : (draft.useManualImport && draft.profileExported) else { return }
+        stopWorkAuthorization()
+        workBinding?.phase = .authorizing
+        workBinding?.message = nil
+        let request = workBindingID
+        let epoch = generation
+        let codexPreview = codexBindingPreview
+        scheduleWorkKeyExpiry(at: user.expiresAt, request: request)
+        workBindingTask = Task {
+            do {
+                if let codexPreview {
+                    guard try await routes.previewCodexBinding() == codexPreview else { throw RouteProblem.drift }
+                    guard currentWorkBinding(request, epoch, user: user, membership: draft.membership) else { return }
+                }
+                let authorized = try await accounts.workKey(user, workspace: draft.membership, source: source,
+                                                            tool: draft.tool, delivery: delivery)
+                guard currentWorkBinding(request, epoch, user: user, membership: draft.membership) else { return }
+                let secret = authorized.secret
+                if source.createsDefault {
+                    workBinding?.createdDefaultKey = true
+                    workBinding?.keyList = .init(items: [authorized.key], defaultState: .available, defaultGroup: authorized.key.group)
+                    workBinding?.selectedKeyID = authorized.key.uuid
+                }
+                let lifetime: TimeInterval = delivery == .manualDisplay ? 90 : 180
+                let expiresAt = min(user.expiresAt, authorized.receivedAt.addingTimeInterval(lifetime))
+                scheduleWorkKeyExpiry(at: expiresAt, request: request)
+                if delivery == .manualDisplay {
+                    _ = try await accounts.workKeyModels(secret, tool: .claude)
+                    guard currentWorkBinding(request, epoch, user: user, membership: draft.membership) else { return }
+                    let seconds = expiresAt.timeIntervalSinceNow
+                    guard seconds > 0 else { throw WorkspaceError.requestExpired }
+                    workKeyExpiry?.cancel()
+                    workKeyExpiry = nil
+                    workBinding?.phase = .choosing
+                    workBinding?.manualKeyDisplayed = true
+                    displayedWorkKey = secret
+                    displayedWorkKeyExpiry = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(seconds))
+                        guard !Task.isCancelled else { return }
+                        self?.hideDisplayedWorkKey()
+                    }
+                } else {
+                    let models = try await accounts.workKeyModels(secret, tool: draft.tool)
+                    guard currentWorkBinding(request, epoch, user: user, membership: draft.membership) else { return }
+                    guard expiresAt > Date() else { throw WorkspaceError.requestExpired }
+                    workKeyMaterial = (secret, expiresAt)
+                    workBinding?.models = models
+                    workBinding?.phase = .reviewing
+                    let compatibilityMessage = workBinding?.modelCompatibilityMessage
+                    workBinding?.message = compatibilityMessage
+                }
+            } catch {
+                let failure = error as? WorkspaceError
+                let timedOut = (error as? DesktopAccountError) == .authorizationTimedOut
+                let needsReload = timedOut || failure == .exchangeUncertain || failure == .requestExpired
+                    || source.createsDefault && (failure == .invalidResponse || failure == .unavailable)
+                if (error is RouteProblem || error is FileCredentialVault.VaultError),
+                   currentWorkBinding(request, epoch, user: user, membership: draft.membership) {
+                    clearCodexBindingPreview()
+                }
+                reportWorkFailure(error, request: request, epoch: epoch, user: user, membership: draft.membership,
+                                  needsReload: needsReload)
+            }
+        }
+    }
+
+    func claudeDesktopProcessChanged() {
+        if started && credentialsReady { refreshClaudeDesktopGateway() }
+    }
+
+    func restartConfiguredClaude() {
+        guard claudeApp.installed == true, !hasBusyDesktopTool(.claude), claudeDesktopOperation == nil else { return }
+        openingTools.insert(.claude)
+        Task {
+            defer { openingTools.remove(.claude) }
+            do {
+                try await installer.restartClaudeDesktop()
+                refreshClaudeDesktopGateway()
+            } catch {
+                if workBinding?.tool == .claude {
+                    workBinding?.message = error.localizedDescription
+                } else {
+                    notice = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func hideDisplayedWorkKey() {
+        displayedWorkKeyExpiry?.cancel()
+        displayedWorkKeyExpiry = nil
+        displayedWorkKey = nil
+    }
+
+    func cancelWorkAuthorization() {
+        guard workBinding?.phase != .applying else { return }
+        let mayHaveCreatedKey = workBinding?.phase == .authorizing && workBinding?.source?.createsDefault == true
+        stopWorkAuthorization()
+        workBinding?.phase = .choosing
+        if mayHaveCreatedKey { workBinding?.needsKeyReload = true }
+        if workBinding?.createdDefaultKey == true {
+            workBinding?.message = Self.createdKeyNotice
+        } else if mayHaveCreatedKey {
+            workBinding?.message = "本机已结束授权。请重新读取工作 Key 确认浏览器中的创建结果。"
+        }
+    }
+
+    private static let createdKeyNotice = "默认工作 Key 已创建，工具仍使用原配置。"
+
+    var canApplyWorkBinding: Bool {
+        guard let binding = workBinding, binding.phase == .reviewing, let material = workKeyMaterial,
+              material.expiresAt > Date(), let user = session, user.expiresAt > Date(), !needsReconnect,
+              binding.key != nil, binding.modelCompatibilityMessage == nil else { return false }
+        if binding.tool == .codex { return hasConfirmedCodexBindingPreview && availableBindingRoute(.codex) != nil }
+        return workClaudePreview != nil && binding.advancedModel?.isValid(excluding: material.secret) != false
+            && (binding.advancedModel != nil || binding.alias.isEmpty)
+            && !checkingClaudeDesktopGateway && !hasBusyDesktopTool(.claude)
+    }
+
+    func applyWorkBinding() {
+        guard canApplyWorkBinding, let draft = workBinding, let key = draft.key, let material = workKeyMaterial,
+              let user = session else { return }
+        let target = draft.tool
+        let codexPreview = codexBindingPreview
+        let request = workBindingID
+        let epoch = generation
+        workKeyMaterial = nil
+        workBinding?.phase = .applying
+        workBinding?.message = nil
+        if target == .codex { beginRouteJob(.codex) } else { startClaudeDesktopOperation(.apply) }
+        workBindingTask = Task {
+            defer {
+                if workBindingID == request {
+                    workKeyExpiry?.cancel()
+                    workKeyExpiry = nil
+                }
+                if target == .codex {
+                    routeJobs.remove(.codex)
+                    tools[.codex, default: .init()].busy = false
+                } else {
+                    claudeDesktopOperation = nil
+                }
+            }
+            do {
+                let liveKeys = try await accounts.workspaceKeys(user, workspace: draft.membership)
+                guard currentWorkBinding(request, epoch, user: user, membership: draft.membership) else {
+                    if workBindingID == request {
+                        workBinding?.phase = .choosing
+                        workBinding?.message = WorkspaceError.membershipLost.localizedDescription
+                    }
+                    return
+                }
+                guard material.expiresAt > Date() else { throw WorkspaceError.requestExpired }
+                guard let current = liveKeys.items.first(where: { $0.uuid == key.uuid }), current.version == key.version,
+                      current.name == key.name, current.group == key.group else {
+                    throw WorkspaceError.keyChanged
+                }
+                let attribution = ToolKeyAttribution.work(accountID: user.id, membership: draft.membership, key: current)
+                if target == .codex, let codexPreview {
+                    workBinding?.attemptedSave = true
+                    let previous = tools[.codex]?.source ?? .unknown
+                    let result = try await routes.apply(.codex, model: draft.model.isEmpty ? nil : draft.model, key: material.secret,
+                                                       accountID: user.id, attribution: attribution, confirming: codexPreview)
+                    var state = tools[.codex] ?? .init()
+                    applySnapshot(result, to: &state, accountID: user.id)
+                    tools[.codex] = state
+                    guard result.source == .bee, result.attribution == attribution else {
+                        throw RouteProblem("配置已写入，工作 Key 归属待核验。")
+                    }
+                    records.record(.init(date: Date(), tool: .codex, from: previous, to: .bee,
+                                         detail: "已配置工作 Key，请在新的 Codex 会话中使用。"))
+                    history = records.events
+                    saveRecords()
+                } else if target == .claude, let library = claudeDesktopLibrary, let expected = workClaudePreview {
+                    workBinding?.attemptedSave = true
+                    let model = draft.advancedModel
+                    let status = try await library.apply(model: model?.name, behavesAs: model?.behavesAs, key: material.secret,
+                                                         expecting: expected, attribution: attribution)
+                    claudeDesktopStatus = status
+                    claudeDesktopProcessesNeedingRestart = []
+                    claudeDesktopNeedsRestart = status.waitingForRelaunch
+                    guard status.usingBeeBridge, status.attribution == attribution else {
+                        throw RouteProblem("配置已写入，工作 Key 归属待核验。")
+                    }
+                } else {
+                    throw RouteProblem("配置预览已失效，请重新核对。")
+                }
+                guard workBindingID == request else { return }
+                workBinding?.phase = .complete
+            } catch {
+                if target == .codex, error is RouteProblem || error is FileCredentialVault.VaultError,
+                   currentWorkBinding(request, epoch, user: user, membership: draft.membership) {
+                    clearCodexBindingPreview()
+                }
+                reportWorkFailure(error, request: request, epoch: epoch, user: user, membership: draft.membership)
+            }
+        }
+    }
+
+    private func currentWorkBinding(_ request: UUID, _ epoch: UUID, user: AccountConnection,
+                                    membership: WorkspaceMembership) -> Bool {
+        workBindingID == request && generation == epoch && session?.id == user.id && session?.pat == user.pat
+            && sheet == workBinding.map { .workBinding($0.tool) } && workspace.items.contains(membership)
+            && workspace.membership == membership
+            && workspace.canConfigureWorkKeys && !needsReconnect && user.expiresAt > Date() && !Task.isCancelled
+    }
+
+    private func reportWorkFailure(_ error: Error, request: UUID, epoch: UUID, user: AccountConnection,
+                                   membership: WorkspaceMembership, needsReload: Bool = false) {
+        guard currentWorkBinding(request, epoch, user: user, membership: membership) else { return }
+        let failure = error as? WorkspaceError
+        workKeyExpiry?.cancel()
+        workKeyExpiry = nil
+        let message = needsReload ? "请重新读取工作 Key，确认本次授权的结果。" : error.localizedDescription
+        if failure == .keyChanged, let binding = workBinding, binding.phase != .loading {
+            loadWorkBinding(binding.tool, membership: membership, user: user, message: message)
+        } else {
+            workBinding?.phase = .choosing
+            workBinding?.message = message
+            let needsCodexPreview = workBinding?.tool == .codex && codexBindingPreview == nil
+            workBinding?.needsKeyReload = needsReload || needsCodexPreview || failure == .cachePending || failure == .keyChanged
+        }
+        if failure == .membershipLost || failure == .unauthorized || failure == .consentRequired { refreshWorkspaceDirectory() }
+    }
+
+    private func scheduleWorkKeyExpiry(at deadline: Date, request: UUID) {
+        workKeyExpiry?.cancel()
+        workKeyExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self, workBindingID == request, let binding = workBinding else { return }
+            let authorizationPending = binding.phase == .authorizing && !binding.createdDefaultKey
+            stopWorkAuthorization()
+            workBinding?.phase = .choosing
+            workBinding?.needsKeyReload = authorizationPending
+            workBinding?.message = authorizationPending
+                ? "工作 Key 授权已过期。请重新读取列表，确认本次授权的结果。"
+                : "工作 Key 授权已过期。请检查蜂桥账户授权后重试。"
+        }
+    }
+
+    private func clearWorkBindingAccess() {
+        closeWorkBinding()
+        if case .workBinding = sheet { sheet = nil }
+    }
+
+    private func stopWorkAuthorization() {
+        workBindingID = UUID()
+        workBindingTask?.cancel()
+        workBindingTask = nil
+        workKeyExpiry?.cancel()
+        workKeyExpiry = nil
+        workKeyMaterial = nil
+        hideDisplayedWorkKey()
+    }
+
+    private func closeWorkBinding() {
+        guard let binding = workBinding else { return }
+        if binding.createdDefaultKey, binding.phase != .complete, !binding.manualKeyDisplayed, !binding.attemptedSave {
+            notice = Self.createdKeyNotice
+        } else if binding.phase == .authorizing, binding.source?.createsDefault == true {
+            notice = "本机已结束授权。请重新读取工作 Key 确认浏览器中的创建结果。"
+        }
+        stopWorkAuthorization()
+        workBinding = nil
+        clearCodexBindingPreview()
+        workClaudePreview = nil
+    }
+
     private func saveRecords() {
         guard recordsWritable else { return }
         do { try records.save(to: recordsURL) }

@@ -103,21 +103,30 @@ public sealed partial class ClaudeGatewayService
         }
     }
 
-    public ClaudeGatewayState SaveImport(string path, string? model = null, string? selectedKey = null,
-        ClaudeDesktopInstallation? installation = null)
+    public void CheckManualImport(ClaudeDesktopInstallation? installation)
     {
         lock (Gate)
         {
             EnsureLocalChangesAllowed();
             if (!SupportsSecureImport(installation)) throw new InvalidOperationException(SecureImportUpgrade);
             EnsureManualRoute();
+        }
+    }
+
+    public ClaudeGatewayState SaveImport(string path, string? model = null, string? selectedKey = null,
+        ClaudeDesktopInstallation? installation = null, ToolWorkspaceBinding? workspace = null)
+    {
+        lock (Gate)
+        {
+            CheckManualImport(installation);
             ClaudeGatewayFiles.ValidateModel(model, selectedKey);
             if (!Path.IsPathFullyQualified(path)) throw new InvalidOperationException("请选择 JSON 文件的完整保存路径。");
             string destination = OperatingSystem.IsWindows() ? WindowsRouteFiles.Normalize(path) : Path.GetFullPath(path);
             files.CheckExportPath(destination);
             CleanInactiveBinding();
             ClaudeGatewayFiles.SaveExport(destination, ClaudeGatewayFiles.CreateProfile(model));
-            return SaveProgress(new(Guid.NewGuid(), ClaudeGatewayStage.ManualImport, false, destination, DateTimeOffset.UtcNow));
+            return SaveProgress(new Progress(Guid.NewGuid(), ClaudeGatewayStage.ManualImport, false, destination, DateTimeOffset.UtcNow)
+                { ManualWorkspace = workspace });
         }
     }
 
@@ -132,7 +141,7 @@ public sealed partial class ClaudeGatewayService
             if (progress.Stage == ClaudeGatewayStage.RestoreRestartRequired)
             {
                 if (HasAutomaticRoute()) throw new InvalidOperationException(Conflict);
-                secrets.Delete(Binding(operationId));
+                RouteBindings.DeleteChain(secrets, TransactionScope, progress.CredentialId ?? operationId);
                 return SaveProgress(null);
             }
             if (progress.Automatic && !MatchesActiveSelection(operationId)) throw new InvalidOperationException(Conflict);
@@ -206,7 +215,8 @@ public sealed partial class ClaudeGatewayService
         }
     }
 
-    public ClaudeGatewayState Apply(ClaudeGatewayPlan plan, ClaudeDesktopInstallation installation, string selectedKey)
+    public ClaudeGatewayState Apply(ClaudeGatewayPlan plan, ClaudeDesktopInstallation installation, string selectedKey,
+        ToolWorkspaceBinding? workspace = null)
     {
         lock (Gate)
         {
@@ -231,7 +241,7 @@ public sealed partial class ClaudeGatewayService
             SaveProgress(progress);
             try
             {
-                secrets.Write(Binding(plan.Id), selectedKey);
+                RouteBindings.Write(secrets, TransactionScope, plan.Id, selectedKey, workspace, previous: null);
                 EnsureLocalChangesAllowed();
                 EnsureClaudeExited();
                 var journal = routeJournal();
@@ -243,7 +253,7 @@ public sealed partial class ClaudeGatewayService
                 // If publication may have happened, retain the credential for journal recovery.
                 if (!HasAutomaticRoute())
                 {
-                    secrets.Delete(Binding(plan.Id));
+                    RouteBindings.DeleteChain(secrets, TransactionScope, plan.Id);
                     SaveProgress(previous is { Automatic: false } ? previous : null);
                 }
                 throw;
@@ -270,7 +280,8 @@ public sealed partial class ClaudeGatewayService
             EnsureClaudeExited();
             using var original = OpenOriginal(plan.OriginalProfilePath);
             var previous = ReadProgress();
-            var progress = Progress.AutomaticApply(plan.Id) with { Stage = ClaudeGatewayStage.RestoreRestartRequired };
+            var credential = previous?.CredentialId ?? plan.Id;
+            var progress = Progress.AutomaticApply(plan.Id) with { Stage = ClaudeGatewayStage.RestoreRestartRequired, CredentialId = credential };
             SaveProgress(progress);
             try
             {
@@ -283,15 +294,15 @@ public sealed partial class ClaudeGatewayService
                 if (HasAutomaticRoute()) SaveProgress(previous);
                 throw;
             }
-            secrets.Delete(Binding(plan.Id));
+            RouteBindings.DeleteChain(secrets, TransactionScope, credential);
             return State(progress);
         }
     }
 
-    private ClaudeGatewayPlan BuildRestore(ClaudeDesktopInstallation? installation)
+    private ClaudeGatewayPlan BuildRestore(ClaudeDesktopInstallation? installation, bool requireSettled = false)
     {
         if (!HasAutomaticRoute()) throw new InvalidOperationException("没有需要自动恢复的 Claude 配置。");
-        var edits = routeJournal().PreviewRestore(TransactionScope);
+        var edits = routeJournal().PreviewRestore(TransactionScope, merge: null, requireSettled);
         var index = edits.FirstOrDefault(edit => SamePath(Path.GetFileName(edit.Path), ClaudeGatewayFiles.MetadataName));
         var library = index is null ? null : Path.GetDirectoryName(index.Path);
         var profile = edits.FirstOrDefault(edit => edit != index);
@@ -371,7 +382,6 @@ public sealed partial class ClaudeGatewayService
     private static FileStream? OpenOriginal(string? path) => path is null ? null : ClaudeGatewayFiles.OpenExisting(path);
     private static string? ProfilePath(string library, string? id) => id is null ? null : Path.Combine(library, id + ".json");
     private static bool SamePath(string? first, string? second) => string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
-    private static string Binding(Guid id) => $"route/{id:D}";
     private bool HasAutomaticRoute() => routeJournal().ActiveScopes().Contains(TransactionScope, StringComparer.Ordinal);
 
     private void EnsureManualRoute()

@@ -296,6 +296,42 @@ final class ClaudeDesktopGatewayLibraryTests: XCTestCase {
         try fixture.assertPrivateJournal()
     }
 
+    func testWorkAttributionSurvivesBeeBridgeRestartAndWaitsForClaudeRelaunch() async throws {
+        let fixture = try Fixture()
+        let closed = fixture.service()
+        let personal = ToolKeyAttribution(accountID: 41, reference: .personal(id: 1), name: "Personal", masked: "****0001", workspaceName: nil)
+        let work = ToolKeyAttribution(accountID: 41,
+                                      reference: .workspace(tenantID: UUID(), memberID: UUID(), workUserID: "42", keyID: UUID()),
+                                      name: "Work", masked: "****0002", workspaceName: "Workspace")
+        _ = try await closed.apply(model: "test-model", behavesAs: "sonnet", key: "sk-SyntheticPersonal", attribution: personal)
+        let running = fixture.service(running: { true })
+        let previous = try await running.inspect()
+        _ = try await running.apply(model: previous.model, behavesAs: previous.modelAlias, key: "sk-SyntheticWork",
+                                   expecting: previous, attribution: work)
+        let stillRunning = try await fixture.service(running: { true }).inspect()
+        XCTAssertTrue(stillRunning.waitingForRelaunch)
+        XCTAssertEqual(stillRunning.previousAttribution, personal)
+        XCTAssertEqual(stillRunning.attribution, work)
+        XCTAssertEqual(stillRunning.modelAlias, "sonnet")
+        let stopped = try await closed.inspect()
+        XCTAssertTrue(stopped.waitingForLaunch)
+        XCTAssertFalse(stopped.waitingForRelaunch)
+        let restarted = ClaudeDesktopGatewayLibrary(libraryDirectory: fixture.library, stateDirectory: fixture.state,
+                                                   runningProcessIDs: { [101] })
+        let loaded = try await restarted.inspect()
+        XCTAssertFalse(loaded.waitingForLaunch)
+        XCTAssertFalse(loaded.waitingForRelaunch)
+        XCTAssertEqual(loaded.attribution, work)
+        let id = try fixture.activeID()
+        var externallyEdited = try fixture.profile(id)
+        externallyEdited["inferenceGatewayApiKey"] = .string("sk-SyntheticExternalReplacement")
+        try fixture.write(.object(externallyEdited), to: fixture.file(id))
+        let changed = try await restarted.inspect()
+        XCTAssertNil(changed.attribution)
+        _ = try await restarted.restore(expecting: changed)
+        XCTAssertEqual(try fixture.activeID(), Fixture.originalID)
+    }
+
     func testReapplyingBuild10ProfileEnablesDiscoveryAndPreservesItsOriginal() async throws {
         let fixture = try Fixture()
         let library = fixture.service()

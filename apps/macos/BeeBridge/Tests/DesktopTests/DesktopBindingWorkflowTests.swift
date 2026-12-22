@@ -15,7 +15,7 @@ final class DesktopBindingWorkflowTests: XCTestCase {
         try await fixture.start()
 
         store.retryBinding(.codex)
-        XCTAssertEqual(store.sheet, .account)
+        try await waitUntil { store.sheet == .account }
         XCTAssertTrue(fixture.bindingRequests.isEmpty)
         store.connect()
         try await waitUntil { store.canConfirmBinding(.codex) }

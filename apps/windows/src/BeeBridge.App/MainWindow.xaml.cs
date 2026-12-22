@@ -91,6 +91,7 @@ public sealed partial class MainWindow : Window
     {
         stopping = true;
         CancelRefresh();
+        workspaceSwitch?.Cancel();
         CancelOperation();
         await operationTask;
         await Task.WhenAll(refreshes.ToArray());
@@ -98,6 +99,11 @@ public sealed partial class MainWindow : Window
 
     internal string ToolActionLabel(DesktopTool tool) => ToolCardFor(tool)?.Installed == false
         ? $"下载安装 {ToolName(tool)}" : $"打开 {ToolName(tool)}";
+
+    internal string TrayToolActionLabel(DesktopTool tool) => ToolCardFor(tool) is { Installed: true } card && ToolScopeLabel(card) is { } scope
+        ? $"{ToolActionLabel(tool)} · {scope}" : ToolActionLabel(tool);
+
+    internal string TraySetupLabel(DesktopTool tool) => $"{ToolName(tool)} · {SetupLabel(ToolCardFor(tool))}";
 
     private static string ToolName(DesktopTool tool) => tool == DesktopTool.Codex ? "Codex" : "Claude";
     private ToolCard? ToolCardFor(DesktopTool tool) => tool == DesktopTool.Codex ? home?.Codex : home?.Claude;
@@ -140,7 +146,7 @@ public sealed partial class MainWindow : Window
     {
         if (!initialized) return;
         HomePage.Visibility = VisibilityFor(Equals(args.SelectedItem, HomeNav));
-        UsagePage.Visibility = VisibilityFor(Equals(args.SelectedItem, UsageNav));
+        RenderWorkspaceUsageVisibility();
         SettingsPage.Visibility = VisibilityFor(Equals(args.SelectedItem, SettingsNav));
         PageScroll.ChangeView(null, 0, null, disableAnimation: true);
         Refresh();
@@ -199,19 +205,30 @@ public sealed partial class MainWindow : Window
         bool needsWeek = Equals(Navigation.SelectedItem, HomeNav);
         try
         {
-            if (isUsage) UsagePage.BeginLoad();
+            if (isUsage && visibleWorkspace is null) UsagePage.BeginLoad();
             UpdateActivity();
             if (readHome || home is null)
             {
                 var result = await desktop.ReadHomeAsync(token);
                 token.ThrowIfCancellationRequested();
                 home = result;
+                if (workspaceOwner != home.AccountId) ResetWorkspaceState();
                 if (!SignedIn) ClearAccountUsage();
                 RenderHome();
+                await RefreshWorkspaceDirectoryAsync(token);
+                token.ThrowIfCancellationRequested();
+                await RefreshBoundKeyStatusAsync(token);
+                token.ThrowIfCancellationRequested();
             }
             if (!SignedIn)
             {
                 if (isUsage) UsagePage.Reset(home?.Notice ?? "连接蜂桥账户后即可查看用量。");
+                return;
+            }
+            RenderWorkspaceUsageVisibility();
+            if (visibleWorkspace is not null)
+            {
+                if (needsWeek || isUsage) await RefreshVisibleWorkspaceAsync(isUsage ? workDays : 7, token);
                 return;
             }
             if (needsWeek)
@@ -219,6 +236,7 @@ public sealed partial class MainWindow : Window
                 RenderOverview(new("—", "正在读取近七天消费…"));
                 var result = await desktop.ReadOverviewAsync(token);
                 token.ThrowIfCancellationRequested();
+                personalWeek = result;
                 RenderOverview(result);
             }
             else if (isUsage)
@@ -230,8 +248,12 @@ public sealed partial class MainWindow : Window
         {
             if (ReferenceEquals(refresh, source) && !stopping)
             {
-                if (isUsage) UsagePage.ShowError("已停止读取。", reconnect: false);
-                if (needsWeek) SetText(WeekNotice, "已停止读取近七天消费。");
+                if (visibleWorkspace is not null) SetText(isUsage ? WorkUsageNotice : WeekNotice, "已停止读取。");
+                else
+                {
+                    if (isUsage) UsagePage.ShowError("已停止读取。", reconnect: false);
+                    if (needsWeek) SetText(WeekNotice, "已停止读取近七天消费。");
+                }
                 if (home is null) AccountName.Text = "请刷新以读取账户状态。";
             }
         }
@@ -241,7 +263,8 @@ public sealed partial class MainWindow : Window
             bool reconnect = RequiresReconnect(error);
             if (reconnect) InvalidateAccount(message);
             else if (error is UsageException { Code: UsageErrorCode.Forbidden }) ClearAccountUsage();
-            if (isUsage) UsagePage.ShowError(message, reconnect);
+            if (visibleWorkspace is not null) SetText(isUsage ? WorkUsageNotice : WeekNotice, message);
+            else if (isUsage) UsagePage.ShowError(message, reconnect);
             else if (needsWeek && home is not null) SetText(WeekNotice, message);
             else Notify(message, InfoBarSeverity.Error);
             if (home is null) AccountName.Text = "请刷新以读取账户状态。";
@@ -258,6 +281,7 @@ public sealed partial class MainWindow : Window
     private Task RunOperationAsync(Func<CancellationToken, Task> action, string? status = null)
     {
         if (stopping || operation is not null) return Task.CompletedTask;
+        workspaceSwitch?.Cancel();
         operation = new CancellationTokenSource();
         SetProgress(status);
         return operationTask = RunAsync(operation);
@@ -296,8 +320,10 @@ public sealed partial class MainWindow : Window
     private void CancelOperation()
     {
         if (committing) return;
+        var dismiss = dismissWorkKeyDisplay;
         operation?.Cancel();
-        activeDialog?.Hide();
+        if (dismiss is not null) dismiss();
+        else activeDialog?.Hide();
     }
 
     private void CancelWorkClicked(object sender, RoutedEventArgs args)
@@ -321,6 +347,7 @@ public sealed partial class MainWindow : Window
         WorkSpinner.IsActive = work is not null;
         CancelWork.Visibility = VisibilityFor(!committing);
         bool idle = operation is null;
+        UpdateWorkspaceActions(idle);
         SignInCard.Visibility = AccountConnect.Visibility = VisibilityFor(!SignedIn);
         ConnectButton.Content = AccountConnect.Text = home?.Notice is null ? "连接账户" : "重新连接账户";
         ConnectButton.IsEnabled = AccountConnect.IsEnabled = idle && (home is not null || refresh is null);
@@ -332,7 +359,7 @@ public sealed partial class MainWindow : Window
         CodexManage.IsEnabled = ClaudeManage.IsEnabled = idle;
         TerminalButton.IsEnabled = CodexContextButton.IsEnabled = idle;
         CodexKey.IsEnabled = CodexSetup.IsEnabled = idle && SignedIn;
-        ClaudeSetup.IsEnabled = idle && SignedIn && home?.Claude.Installed == true;
+        ClaudeKey.IsEnabled = ClaudeSetup.IsEnabled = idle && SignedIn && home?.Claude.Installed == true;
         CodexRestore.IsEnabled = ClaudeRestore.IsEnabled = idle;
         StartAtLogin.IsEnabled = idle && home is not null;
     }
@@ -340,6 +367,8 @@ public sealed partial class MainWindow : Window
     private void ClearAccountUsage()
     {
         claudeImportKey = null;
+        personalWeek = null;
+        ResetWorkspaceState();
         RenderOverview(new("—", null));
         UsagePage.Reset("连接蜂桥账户后即可查看用量。");
     }
@@ -347,7 +376,7 @@ public sealed partial class MainWindow : Window
     private void InvalidateAccount(string message)
     {
         CancelRefresh();
-        if (home is not null) home = home with { Account = null, Balance = "—", Notice = message };
+        if (home is not null) home = home with { Account = null, AccountId = null, Balance = "—", Notice = message };
         ClearAccountUsage();
         RenderHome();
     }
@@ -355,13 +384,19 @@ public sealed partial class MainWindow : Window
     private async void ConnectClicked(object sender, RoutedEventArgs args) => await ConnectAccountAsync();
     private async void ConnectClickedFromUsage() => await ConnectAccountAsync();
 
-    private Task ConnectAccountAsync() => RunOperationAsync(async token =>
+    private async void ConnectWorkspacesClicked(object sender, RoutedEventArgs args) => await ConnectAccountAsync(requestWorkspaces: true);
+
+    private Task ConnectAccountAsync(bool requestWorkspaces = false) => RunOperationAsync(async token =>
     {
         CancelRefresh();
-        ClearAccountUsage();
+        workspaceSwitch?.Cancel();
         Feedback.IsOpen = false;
         refreshAfterOperation = true;
-        await desktop.ConnectAsync(token);
+        if (requestWorkspaces) await desktop.ConnectWithWorkspacesAsync(token);
+        else await desktop.ConnectAsync(token);
+        if (home is not null) home = home with { Account = null, AccountId = null, Balance = "—", Notice = null };
+        ClearAccountUsage();
+        RenderHome();
         if (!stopping && !token.IsCancellationRequested) ShowWindow();
     }, "请在系统浏览器中完成蜂桥授权。");
 
@@ -369,10 +404,10 @@ public sealed partial class MainWindow : Window
     {
         if (!await ConfirmAsync("断开蜂桥账户", "此操作清除本机账户授权和用量。已接入的工具仍可使用，也可以离线恢复原配置。", "断开账户", token)) return;
         CancelRefresh();
-        ClearAccountUsage();
         refreshAfterOperation = true;
         desktop.Disconnect();
-        if (home is not null) home = home with { Account = null, Balance = "—", Notice = null };
+        if (home is not null) home = home with { Account = null, AccountId = null, Balance = "—", Notice = null };
+        ClearAccountUsage();
         RenderHome();
         Notify("已断开蜂桥账户。", InfoBarSeverity.Success);
     });
@@ -516,8 +551,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private long feedbackVersion;
+
     private void Notify(string text, InfoBarSeverity severity)
     {
+        feedbackVersion++;
+        Feedback.ActionButton = null;
         Feedback.Message = text;
         Feedback.Severity = severity;
         Feedback.IsOpen = true;
@@ -536,7 +575,7 @@ public sealed partial class MainWindow : Window
 
     private static string UserMessage(Exception error) => error switch
     {
-        AccountException or UsageException => error.Message,
+        AccountException or UsageException or WorkspaceException => error.Message,
         InvalidOperationException or IOException or UnauthorizedAccessException
             when error.Message.Any(character => character is >= '\u4e00' and <= '\u9fff') => error.Message,
         UnauthorizedAccessException => "Windows 拒绝访问所需的设置或文件。请检查权限后重试。",

@@ -16,7 +16,7 @@ internal sealed class CodexPaths(string home, string? machineData, Func<string, 
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         Environment.GetEnvironmentVariable);
 
-    internal sealed record Target(string Home, string WorkingDirectory, string? Project, string? Profile)
+    internal sealed record Target(string Home, string WorkingDirectory, string? Project, string? Profile, bool InheritsHome)
     {
         internal string Config => Path.Combine(Home, "config.toml");
     }
@@ -30,7 +30,7 @@ internal sealed class CodexPaths(string home, string? machineData, Func<string, 
         string? profile = Provided(context.Profile) ?? Provided(environment("CODEX_PROFILE"));
         if (profile is not null && !Regex.IsMatch(profile, @"\A[A-Za-z0-9_-]{1,128}\z", RegexOptions.CultureInvariant))
             throw new InvalidOperationException("Codex Profile 名称只能包含字母、数字、连字符和下划线。");
-        var target = new Target(configHome, project ?? DirectoryPath(home), project, profile);
+        var target = new Target(configHome, project ?? DirectoryPath(home), project, profile, Provided(context.CodexHome) is null);
         CheckDirectory(target.WorkingDirectory, required: true);
         if (managing) ValidateManagement(target);
         return target;
@@ -47,10 +47,14 @@ internal sealed class CodexPaths(string home, string? machineData, Func<string, 
 
     internal void ValidateManagement(Target target)
     {
+        if (Provided(environment("WSL_DISTRO_NAME")) is not null || Provided(environment("WSL_INTEROP")) is not null)
+            throw new InvalidOperationException("当前环境来自 WSL。请在 Windows 本机打开蜂桥管理 Codex 配置。");
         if (target.Profile is not null || Provided(environment("CODEX_PROFILE")) is not null)
             throw new InvalidOperationException("当前选择了 Codex Profile。请取消 Profile 后管理用户配置。");
         if (Overrides.Any(name => Provided(environment(name)) is not null))
             throw new InvalidOperationException("启动环境中存在会覆盖 Codex 模型或路由的设置。请清除覆盖后重试。");
+        if (target.InheritsHome && !SamePath(target.Home, ConfigHome(choice: null)))
+            throw new InvalidOperationException("Codex 配置位置已变化，请重新预览。");
         CheckDirectory(target.Home, required: false);
         var system = string.IsNullOrEmpty(machineData) ? null : Path.Combine(DirectoryPath(machineData), "OpenAI", "Codex");
         if (OperatingSystem.IsWindows() && system is null)

@@ -16,6 +16,38 @@ public sealed partial class DesktopApplications
         return start;
     }
 
+    public static bool CodexRestartPending(DesktopInstallation installation, string config)
+    {
+        if (installation.ApplicationDirectory is not { } directory) return false;
+        var instances = FindOldCodexProcesses(directory, File.GetLastWriteTimeUtc(config));
+        try { return instances.Count > 0; }
+        finally { foreach (var instance in instances) instance.Dispose(); }
+    }
+
+    public static bool ClaudeStartedAfter(DesktopInstallation installation, DateTimeOffset writtenAt)
+    {
+        if (installation.ApplicationDirectory is not { } directory) return false;
+        using var current = Process.GetCurrentProcess();
+        var processes = Process.GetProcessesByName("Claude");
+        try
+        {
+            foreach (var process in processes)
+            {
+                try
+                {
+                    var executable = process.MainModule?.FileName;
+                    if (process.SessionId == current.SessionId &&
+                        (CodexPaths.SamePath(executable, Path.Combine(directory, "Claude.exe")) ||
+                         CodexPaths.SamePath(executable, Path.Combine(directory, "app", "Claude.exe"))) &&
+                        process.StartTime.ToUniversalTime() >= writtenAt.UtcDateTime) return true;
+                }
+                catch (Exception error) when (error is Win32Exception or InvalidOperationException) { }
+            }
+            return false;
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
     private static async Task<bool> PrepareCodexAsync(string appDirectory, string config, Func<Task<bool>>? confirmRestart,
         CancellationToken token)
     {

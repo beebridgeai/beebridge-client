@@ -2,7 +2,14 @@ import Darwin
 import Foundation
 
 @MainActor
-final class AccountOAuthLoopback {
+protocol AccountOAuthCallbackListener {
+    var redirectURI: URL { get }
+    func wait(timeout: Duration) async throws -> AccountOAuthLoopback.Callback
+    func close()
+}
+
+@MainActor
+final class AccountOAuthLoopback: AccountOAuthCallbackListener {
     enum Callback {
         case code(String)
         case error(String)

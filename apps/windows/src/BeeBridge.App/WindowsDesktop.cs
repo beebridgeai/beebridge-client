@@ -50,14 +50,18 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
         var cards = await tools;
         EnsureSession(generation, token);
         return new HomeView(profile?.Name, UsagePresentation.Money(profile?.BalanceUsd), cards[0], cards[1],
-            LoginStartup.Enabled(InstalledBuild.StartupName, Environment.ProcessPath!), notice);
+            LoginStartup.Enabled(InstalledBuild.StartupName, Environment.ProcessPath!), notice, profile?.Id);
     }
 
-    public async Task ConnectAsync(CancellationToken token)
+    public Task ConnectAsync(CancellationToken token) => ConnectAsync(requestWorkspaces: false, token);
+
+    public Task ConnectWithWorkspacesAsync(CancellationToken token) => ConnectAsync(requestWorkspaces: true, token);
+
+    private async Task ConnectAsync(bool requestWorkspaces, CancellationToken token)
     {
         Interlocked.Increment(ref accountGeneration);
         restoreAccount = false;
-        await account.ConnectAsync(token);
+        await account.ConnectAsync(token, requestWorkspaces);
     }
 
     public void Disconnect()

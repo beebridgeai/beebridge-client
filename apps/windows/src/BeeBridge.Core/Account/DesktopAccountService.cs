@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace BeeBridge.Core;
 
 /// <summary>One instance serves the window and tray. Restore reads only local state.</summary>
-public sealed class DesktopAccountService : IDisposable
+public sealed partial class DesktopAccountService : IDisposable
 {
     private readonly object gate = new();
     private readonly ISecretStore secretStore;
@@ -15,6 +15,9 @@ public sealed class DesktopAccountService : IDisposable
     private readonly AccountApi api;
     private readonly AccountOAuth oauth;
     private readonly UsageApi usage;
+    private readonly WorkspaceApi workspaces;
+    private readonly WorkKeyAuthorization workKeyAuthorization;
+    private readonly string workspacePreferences;
     private readonly UsageCache cache;
     private readonly TimeProvider clock;
     private AccountState? saved;
@@ -36,12 +39,15 @@ public sealed class DesktopAccountService : IDisposable
         this.secretStore = secretStore;
         var directory = Path.GetFullPath(dataDirectory);
         snapshotPath = Path.Combine(directory, "account.json");
+        workspacePreferences = Path.Combine(directory, "WorkspacePreferences");
         cache = new UsageCache(Path.Combine(directory, "Usage-v1"));
         clock = timeProvider ?? TimeProvider.System;
         http = new DesktopHttp(transport);
         api = new AccountApi(http);
         oauth = new AccountOAuth(http, openBrowser, clock, duration);
         usage = new UsageApi(http, api);
+        workspaces = new WorkspaceApi(http);
+        workKeyAuthorization = new WorkKeyAuthorization(workspaces, openBrowser, clock, duration);
     }
 
     public AccountSnapshot? Current { get { lock (gate) return session is { Invalid: false } connected ? connected.Snapshot : null; } }
@@ -56,6 +62,7 @@ public sealed class DesktopAccountService : IDisposable
                 ObjectDisposedException.ThrowIf(disposed, this);
                 pending = DetachLogin();
                 generation++;
+                session?.StopWorkKeyDisplay();
                 session = null;
                 saved = ReadState();
                 if (saved is null) return null;
@@ -73,7 +80,7 @@ public sealed class DesktopAccountService : IDisposable
         finally { Cancel(pending); }
     }
 
-    public async Task<AccountSnapshot> ConnectAsync(CancellationToken ct = default)
+    public async Task<AccountSnapshot> ConnectAsync(CancellationToken ct = default, bool requestWorkspaces = false)
     {
         long attempt;
         AccountState? previous;
@@ -86,12 +93,13 @@ public sealed class DesktopAccountService : IDisposable
             previous = saved ?? ReadState();
             login = source = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempt = ++generation;
+            session?.StopWorkKeyDisplay();
         }
         using (source)
         {
             try
             {
-                var token = await oauth.AuthorizeAsync(source.Token).ConfigureAwait(false);
+                var token = await oauth.AuthorizeAsync(requestWorkspaces, source.Token).ConfigureAwait(false);
                 CheckAttempt(attempt, source.Token);
                 var profile = await api.ReadProfileAsync(token.Pat, source.Token).ConfigureAwait(false);
                 CheckAttempt(attempt, source.Token);
@@ -161,6 +169,7 @@ public sealed class DesktopAccountService : IDisposable
                 ObjectDisposedException.ThrowIf(disposed, this);
                 pending = DetachLogin();
                 generation++;
+                session?.StopWorkKeyDisplay();
                 session = null;
                 var state = saved ?? ReadState();
                 if (state is null) return;
@@ -435,6 +444,7 @@ public sealed class DesktopAccountService : IDisposable
             if (context.Session.Invalid) throw new AccountException(AccountErrorCode.InvalidPat);
             if (context.Session.Snapshot.ExpiresAt <= clock.GetUtcNow())
             {
+                context.Session.StopWorkKeyDisplay();
                 DeleteModelKeys(saved!);
                 throw new AccountException(AccountErrorCode.InvalidPat);
             }
@@ -447,6 +457,7 @@ public sealed class DesktopAccountService : IDisposable
         {
             Check(context, ct);
             context.Session.Invalid = true;
+            context.Session.StopWorkKeyDisplay();
             cache.Purge(context.Session.Snapshot.Id, context.Session.CredentialId);
             if (saved is AccountState previous)
             {
@@ -520,6 +531,7 @@ public sealed class DesktopAccountService : IDisposable
             disposed = true;
             pending = DetachLogin();
             generation++;
+            session?.StopWorkKeyDisplay();
             session = null;
         }
         Cancel(pending);
@@ -534,6 +546,27 @@ public sealed class DesktopAccountService : IDisposable
         internal bool Invalid { get; set; }
         internal int UsageEpoch { get; set; }
         internal long ModelOrder { get; set; }
+        internal long WorkKeyOrder { get; set; }
+        private CancellationTokenSource? workKeyDisplay;
+
+        internal CancellationToken StartWorkKeyDisplay()
+        {
+            workKeyDisplay = new();
+            return workKeyDisplay.Token;
+        }
+
+        internal void StopWorkKeyDisplay()
+        {
+            if (workKeyDisplay is not { } source) return;
+            workKeyDisplay = null;
+            // Signal cancellation immediately. Dispatch callbacks outside the session lock.
+            _ = StopAsync(source);
+
+            static async Task StopAsync(CancellationTokenSource canceled)
+            {
+                using (canceled) await canceled.CancelAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     private readonly record struct Context(Session Session, long Generation);

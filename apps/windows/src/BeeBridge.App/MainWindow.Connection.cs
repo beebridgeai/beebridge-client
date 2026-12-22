@@ -11,8 +11,9 @@ public sealed partial class MainWindow
     private void ResizeSidebar(double width)
     {
         bool compact = width < Navigation.ExpandedModeThresholdWidth;
-        BrandTitle.Visibility = AccountInfo.Visibility = AccountChevron.Visibility = VisibilityFor(!compact);
+        BrandTitle.Visibility = AccountInfo.Visibility = AccountChevron.Visibility = WorkspacePickerLabel.Visibility = VisibilityFor(!compact);
         BrandMark.Width = BrandMark.Height = compact ? 34 : 40;
+        WorkspacePicker.Padding = new Thickness(compact ? 3 : 7, 5, compact ? 3 : 7, 5);
         double margin = compact ? 16 : 32;
         HomePage.Margin = new Thickness(margin, 22, margin, 30);
     }
@@ -51,8 +52,7 @@ public sealed partial class MainWindow
         var accountLabel = $"{AccountName.Text}，{AccountState.Text}";
         AutomationProperties.SetName(AccountButton, accountLabel);
         ToolTipService.SetToolTip(AccountButton, accountLabel);
-        Balance.Text = SignedIn ? view.Balance : "—";
-        Currency.Visibility = VisibilityFor(Balance.Text != "—");
+        RenderWorkspaceWallet();
         SetText(AccountNotice, view.Notice);
         renderingSettings = true;
         try { StartAtLogin.IsOn = view.StartAtLogin; }
@@ -66,6 +66,11 @@ public sealed partial class MainWindow
         ToolCount.Text = $"{count} 项使用蜂桥";
         RenderStatus(view.Codex, CodexBadge, CodexStatus, CodexNotice);
         RenderStatus(view.Claude, ClaudeBadge, ClaudeStatus, ClaudeNotice);
+        CodexSetup.Text = SetupLabel(view.Codex);
+        ClaudeSetup.Text = SetupLabel(view.Claude);
+        CodexKeyLabel.Text = CodexSetup.Text;
+        ClaudeKey.Content = ClaudeSetup.Text;
+        ClaudeKey.Visibility = VisibilityFor(visibleWorkspace is not null || view.Claude.Binding?.Current.TenantId is not null);
         CodexActionText.Text = ToolActionLabel(DesktopTool.Codex);
         ClaudeActionText.Text = ToolActionLabel(DesktopTool.Claude);
         AutomationProperties.SetName(CodexOpen, CodexActionText.Text);
@@ -77,15 +82,18 @@ public sealed partial class MainWindow
         UpdateActivity();
     }
 
-    private static void RenderStatus(ToolCard card, Border badge, TextBlock status, TextBlock notice)
+    private void RenderStatus(ToolCard card, Border badge, TextBlock status, TextBlock notice)
     {
         bool connected = card.Installed && card.UsingBeeBridge;
         badge.Style = (Style)Application.Current.Resources[connected ? "ConnectedBadge" : "ToolBadge"];
         status.Style = (Style)Application.Current.Resources[connected ? "ConnectedStatus" : "ToolStatus"];
         status.Text = card.Installed ? $"当前配置 · {card.Current}" : "桌面应用未安装";
         if (connected) status.Text = "✓  " + status.Text;
-        ToolTipService.SetToolTip(badge, card.Notice);
-        SetText(notice, connected ? null : card.Notice);
+        var scope = ToolScopeLabel(card);
+        var warning = ToolScopeWarning(card);
+        if (card.Installed && scope is not null) status.Text += " · " + scope;
+        ToolTipService.SetToolTip(badge, warning ?? card.Notice);
+        SetText(notice, warning ?? (connected ? null : card.Notice));
     }
 
     private void RenderOverview(UsageView overview)

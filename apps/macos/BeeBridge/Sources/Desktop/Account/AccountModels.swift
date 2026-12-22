@@ -36,6 +36,7 @@ enum DesktopAccountError: LocalizedError, Equatable {
     case authorizationDenied
     case authorizationTimedOut
     case authorizationRejected
+    case workspaceAuthorizationUnavailable
     case exchangeUncertain
     case localStorage
 
@@ -59,6 +60,7 @@ enum DesktopAccountError: LocalizedError, Equatable {
         case .browserUnavailable: "无法打开系统浏览器。"
         case .authorizationDenied: "本次授权已拒绝。"
         case .authorizationTimedOut: "等待蜂桥授权超时，请重新连接。"
+        case .workspaceAuthorizationUnavailable: "工作空间授权暂不可用。你可以先使用个人空间，稍后再重新授权。"
         case .authorizationRejected: "蜂桥无法完成本次授权。"
         case .exchangeUncertain: "无法确认授权结果，请在蜂桥「安全与访问」核对访问令牌。"
         case .localStorage: "无法读取或保存本机账户信息。"

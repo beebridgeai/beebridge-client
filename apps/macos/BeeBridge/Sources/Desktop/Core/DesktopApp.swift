@@ -9,6 +9,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private let currentLaunchEvent: () -> NSAppleEventDescriptor?
     private let stayInMenuBar: () -> Void
+    private var claudeObservers: [NSObjectProtocol] = []
 
     override convenience init() {
         self.init(store: DesktopStore(), currentLaunchEvent: { NSAppleEventManager.shared().currentAppleEvent },
@@ -26,8 +27,21 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         Analytics.start()
         let atLogin = launchedAtLogin()
         store.start()
+        let center = NSWorkspace.shared.notificationCenter
+        claudeObservers = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification].map { event in
+            center.addObserver(forName: event, object: nil, queue: .main) { [weak self] event in
+                guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == "com.anthropic.claudefordesktop" else { return }
+                Task { @MainActor [weak self] in self?.store.claudeDesktopProcessChanged() }
+            }
+        }
         if atLogin { stayInMenuBar() }
         else { requestConnectionCenter() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        for observer in claudeObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        claudeObservers = []
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

@@ -12,13 +12,14 @@ internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowse
     private const string ClientId = "beebridge-windows";
     private static readonly string[] Scopes = ["api_key:read", "api_key:reveal", "profile:read", "usage:read"];
 
-    internal async Task<Token> AuthorizeAsync(CancellationToken ct)
+    internal async Task<Token> AuthorizeAsync(bool requestWorkspaces, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (requestWorkspaces) await CheckWorkspaceAuthorizationAsync(ct).ConfigureAwait(false);
         var state = Base64Url(RandomNumberGenerator.GetBytes(32));
         var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
         var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
-        var callback = await WaitAsync(state, challenge, ct).ConfigureAwait(false);
+        var callback = await WaitAsync(state, challenge, requestWorkspaces, ct).ConfigureAwait(false);
         if (callback.Result.Error is string error)
             throw new AccountException(error switch
             {
@@ -53,7 +54,25 @@ internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowse
         }
     }
 
-    private async Task<(OAuthCallback Result, string Redirect)> WaitAsync(string state, string challenge, CancellationToken ct)
+    private sealed record Metadata(string? Issuer, string? AuthorizationEndpoint, string[]? DesktopWorkspaceClientsSupported);
+
+    private async Task CheckWorkspaceAuthorizationAsync(CancellationToken ct)
+    {
+        var reply = await http.SendAsync(DesktopHttp.Issuer, "/.well-known/oauth-authorization-server", ct).ConfigureAwait(false);
+        if (reply is { Status: 200, IsJson: true, Oversized: false })
+        {
+            try
+            {
+                var metadata = DesktopHttp.Wire<Metadata>(reply.Body);
+                if (metadata.Issuer == DesktopHttp.Issuer && metadata.AuthorizationEndpoint == DesktopHttp.Issuer + "/oauth/authorize" &&
+                    metadata.DesktopWorkspaceClientsSupported?.Contains(ClientId, StringComparer.Ordinal) == true) return;
+            }
+            catch (JsonException) { throw new AccountException(AccountErrorCode.InvalidResponse); }
+        }
+        throw new AccountException(AccountErrorCode.WorkspaceAuthorizationUnavailable);
+    }
+
+    private async Task<(OAuthCallback Result, string Redirect)> WaitAsync(string state, string challenge, bool requestWorkspaces, CancellationToken ct)
     {
         using var listener = new OAuthLoopback(state);
         var redirect = listener.Redirect.AbsoluteUri;
@@ -63,6 +82,7 @@ internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowse
             ["scope"] = string.Join(' ', Scopes), ["state"] = state, ["code_challenge"] = challenge,
             ["code_challenge_method"] = "S256", ["resource"] = DesktopHttp.Resource
         };
+        if (requestWorkspaces) parameters.Add("workspace_access", "member");
         if (openBrowser is null)
         {
             var safeName = string.Concat(Environment.MachineName.EnumerateRunes().Where(r =>
@@ -106,13 +126,13 @@ internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowse
         }
     }
 
-    private static bool OpenSystemBrowser(Uri target)
+    internal static bool OpenSystemBrowser(Uri target)
     {
         using var process = Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true });
         return true; // A successful shell association need not return a process handle.
     }
 
-    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    internal static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     internal sealed class Token(string pat, DateTimeOffset expiresAt)
     {

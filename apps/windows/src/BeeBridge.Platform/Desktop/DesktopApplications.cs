@@ -9,7 +9,7 @@ namespace BeeBridge.Platform;
 
 public enum DesktopTool { Codex, Claude }
 
-public sealed record DesktopInstallation(bool Installed, string Label, string? Version, string? Channel = null, Architecture? Architecture = null);
+public sealed record DesktopInstallation(bool Installed, string Label, string? Version, string? Channel = null, Architecture? Architecture = null, string? ApplicationDirectory = null);
 
 /// <summary>Opening a desktop application must not depend on a BeeBridge account or modify its route.</summary>
 public sealed partial class DesktopApplications
@@ -18,12 +18,13 @@ public sealed partial class DesktopApplications
     private const string ClaudeFamily = "Claude_pzs8sxrjxfjjc";
 
     private sealed record Target(AppListEntry? PackageEntry, string? Executable, string Version, string Label, string Channel,
-        Architecture? Architecture, string? CodexDirectory = null);
+        Architecture? Architecture, string? CodexDirectory = null, string? PackageDirectory = null);
 
     public async Task<DesktopInstallation> DetectAsync(DesktopTool tool)
     {
         var target = await FindAsync(tool);
-        return new DesktopInstallation(target != null, target?.Label ?? (tool == DesktopTool.Codex ? "Codex" : "Claude"), target?.Version, target?.Channel, target?.Architecture);
+        return new DesktopInstallation(target != null, target?.Label ?? (tool == DesktopTool.Codex ? "Codex" : "Claude"), target?.Version, target?.Channel, target?.Architecture, target?.CodexDirectory ??
+            (target?.Executable is { } executable ? Path.GetDirectoryName(executable) : target?.PackageDirectory));
     }
 
     public async Task OpenAsync(DesktopTool tool, string? managedConfig = null,
@@ -79,7 +80,7 @@ public sealed partial class DesktopApplications
                 Windows.System.ProcessorArchitecture.X64 => Architecture.X64,
                 Windows.System.ProcessorArchitecture.Arm64 => Architecture.Arm64,
                 _ => null
-            }, tool == DesktopTool.Codex ? Path.Combine(package.InstalledPath, "app") : null);
+            }, tool == DesktopTool.Codex ? Path.Combine(package.InstalledPath, "app") : null, package.InstalledPath);
         }
         if (tool == DesktopTool.Codex) return null;
         // Older Claude installations register an App Path or install the launcher in the user's LocalAppData.

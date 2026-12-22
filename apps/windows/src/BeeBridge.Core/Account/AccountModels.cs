@@ -14,7 +14,8 @@ public enum AccountErrorCode
     NotConnected, InvalidPat, AccountMismatch, ScopeDenied, InvalidKeySelection, ModelKeyRejected,
     NoResponsesModels, NoMessagesModels, ModelCompatibilityPending, Unavailable, RequestRejected, InvalidResponse,
     AlreadyConnecting, CallbackUnavailable, BrowserUnavailable, AuthorizationDenied, AuthorizationTimedOut,
-    AuthorizationRejected, ExchangeUncertain, LocalStorage, AuthorizationScopeRejected
+    AuthorizationRejected, ExchangeUncertain, LocalStorage, AuthorizationScopeRejected, WorkspaceFixedModelUnavailable,
+    WorkspaceAuthorizationUnavailable
 }
 
 public sealed class AccountException(AccountErrorCode code) : Exception(MessageFor(code))
@@ -34,6 +35,7 @@ public sealed class AccountException(AccountErrorCode code) : Exception(MessageF
         AccountErrorCode.NoResponsesModels => "该 Key 没有支持 Responses 的模型，请选择其他 Key。",
         AccountErrorCode.NoMessagesModels => "该 Key 没有支持 Messages 的模型，请选择其他 Key。",
         AccountErrorCode.ModelCompatibilityPending => "暂时无法验证所选 Key 的模型协议，请刷新目录或选择其他 Key。",
+        AccountErrorCode.WorkspaceFixedModelUnavailable => "此工作 Key 的目录未确认支持当前配置中的固定模型。请选择其他工作 Key。",
         AccountErrorCode.Unavailable => "暂时无法连接蜂桥，请稍后重试。",
         AccountErrorCode.RequestRejected => "蜂桥拒绝了本次请求。",
         AccountErrorCode.InvalidResponse => "蜂桥返回了无法确认的响应。",
@@ -42,6 +44,7 @@ public sealed class AccountException(AccountErrorCode code) : Exception(MessageF
         AccountErrorCode.BrowserUnavailable => "无法打开系统浏览器。",
         AccountErrorCode.AuthorizationDenied => "本次授权已拒绝。",
         AccountErrorCode.AuthorizationTimedOut => "等待蜂桥授权超时，请重新连接。",
+        AccountErrorCode.WorkspaceAuthorizationUnavailable => "工作空间授权暂不可用。你可以先使用个人空间，稍后再重新授权。",
         AccountErrorCode.AuthorizationRejected => "蜂桥无法完成本次授权。",
         AccountErrorCode.AuthorizationScopeRejected => "蜂桥的授权配置与 Windows 客户端所需权限不匹配，请联系蜂桥支持。",
         AccountErrorCode.ExchangeUncertain => "无法确认授权结果，请在蜂桥「安全与访问」核对访问令牌。",

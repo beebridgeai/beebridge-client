@@ -3,13 +3,16 @@ using BeeBridge.Platform;
 
 namespace BeeBridge.App;
 
-public sealed record ToolCard(bool Installed, string Current, string? Notice = null, bool UsingBeeBridge = false);
-public sealed record HomeView(string? Account, string Balance, ToolCard Codex, ToolCard Claude, bool StartAtLogin, string? Notice = null);
+public sealed record ToolCard(bool Installed, string Current, string? Notice = null, bool UsingBeeBridge = false,
+    ToolBindingStatus? Binding = null, bool NeedsRestart = false, ToolWorkspaceBinding? ManualWorkspace = null);
+public sealed record HomeView(string? Account, string Balance, ToolCard Codex, ToolCard Claude, bool StartAtLogin, string? Notice = null, long? AccountId = null);
 public sealed record UsageView(string Amount, string? Notice, IReadOnlyList<UsageDay>? Daily = null, string? Sync = null);
 public sealed record KeyChoice(long Id, string Label);
 public sealed record ModelChoices(IReadOnlyList<string> Models, bool CanKeepDefault);
 public sealed record CodexContext(string ConfigDirectory, string ProjectDirectory, string Profile);
-public sealed record ChangeRequest(DesktopTool Tool, long KeyId, string? Model, CodexContext Context);
+public sealed record ChangeRequest(DesktopTool Tool, long KeyId, string? Model, CodexContext Context,
+    string? KeyLabel = null, bool PreserveModel = false);
+public sealed record WorkBindingPreview(string Description, Func<AuthorizedWorkKey, WorkspaceKey?, CancellationToken, Task<ChangePreview>> PrepareAsync);
 public sealed record ChangePreview(string Description, Func<CancellationToken, Task> ConfirmAsync);
 public sealed record ClaudeGuide(string Instructions, Uri OfficialInstructions, string? ActionLabel = null, Action? Advance = null);
 
@@ -19,6 +22,24 @@ public interface IWindowsDesktop
     Task<HomeView> ReadHomeAsync(CancellationToken token);
     Task<ToolCard> ReadCardAsync(DesktopTool tool);
     Task ConnectAsync(CancellationToken token);
+    Task ConnectWithWorkspacesAsync(CancellationToken token) => ConnectAsync(token);
+    Task<WorkspaceDirectory> ReadWorkspacesAsync(CancellationToken token) => throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    Task<WorkspaceSummary> ReadWorkspaceSummaryAsync(WorkspaceMembership workspace, int days, CancellationToken token) =>
+        throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    Task<WorkspaceKeyList> ListWorkKeysAsync(WorkspaceMembership workspace, CancellationToken token) =>
+        throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    Task<AuthorizedWorkKey> AuthorizeWorkKeyAsync(WorkspaceMembership workspace, WorkspaceKey? key, DesktopTool tool,
+        WorkKeyDelivery delivery, CancellationToken token) => throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    Task<WorkBindingPreview> PreviewWorkBindingAsync(WorkspaceMembership workspace, DesktopTool tool,
+        CancellationToken token) => throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    Task PreflightWorkImportAsync(CancellationToken token) => throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    Task ExportWorkProfileAsync(string destination, WorkspaceMembership workspace, WorkspaceKey? key, CancellationToken token) =>
+        throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    void RecordWorkImportKey(WorkspaceMembership workspace, WorkspaceKey key, CancellationToken token) =>
+        throw new WorkspaceException(WorkspaceErrorCode.Unavailable);
+    void OpenWorkspaceKeys(WorkspaceMembership workspace) => OpenConsole();
+    string? PreferredWorkspace(CancellationToken token) => null;
+    void SetPreferredWorkspace(string? tenantId, CancellationToken token) { }
     void Disconnect();
     Task<UsageView> ReadOverviewAsync(CancellationToken token);
     Task<UsageReport> ReadUsageAsync(UsageRange range, UsageCalendarSpan span, CancellationToken token);

@@ -17,6 +17,7 @@ struct AccountOAuth {
     private static let formCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
     private let http: AccountHTTP
     private let openBrowser: (URL) -> Bool
+    private let makeListener: @MainActor (String, String) throws -> any AccountOAuthCallbackListener
     private let deviceName: String?
     private let callbackTimeout: Duration
 
@@ -26,19 +27,24 @@ struct AccountOAuth {
     }
 
     init(http: AccountHTTP, openBrowser: @escaping (URL) -> Bool, deviceName: String? = nil,
-         callbackTimeout: Duration = .seconds(300)) {
+         callbackTimeout: Duration = .seconds(300),
+         makeListener: @escaping @MainActor (String, String) throws -> any AccountOAuthCallbackListener = {
+             try AccountOAuthLoopback(state: $0, issuer: $1)
+         }) {
         self.http = http
         self.openBrowser = openBrowser
+        self.makeListener = makeListener
         self.deviceName = Self.sanitizedDeviceName(deviceName)
         self.callbackTimeout = callbackTimeout
     }
 
-    func authorize() async throws -> AccountOAuthToken {
+    func authorize(requestWorkspaceAccess: Bool = false) async throws -> AccountOAuthToken {
         try Task.checkCancellation()
+        if requestWorkspaceAccess { try await checkWorkspaceAuthorization() }
         let state = try Self.randomValue()
         let verifier = try Self.randomValue()
         let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
-        let listener = try AccountOAuthLoopback(state: state, issuer: AccountHTTP.issuer)
+        let listener = try makeListener(state, AccountHTTP.issuer)
         defer { listener.close() }
         let redirectURI = listener.redirectURI.absoluteString
         var fields = [
@@ -52,6 +58,7 @@ struct AccountOAuth {
             ("resource", AccountHTTP.resource)
         ]
         if let deviceName { fields.append(("device_name", deviceName)) }
+        if requestWorkspaceAccess { fields.append(("workspace_access", "member")) }
         var authorization = URLComponents(string: AccountHTTP.issuer + "/oauth/authorize")!
         authorization.percentEncodedQuery = Self.formEncoded(fields)
         guard openBrowser(authorization.url!) else { throw DesktopAccountError.browserUnavailable }
@@ -63,6 +70,66 @@ struct AccountOAuth {
             throw DesktopAccountError.authorizationRejected
         case let .code(code):
             return try await exchange(code: code, redirectURI: redirectURI, verifier: verifier)
+        }
+    }
+
+    private func checkWorkspaceAuthorization() async throws {
+        struct Metadata: Decodable {
+            let issuer: String
+            let authorizationEndpoint: String
+            let desktopWorkspaceClientsSupported: [String]?
+        }
+        let url = URL(string: AccountHTTP.issuer + "/.well-known/oauth-authorization-server")!
+        let (data, response) = try await http.response(to: URLRequest(url: url))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard response.statusCode == 200, response.mimeType == "application/json",
+              let metadata = try? decoder.decode(Metadata.self, from: data),
+              metadata.issuer == AccountHTTP.issuer,
+              metadata.authorizationEndpoint == AccountHTTP.issuer + "/oauth/authorize",
+              metadata.desktopWorkspaceClientsSupported?.contains(Self.clientID) == true else {
+            throw DesktopAccountError.workspaceAuthorizationUnavailable
+        }
+    }
+
+    func authorizeWorkKey(api: WorkspaceAPI, pat: String, identity: WorkspaceIdentity, source: WorkKeySource,
+                          tool: ClientTool, delivery: WorkKeyDelivery, check: () throws -> Void) async throws -> AuthorizedWorkKey {
+        try check()
+        let state = try Self.randomValue()
+        let verifier = try Self.randomValue()
+        let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+        let listener = try makeListener(state, AccountHTTP.issuer)
+        defer { listener.close() }
+
+        let redirectURI = listener.redirectURI.absoluteString
+        let request = try await api.create(pat: pat, identity: identity, source: source, tool: tool, delivery: delivery,
+                                           redirectURI: redirectURI, state: state, challenge: challenge)
+        var redeeming = false
+        do {
+            try check()
+            guard let url = request.verifiedBrowserURL else { throw WorkspaceError.invalidResponse }
+            guard openBrowser(url) else { throw DesktopAccountError.browserUnavailable }
+            let deadline = min(callbackTimeout, .milliseconds(Int64(max(1, request.expiresAt.timeIntervalSinceNow * 1_000))))
+            let callback = try await listener.wait(timeout: deadline)
+            try check()
+            switch callback {
+            case .error("access_denied"): throw WorkspaceError.authorizationDenied
+            case .error: throw DesktopAccountError.authorizationRejected
+            case let .code(code):
+                redeeming = true
+                let authorized = try await api.redeem(pat: pat, requestID: request.id, code: code, verifier: verifier,
+                                                  redirectURI: redirectURI, identity: identity, source: source, tool: tool,
+                                                      delivery: delivery, check: check)
+                try check()
+                return authorized
+            }
+        } catch {
+            if !redeeming {
+                // The listener closes immediately. The cancellation call also works after the sheet's task was cancelled.
+                listener.close()
+                Task { try? await api.cancel(pat: pat, requestID: request.id) }
+            }
+            throw error
         }
     }
 
