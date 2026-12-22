@@ -108,7 +108,7 @@ struct DesktopWindowView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)
         .sheet(isPresented: Binding(get: { isPresentingSheet }, set: { isPresented in
             if !isPresented && store.sheet != nil {
-                if store.sheet == .account && store.busyAccount && (store.account == nil || store.needsReconnect) {
+                if store.sheet == .account && store.authorizingAccount {
                     store.cancelLogin()
                 }
                 store.dismissSheet()
@@ -146,9 +146,15 @@ struct DesktopWindowView: View {
             }
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .padding(.horizontal, 5)
-            .padding(.bottom, 25)
+            .padding(.bottom, store.account == nil ? 25 : 10)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("BeeBridge 蜂桥桌面端")
+
+            if store.account != nil {
+                DesktopWorkspacePicker(store: store, compact: compact)
+                    .padding(.horizontal, 5)
+                    .padding(.bottom, 14)
+            }
 
             VStack(spacing: 5) {
                 ForEach(DesktopPage.allCases, id: \.rawValue) { page in
@@ -228,17 +234,24 @@ struct DesktopWindowView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 Group {
+                    DesktopWorkspaceFeedback(store: store)
                     switch store.page {
                     case .home: DesktopHomeView(store: store)
                     case .usage:
-                        DesktopUsageView(store: store)
-                            .background {
-                                UsageRefreshClock(connected: store.account != nil && !store.needsReconnect,
-                                                  refresh: store.autoRefreshUsage)
-                                    .frame(width: 0, height: 0)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
+                        Group {
+                            if let workspace = store.workspace.active {
+                                DesktopWorkUsageView(store: store, snapshot: workspace)
+                            } else {
+                                DesktopUsageView(store: store)
                             }
+                        }
+                        .background {
+                            UsageRefreshClock(connected: store.account != nil && !store.needsReconnect,
+                                              refresh: store.autoRefreshUsage)
+                                .frame(width: 0, height: 0)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     case .history: DesktopHistoryView(store: store)
                     }
                 }
@@ -301,7 +314,7 @@ private struct DesktopHomeView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    DesktopSectionTitle(title: "账户概览")
+                    DesktopSectionTitle(title: store.workspace.active == nil ? "账户概览" : "工作账户概览")
                     Spacer()
                     if store.account != nil {
                         Button { store.openPage(.usage) } label: {
@@ -323,7 +336,16 @@ private struct DesktopHomeView: View {
                             spendCard
                         }
                     }
-                    DesktopSyncLine(store: store, scope: .account)
+                    if let workspace = store.workspace.active {
+                        if let balance = workspace.summary.balanceUSD?.decimal, balance <= 0 {
+                            DesktopInlineNotice(text: "工作钱包余额不足，请联系企业管理员拨款。")
+                        }
+                        Label("\(store.workspace.stale ? "上次同步" : "已同步") · \(desktopSyncTime(workspace.updatedAt))",
+                              systemImage: store.workspace.stale ? "clock" : "checkmark.circle")
+                            .font(.caption2).foregroundStyle(DesktopPalette.mutedInk)
+                    } else {
+                        DesktopSyncLine(store: store, scope: .account)
+                    }
                 } else {
                     DesktopConnectCard(store: store)
                     if let message = store.accountMessage { DesktopInlineNotice(text: message) }
@@ -333,7 +355,8 @@ private struct DesktopHomeView: View {
     }
 
     private func wallet(_ account: DesktopAccountInfo) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let balance: Decimal? = store.workspace.active == nil ? account.balance : store.workspace.active?.summary.balanceUSD?.decimal
+        return VStack(alignment: .leading, spacing: 8) {
             Label {
                 Text("钱包余额").foregroundStyle(DesktopPalette.walletLabel)
             } icon: {
@@ -341,13 +364,13 @@ private struct DesktopHomeView: View {
             }
             .font(.callout.weight(.semibold))
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(formatUSD(account.balance)).font(.system(size: 35, weight: .semibold)).monospacedDigit()
+                Text(formatUSD(balance)).font(.system(size: 35, weight: .semibold)).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.67)
-                if account.balance != nil {
+                if balance != nil {
                     Text("USD").font(.caption2.weight(.semibold)).foregroundStyle(DesktopPalette.walletCurrency)
                 }
             }
-            Text("蜂桥个人钱包").font(.caption).foregroundStyle(DesktopPalette.walletCaption)
+            Text(store.workspace.membership.map { "\($0.name)工作钱包" } ?? "蜂桥个人钱包").font(.caption).foregroundStyle(DesktopPalette.walletCaption)
         }
         .padding(17)
         .foregroundStyle(DesktopPalette.walletInk)
@@ -368,7 +391,23 @@ private struct DesktopHomeView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var spendCard: some View {
+    @ViewBuilder private var spendCard: some View {
+        if let workspace = store.workspace.active {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("\(workspace.range.title)消费").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                Text(formatUSD(workspace.summary.spendUSD?.decimal)).font(.system(size: 29, weight: .semibold)).monospacedDigit()
+                Text("\(workspace.summary.requests) 次请求").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(17)
+            .frame(maxWidth: .infinity, minHeight: 128, alignment: .leading)
+            .desktopCard()
+            .accessibilityElement(children: .combine)
+        } else {
+            personalSpendCard
+        }
+    }
+
+    private var personalSpendCard: some View {
         let report = store.overview
         let days = report?.daily ?? []
         return HStack(alignment: .bottom, spacing: 7) {

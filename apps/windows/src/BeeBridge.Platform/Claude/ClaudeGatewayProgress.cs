@@ -7,8 +7,28 @@ public sealed partial class ClaudeGatewayService
     private sealed record Progress(Guid Id, ClaudeGatewayStage Stage, bool Automatic, string? ImportPath, DateTimeOffset Since)
     {
         public ClaudeDesktopInstallation? Installation { get; init; }
+        public Guid? CredentialId { get; init; }
+        public ToolWorkspaceBinding? ManualWorkspace { get; init; }
 
         public static Progress AutomaticApply(Guid id) => new(id, ClaudeGatewayStage.RestartRequired, true, null, DateTimeOffset.UtcNow);
+    }
+
+    public void RecordManualWorkKey(ToolWorkspaceBinding selection)
+    {
+        lock (Gate)
+        {
+            EnsureLocalChangesAllowed();
+            EnsureManualRoute();
+            var progress = ReadProgress();
+            if (progress is not { Automatic: false, ManualWorkspace: { KeyId: null } pending } ||
+                progress.Stage is not (ClaudeGatewayStage.ManualImport or ClaudeGatewayStage.RestartRequired or ClaudeGatewayStage.AwaitingVerification) ||
+                !Guid.TryParseExact(selection.KeyId, "D", out var id) || id == Guid.Empty || selection.KeyId != id.ToString("D") ||
+                selection.KeyVersion is not { Length: 32 } ||
+                (pending.AccountId, pending.TenantId, pending.MemberId, pending.WorkUserId) !=
+                    (selection.AccountId, selection.TenantId, selection.MemberId, selection.WorkUserId))
+                throw new InvalidOperationException(Conflict);
+            SaveProgress(progress with { ManualWorkspace = selection });
+        }
     }
 
     private Progress? ReadProgress()
@@ -38,7 +58,8 @@ public sealed partial class ClaudeGatewayService
     // Every caller holds the service lock and has checked the route journal before deleting the binding.
     private void CleanInactiveBinding()
     {
-        if (ReadProgress() is { Automatic: true } current) secrets.Delete(Binding(current.Id));
+        if (ReadProgress() is { Automatic: true } current)
+            RouteBindings.DeleteChain(secrets, TransactionScope, current.CredentialId ?? current.Id);
     }
 
     private ClaudeGatewayState Advance(Guid id, ClaudeGatewayStage from, ClaudeGatewayStage to)
@@ -73,6 +94,6 @@ public sealed partial class ClaudeGatewayService
             ClaudeGatewayStage.ManualRestore => "等待在 Claude 中切回原配置并重新启动。",
             _ => canApply ? "从托盘退出 Claude 后，可直接接入蜂桥。" : "可使用 Claude 官方导入向导。"
         };
-        return new(stage, progress?.Id, progress?.ImportPath, canApply, canRestore, detail) { IsAutomatic = progress?.Automatic == true };
+        return new(stage, progress?.Id, progress?.ImportPath, canApply, canRestore, detail) { IsAutomatic = progress?.Automatic == true, ManualWorkspace = progress?.ManualWorkspace };
     }
 }

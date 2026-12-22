@@ -30,8 +30,16 @@ struct DesktopMenuView: View {
                         .buttonStyle(DesktopActionStyle(emphasis: .primary))
                 }
             }
+            if !store.workspace.items.isEmpty {
+                DesktopWorkspacePicker(store: store)
+            }
             balance
-            if let account = store.account {
+            DesktopWorkspaceFeedback(store: store)
+            if let workspace = store.workspace.active {
+                Text("\(store.workspace.stale ? "上次同步" : "已同步") · \(desktopSyncTime(workspace.updatedAt))")
+                    .font(.caption2).foregroundStyle(DesktopPalette.mutedInk)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            } else if let account = store.account {
                 Text(syncStatus(account))
                     .font(.caption2)
                     .foregroundStyle(store.accountMessage == nil && !store.needsReconnect
@@ -72,13 +80,14 @@ struct DesktopMenuView: View {
     }
 
     private var balance: some View {
-        HStack(spacing: 7) {
-            Label("钱包余额", systemImage: "wallet.bifold")
+        let amount: Decimal? = store.workspace.active == nil ? store.account?.balance : store.workspace.active?.summary.balanceUSD?.decimal
+        return HStack(spacing: 7) {
+            Label(store.workspace.active == nil ? "钱包余额" : "工作钱包", systemImage: "wallet.bifold")
                 .font(.callout.weight(.semibold))
             Spacer()
-            Text(formatUSD(store.account?.balance)).font(.title2.weight(.semibold)).monospacedDigit()
+            Text(formatUSD(amount)).font(.title2.weight(.semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.60)
-            if store.account?.balance != nil { Text("USD").font(.caption2.weight(.semibold)) }
+            if amount != nil { Text("USD").font(.caption2.weight(.semibold)) }
         }
         .foregroundStyle(DesktopPalette.panelWalletInk)
         .padding(11)

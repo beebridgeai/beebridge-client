@@ -45,6 +45,281 @@ final class ToolRouteTests: XCTestCase {
         XCTAssertEqual(try parse(config, .codex).value(at: ["model_providers", "beebridge", "auth", "args"]), helperArgs)
     }
 
+    func testWorkBindingReadbackPreservesBaselineAndRequiresFreshPreview() async throws {
+        let fixture = try ToolRouteFixture()
+        let service = fixture.service()
+        let config = fixture.config(.codex)
+        try write("model = 'original'\n", to: config)
+        let personal = ToolKeyAttribution(accountID: 41, reference: .personal(id: 1), name: "Personal", masked: "****0001", workspaceName: nil)
+        let work = ToolKeyAttribution(accountID: 41,
+                                      reference: .workspace(tenantID: UUID(), memberID: UUID(), workUserID: "42", keyID: UUID()),
+                                      name: "Work", masked: "****0002", workspaceName: "Workspace")
+        let initial = try await service.apply(.codex, model: "reviewed-model", key: firstKey, accountID: 41, attribution: personal)
+        XCTAssertEqual(initial.attribution, personal)
+        let updated = try await service.apply(.codex, model: initial.explicitModel, key: secondKey, accountID: 41,
+                                              attribution: work, expecting: initial.configurationFingerprint)
+        XCTAssertEqual(updated.attribution, work)
+        XCTAssertEqual(updated.explicitModel, "reviewed-model")
+        try await rejects {
+            try await service.apply(.codex, model: nil, key: firstKey, accountID: 41,
+                                    attribution: personal, expecting: initial.configurationFingerprint)
+        }
+        let reopened = fixture.service()
+        let observed = try await reopened.inspect(.codex, accountID: 41)
+        XCTAssertEqual(observed.attribution, work)
+        let restored = try await reopened.restore(.codex, accountID: 41)
+        XCTAssertNil(restored.attribution)
+        XCTAssertFalse(restored.canReactivate)
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), "model = 'original'\n")
+    }
+
+    func testSeparateCodexProviderPreservesLegacyEnvironmentProfileAndMCPAndRestoresOffline() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let preserved = """
+        [model_providers.beebridge]
+        name = 'Local BeeBridge' # original spelling
+        base_url = 'https://api.beeaicloud.com/v1'
+        wire_api = 'responses'
+        env_key = 'OLD_BEEBRIDGE_KEY'
+        [profiles.explicit]
+        model_provider = 'beebridge'
+        [mcp_servers.existing]
+        command = '/not-a-test-command'
+        """
+        let original = "model_provider = 'beebridge' # retained comment\nmodel = 'old-model'\n" + preserved + "\n"
+        try write(original, to: config)
+        let auth = config.deletingLastPathComponent().appendingPathComponent("auth.json")
+        try write("synthetic personal login", to: auth)
+        let preview = try await service.previewCodexBinding()
+        XCTAssertTrue(preview.createsSeparateProvider)
+        XCTAssertEqual(preview.provider, .desktop)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.storage.path))
+        try await rejects { try await service.apply(.codex, model: nil, key: firstKey, accountID: 41) }
+        try await rejects { try await service.apply(.codex, model: "changed", key: firstKey, accountID: 41, confirming: preview) }
+        XCTAssertEqual(try Data(contentsOf: config), Data(original.utf8))
+
+        let changed = try await service.apply(.codex, model: nil, key: firstKey, accountID: 41, confirming: preview)
+        XCTAssertEqual(changed.source, .bee)
+        XCTAssertTrue(changed.canRestore)
+        XCTAssertEqual(changed.restoreDestination, .bee)
+        let text = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(text.contains(preserved))
+        XCTAssertTrue(text.contains("# retained comment"))
+        XCTAssertFalse(text.contains(firstKey))
+        XCTAssertFalse(firstKeyInFiles(fixture.storage))
+        let document = try parse(config, .codex)
+        XCTAssertEqual(try document.value(at: ["model_provider"]), .string("beebridge_desktop"))
+        XCTAssertEqual(try document.value(at: CodexProvider.desktop.path + ["name"]), .string("BeeBridge Desktop"))
+        XCTAssertEqual(try document.value(at: CodexProvider.desktop.path + ["auth", "command"])?.string,
+                       CredentialHelper.location(in: fixture.storage.path, provider: .desktop).path)
+        let offline = fixture.service()
+        let restore = try await offline.previewRestore(.codex)
+        XCTAssertEqual(restore.source, .bee)
+        XCTAssertTrue(restore.usesExactBaseline)
+        XCTAssertTrue(restore.statusNote?.contains("原凭据") == true)
+        XCTAssertTrue(restore.statusNote?.contains("计费钱包归属待核验") == true)
+        _ = try await offline.restore(.codex, confirming: restore)
+        XCTAssertEqual(try Data(contentsOf: config), Data(original.utf8))
+        XCTAssertEqual(try Data(contentsOf: auth), Data("synthetic personal login".utf8))
+    }
+
+    func testSeparateCodexProviderNeverReusesOrDeletesABindingReferencedByTheOriginalRoute() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        _ = try await service.apply(.codex, model: nil, key: firstKey, accountID: 41)
+        let oldRoute = try Data(contentsOf: config)
+        let old = try parse(config, .codex)
+        let oldIDs = try RoutePolicy.referencedCodexBindings(in: old)
+        let oldID = try XCTUnwrap(oldIDs.first)
+        let oldAccount = oldID.uuidString.lowercased()
+        let oldHelper = URL(fileURLWithPath: try XCTUnwrap(old.value(at: CodexProvider.standard.path + ["auth", "command"])?.string))
+        let oldHelperBytes = Data("synthetic old executable".utf8)
+        try write(oldHelperBytes, to: oldHelper, mode: 0o700)
+        _ = try await service.restore(.codex, accountID: 41)
+        try write(oldRoute, to: config)
+
+        let preview = try await service.previewCodexBinding()
+        _ = try await service.apply(.codex, model: nil, key: firstKey, accountID: 41, confirming: preview)
+        let updated = try parse(config, .codex)
+        let bindings = try RoutePolicy.referencedCodexBindings(in: updated)
+        let desktopID = try XCTUnwrap(bindings.subtracting(oldIDs).first)
+        XCTAssertEqual(bindings, [oldID, desktopID])
+        XCTAssertEqual(try fixture.vault.access.read(.codexKey, oldAccount), Data(firstKey.utf8))
+        XCTAssertEqual(try fixture.vault.access.read(.codexKey, desktopID.uuidString.lowercased()), Data(firstKey.utf8))
+        let next = try await service.previewCodexBinding()
+        XCTAssertFalse(next.createsSeparateProvider)
+        _ = try await service.apply(.codex, model: nil, key: secondKey, accountID: 41, confirming: next)
+        XCTAssertNil(try fixture.vault.access.read(.codexKey, desktopID.uuidString.lowercased()))
+        XCTAssertEqual(try fixture.vault.access.read(.codexKey, oldAccount), Data(firstKey.utf8))
+        _ = try await fixture.service().restore(.codex, accountID: 41)
+        XCTAssertEqual(try Data(contentsOf: config), oldRoute)
+        XCTAssertEqual(try Data(contentsOf: oldHelper), oldHelperBytes)
+    }
+
+    func testCodexKeyRotationRetainsTheBindingReferencedByAnotherManagedBaseline() async throws {
+        let fixture = try ToolRouteFixture()
+        let rootA = fixture.config(.codex).deletingLastPathComponent()
+        let rootB = fixture.home.appendingPathComponent("Copied Codex")
+        let configA = fixture.config(.codex)
+        let configB = rootB.appendingPathComponent("config.toml")
+        let serviceA = fixture.service()
+        let serviceB = fixture.service()
+        _ = try await serviceA.apply(.codex, model: nil, key: firstKey, accountID: 41)
+        let copied = try Data(contentsOf: configA)
+        let oldID = try XCTUnwrap(RoutePolicy.referencedCodexBindings(in: parse(configA, .codex)).first)
+        try write(copied, to: configB)
+        try await serviceB.setContext(.codex, configDirectory: rootB, projectDirectory: nil, profile: nil)
+        let preview = try await serviceB.previewCodexBinding()
+        let work = ToolKeyAttribution(accountID: 41,
+                                      reference: .workspace(tenantID: UUID(), memberID: UUID(), workUserID: "42", keyID: UUID()),
+                                      name: "Work", masked: "****0002", workspaceName: "Workspace")
+        _ = try await serviceB.apply(.codex, model: nil, key: secondKey, accountID: 41, attribution: work, confirming: preview)
+        let idsB = try RoutePolicy.referencedCodexBindings(in: parse(configB, .codex))
+        XCTAssertEqual(idsB.count, 2)
+        XCTAssertTrue(idsB.contains(oldID))
+        let activeID = try XCTUnwrap(idsB.subtracting([oldID]).first)
+        XCTAssertEqual(try fixture.vault.access.read(.codexKey, activeID.uuidString.lowercased()), Data(secondKey.utf8))
+
+        let reopenedA = fixture.service()
+        try await reopenedA.setContext(.codex, configDirectory: rootA, projectDirectory: nil, profile: nil)
+        _ = try await reopenedA.apply(.codex, model: nil, key: secondKey, accountID: 41)
+        XCTAssertFalse(try RoutePolicy.referencedCodexBindings(in: parse(configA, .codex)).contains(oldID))
+        XCTAssertEqual(try fixture.vault.access.read(.codexKey, oldID.uuidString.lowercased()), Data(firstKey.utf8))
+        XCTAssertNotNil(try fixture.vault.access.read(.binding, oldID.uuidString.lowercased()))
+
+        let restore = try await serviceB.previewRestore(.codex)
+        let restored = try await serviceB.restore(.codex, confirming: restore, accountID: 41)
+        XCTAssertEqual(try Data(contentsOf: configB), copied)
+        XCTAssertEqual(try fixture.vault.access.read(.codexKey, oldID.uuidString.lowercased()), Data(firstKey.utf8))
+        XCTAssertNil(restored.attribution)
+        XCTAssertFalse(restored.canReactivate)
+        try await rejects { try await serviceB.reactivate(.codex, accountID: 41) }
+    }
+
+    func testConcurrentCodexRotationProtectsTheOtherRootsPendingBaseline() async throws {
+        let fixture = try ToolRouteFixture(), configA = fixture.config(.codex), serviceA = fixture.service()
+        let rootB = fixture.home.appendingPathComponent("Pending Codex")
+        let configB = rootB.appendingPathComponent("config.toml")
+        _ = try await serviceA.apply(.codex, model: nil, key: firstKey, accountID: 41)
+        let copied = try Data(contentsOf: configA)
+        let oldID = try XCTUnwrap(RoutePolicy.referencedCodexBindings(in: parse(configA, .codex)).first)
+        try write(copied, to: configB)
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let switching = fixture.service { checkpoint in
+            if checkpoint == .replaced {
+                entered.signal()
+                guard release.wait(timeout: .now() + 3) == .success else { throw TestFault.fixture }
+                throw TestFault.interrupted
+            }
+        }
+        try await switching.setContext(.codex, configDirectory: rootB, projectDirectory: nil, profile: nil)
+        let preview = try await switching.previewCodexBinding()
+        let key = secondKey
+        let attempt = Task.detached { try await switching.apply(.codex, model: nil, key: key, accountID: 41, confirming: preview) }
+        defer { release.signal(); attempt.cancel() }
+        let enteredCheckpoint = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: entered.wait(timeout: .now() + 3) == .success) }
+        }
+        XCTAssertTrue(enteredCheckpoint)
+        try await rejects { try await serviceA.apply(.codex, model: nil, key: secondKey, accountID: 41) }
+        release.signal()
+        do {
+            _ = try await attempt.value
+            XCTFail("Expected interrupted publication")
+        } catch TestFault.interrupted {}
+
+        _ = try await serviceA.apply(.codex, model: nil, key: secondKey, accountID: 41)
+        XCTAssertEqual(try fixture.vault.access.read(.codexKey, oldID.uuidString.lowercased()), Data(firstKey.utf8))
+        let offline = fixture.service()
+        try await offline.setContext(.codex, configDirectory: rootB, projectDirectory: nil, profile: nil)
+        let restore = try await offline.previewRestore(.codex)
+        _ = try await offline.restore(.codex, confirming: restore)
+        XCTAssertEqual(try Data(contentsOf: configB), copied)
+    }
+
+    func testSeparateCodexProviderPreflightRejectsConflictsAndFingerprintDrift() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let original = "model_provider = 'beebridge'\n[model_providers.beebridge]\nbase_url = 'https://api.beeaicloud.com/v1'\nenv_key = 'ORIGINAL'\n"
+        for conflicting in [original + "[model_providers.beebridge_desktop]\nname = 'Already here'\n",
+                            original + "[profiles.inherits]\nmodel = 'inherits-provider'\n",
+                            original + "[profiles.future]\nmodel_provider = 'beebridge_desktop'\n",
+                            original.replacingOccurrences(of: "https://api.beeaicloud.com", with: "https://elsewhere.invalid")] {
+            try write(conflicting, to: config)
+            try await rejects { try await service.previewCodexBinding() }
+            XCTAssertEqual(try Data(contentsOf: config), Data(conflicting.utf8))
+        }
+        try write(original, to: config)
+        let managed = config.deletingLastPathComponent().appendingPathComponent("requirements.toml")
+        try write("# managed", to: managed)
+        try await rejects { try await service.previewCodexBinding() }
+        try FileManager.default.removeItem(at: managed)
+        try await rejects { try await fixture.service(environment: ["CODEX_MODEL_PROVIDER": "openai"]).previewCodexBinding() }
+        let preview = try await service.previewCodexBinding()
+        let modified = original + "# changed after review\n"
+        try write(modified, to: config)
+        try await rejects { try await service.apply(.codex, model: nil, key: firstKey, confirming: preview) }
+        XCTAssertEqual(try Data(contentsOf: config), Data(modified.utf8))
+        XCTAssertNil(try fixture.vault.access.read(.journalKey, RouteJournal.scope(path: config.path, tool: .codex)))
+    }
+
+    func testSeparateCodexProviderRejectsExternalRouteEditsEvenAfterFreshRestorePreview() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let original = "model_provider = 'beebridge'\n[model_providers.beebridge]\nbase_url = 'https://api.beeaicloud.com/v1'\nenv_key = 'ORIGINAL'\n"
+        try write(original, to: config)
+        let binding = try await service.previewCodexBinding()
+        _ = try await service.apply(.codex, model: nil, key: firstKey, confirming: binding)
+        let restore = try await service.previewRestore(.codex)
+        var document = try parse(config, .codex)
+        let baseURL = CodexProvider.desktop.path + ["base_url"]
+        try document.set(.string("https://third-party.invalid/v1"), at: baseURL[...])
+        let changed = try document.encode(for: .codex)
+        try write(changed, to: config)
+        try await rejects { try await service.previewRestore(.codex) }
+        try await rejects { try await service.restore(.codex, confirming: restore) }
+        try await rejects { try await service.restore(.codex) }
+        XCTAssertEqual(try Data(contentsOf: config), changed)
+        let status = try await service.inspect(.codex)
+        XCTAssertEqual(status.source, .conflict)
+        XCTAssertFalse(status.canRestore)
+    }
+
+    func testSeparateCodexProviderPreflightAcceptsSingleLegacyAuthenticationAndRejectsMixes() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let original = "model_provider = 'beebridge'\n[model_providers.beebridge]\nbase_url = 'https://api.beeaicloud.com/v1'\n"
+        let envKey = "env_key = 'LEGACY_KEY'\n"
+        let helper = "[model_providers.beebridge.auth]\ncommand = '/no-legacy-binary-will-run'\nargs = ['credential', '--id', '\(UUID().uuidString.lowercased())']\n"
+        for auth in [envKey, helper, "requires_openai_auth = false\n" + envKey] {
+            try write(original + auth, to: config)
+            let preview = try await service.previewCodexBinding()
+            XCTAssertTrue(preview.createsSeparateProvider)
+            XCTAssertEqual(try Data(contentsOf: config), Data((original + auth).utf8))
+        }
+        for auth in [envKey + helper, "requires_openai_auth = true\n" + helper,
+                     "experimental_bearer_token = 'legacy-token'\n" + envKey,
+                     "http_headers = { Authorization = 'synthetic' }\n" + envKey] {
+            let unsafe = original + auth
+            try write(unsafe, to: config)
+            try await rejects { try await service.previewCodexBinding() }
+            XCTAssertEqual(try Data(contentsOf: config), Data(unsafe.utf8))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.storage.path))
+    }
+
+    func testInterruptedSeparateProviderPublicationRetainsAnOfflineRestore() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex)
+        let original = "model_provider = 'beebridge'\n[model_providers.beebridge]\nbase_url = 'https://api.beeaicloud.com/v1'\nenv_key = 'ORIGINAL'\n"
+        try write(original, to: config)
+        let interrupted = fixture.service { if $0 == .replaced { throw TestFault.interrupted } }
+        let preview = try await interrupted.previewCodexBinding()
+        try await rejects { try await interrupted.apply(.codex, model: nil, key: firstKey, confirming: preview) }
+        let reopened = fixture.service()
+        let observed = try await reopened.inspect(.codex)
+        XCTAssertEqual(observed.source, .bee)
+        XCTAssertEqual(try parse(config, .codex).value(at: ["model_provider"]), .string("beebridge_desktop"))
+        let restore = try await reopened.previewRestore(.codex)
+        _ = try await reopened.restore(.codex, confirming: restore)
+        XCTAssertEqual(try Data(contentsOf: config), Data(original.utf8))
+    }
+
     func testCodexFollowPreservesModelEditsWhenRefreshingKeysRestoringThirdPartyAndReactivating() async throws {
         let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
         let initialModel = "  'model' = 'third-party-initial' # local spelling\r\n"
@@ -322,6 +597,8 @@ final class ToolRouteTests: XCTestCase {
         let options = try await reopened.restoreOptions(.codex)
         let returnPreview = try XCTUnwrap(options.preview)
         XCTAssertEqual(returnPreview.source, .bee)
+        XCTAssertTrue(returnPreview.statusNote?.contains("原凭据") == true)
+        XCTAssertTrue(returnPreview.statusNote?.contains("计费钱包归属待核验") == true)
         XCTAssertFalse(returnPreview.usesExactBaseline)
         XCTAssertEqual(Set(returnPreview.changes.map(\.field)), ["model", "review_model", "model_provider"])
         let returned = try await reopened.restore(.codex, confirming: returnPreview)
@@ -1391,7 +1668,8 @@ final class ToolRouteFixture {
         let helper = home.appendingPathComponent("Signed test helper/BeeBridgeCredential")
         return DesktopRouteService(home: home.path, storage: storage.path, environment: environment,
                                    projectDirectory: project, secrets: vault.access,
-                                   helper: { helper }, checkpoint: checkpoint)
+                                   helper: { helper }, desktopHelper: { [storage] _ in CredentialHelper.location(in: storage.path, provider: .desktop) },
+                                   checkpoint: checkpoint)
     }
 }
 

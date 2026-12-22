@@ -22,3 +22,35 @@ macOS 的公开客户端 ID 是 `beebridge-macos`，Windows 使用独立的 `bee
 - 服务器支持精确窗口时，用两个获授权的测试账户核对身份隔离以及窗口内金额、小时与模型小计。旧服务返回可识别的网关首页时走兼容读取。正式版验收分别记录精确接口和兼容模式的结果。
 
 例如，合成样本的完整周合计为 `$19.28`，若只剩可验证的逐日数据合计 `$19.00`，卡片显示 `$19.00` 并附「已记录小计」。今日消费使用自己的区间。测试中同一个日期可以同时贡献到今日和本周，两张卡片分别显示各自的结果。
+
+## 个人空间与企业空间
+
+仅在用户主动申请企业访问时，桌面端先匿名读取 `https://beeaicloud.com/.well-known/oauth-authorization-server`。校验固定 issuer、授权地址和 `desktop_workspace_clients_supported` 列表中的本端公开客户端 ID。旧服务未声明、开关关闭、本端未登记或发现请求失败时，留在客户端提示，保留现有登录和工具绑定。用户可另选个人登录，个人登录不依赖此检查。能力声明本身不授予任何权限。
+
+macOS 在连接时勾选「在浏览器中申请工作空间访问」，Windows 选择「连接个人与企业账号…」。已有个人授权通过账户入口重新连接。两端用原客户端 ID 和四项 scope，另在 /oauth/authorize 中带 workspace_access=member，由用户在浏览器勾选企业授权。每个设备授权仍只使用一枚个人 PAT。旧授权或仅同意个人访问时保留个人功能。
+
+首次进入个人空间。空间选择保存在当前设备的对应账号下，和网页偏好独立。有企业权限时可查看本人现在及以后加入的有效企业。主窗口和菜单栏或系统托盘共享同一空间。切换只更新所查看的钱包、用量和可选 Key。每个工具沿用自己已保存的配置，有需要时分别改绑。
+
+以下路径相对于 https://api.beeaicloud.com/desktop/v1，要求个人账户 Bearer，响应使用 success/code/message/data/trace_id 信封。参考[两端共用的脱敏样例](fixtures/desktop-workspace.json)。
+
+| 请求 | 用途 |
+| --- | --- |
+| GET /workspaces | 核对个人账号、有效成员列表和工作 Key 交付能力。旧授权收到 DESKTOP_WORKSPACE_CONSENT_REQUIRED 时可重新连接。 |
+| GET /workspaces/{tenant_id}/summary?days=7 | 本人工作钱包与按北京时间统计的 7、14 或 30 天实际消费、请求、每日数据和模型分布。金额由十进制字符串表示，未知保留空值。 |
+| GET /workspaces/{tenant_id}/keys?p=1&page_size=50 | 脱敏可用工作 Key，UUID 与个人 Key 整数 ID 区分。 |
+| POST /work-key-requests | 选择 Key 后提交目标 UUID 和版本、工具、用途、回环地址、随机 state 和 S256 challenge。打开固定域名确认页。 |
+| POST /work-key-requests/{id}/exchange | 校验回调 state、issuer、code 后携带原 PAT、verifier 和同一回环地址领取一次。申请最多 5 分钟，确认后最多 60 秒。结果未知需重新授权。 |
+| POST /work-key-requests/{id}/cancel | 放弃未完成申请。 |
+
+企业数据须与当前授权、账号、企业、成员、工作 UID、版本和用量周期一致。刷新失败保留上次成功快照，明确失去成员资格时清除工作数据。不使用个人用量兼容接口填补企业结果。个人 Key 路径仍使用 /api/token/。
+
+配置每一项工具前由相同账号在浏览器确认设备、工作钱包、Key 与用途，已开启 MFA 时输入动态码。工作 Key 仅交给这次申请的客户端。自动配置沿用现有工具凭据存储，macOS 的 Claude Gateway 会将所选凭据写入受限的本地 Profile。手动导出 JSON 不含凭据，手动查看须单独确认，最长 90 秒。不能确认当前生效配置时显示待核验。退出账户或切换空间不撤销已经交给工具的 Key。需要阻断后续调用时，应在企业控制台停用对应 Key 或成员。
+
+### 首次创建与配置保护
+
+[首次创建的联合样例](fixtures/desktop-default-work-key.json)与两端解析及 Go 测试共用。`eligible` 和 `created` 是首次接入前后的列表页，`request` 是不含真实凭据的创建申请样例。
+
+- 首次创建要求第一页和完整列表总数均为零，`default_key_state` 为 `eligible` 且 `default_key_group` 为 `auto`。状态 `available`、`disabled`、`expired`、`exhausted`、`revoked`、`group_unavailable`、`pending` 和 `unavailable` 都不触发创建。旧服务无字段时继续支持控制台管理。已有一把可预选，多把需用户选择。
+- 仅在主动接入时发送 `key_source=create_default`，省略 `key_uuid` 和 `key_version`。已有 Key 保持原请求。管理网页明确批准创建及指定工具的一次交付，启用 MFA 才要求动态码。`409 DESKTOP_WORK_KEY_CHANGED` 表示目标已变，`503 TENANT_CACHE_PENDING` 表示尚在生效。结果不明时只刷新，不重复发放或重试兑换。
+- 新建兑换结果必须带 `key_source=create_default` 和真实 UUID、版本。核对本人身份、工作账户、工具、用途，并重新读取列表核对新 Key 名称「默认工作 Key」和组别。验证模型和本机预览后由用户保存。取消保存不删除已发放的 Key。Claude 手动导入先导出不带 Key 的 JSON，点击短时查看后才授权创建和展示，macOS 最多 90 秒，Windows 最多 60 秒。
+- Codex 的 `beebridge` 已存在但没有可验证的接入记录时，先检查网关、安装和覆盖风险。符合条件时在保留旧项的前提下独立配置 `beebridge_desktop`，用新绑定的凭据助手切换默认路由。旧 Profile 仍可能走原钱包。恢复须核验本次受管项、预览原计费归属并保留无关配置。不要手动删除旧项或根据同名判断 Key 归属。

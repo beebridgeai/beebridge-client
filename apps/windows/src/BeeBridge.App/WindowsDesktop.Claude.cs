@@ -70,14 +70,19 @@ internal sealed partial class WindowsDesktop
         long generation = Interlocked.Read(ref accountGeneration);
         var installation = await DetectClaudeAsync() ?? throw new InvalidOperationException("尚未安装 Claude Desktop。");
         var selection = await account.SelectModelKeyAsync(request.KeyId, BeeBridge.Core.ModelProtocol.Messages, token);
-        var plan = claude.PreviewApply(installation, request.Model);
+        var binding = PersonalBinding(request);
+        var rebind = claude.Inspect(installation).CanRestoreAutomatically;
+        var plan = rebind ? claude.PreviewBinding(installation) : null;
+        var first = plan is null ? claude.PreviewApply(installation, request.Model) : null;
         EnsureSession(generation, token);
-        return new(plan.Summary, async ct =>
+        return new(plan?.Summary ?? first!.Summary, async ct =>
         {
             EnsureSession(generation, ct);
             var current = await DetectClaudeAsync() ?? throw new InvalidOperationException("未找到预览时的 Claude 安装。");
             EnsureSession(generation, ct);
-            claude.Apply(plan, current, selection.TakeKey(ct));
+            var key = selection.TakeKey(ct);
+            if (plan is not null) claude.ApplyBinding(plan, current, key, binding);
+            else claude.Apply(first!, current, key, binding);
         });
     }
 

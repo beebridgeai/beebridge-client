@@ -47,6 +47,17 @@ struct DesktopToolRow: View {
                     primaryButton
                 }
             }
+            if state.installed == true {
+                bindingStatus
+                if !compact && canManageWorkKey {
+                    Button(workActionTitle) { present { store.openWorkBinding(tool) } }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesktopPalette.accentInk)
+                        .disabled(managementDisabled)
+                        .accessibilityIdentifier("\(tool.id).desktop.work-key")
+                }
+            }
             if tool == .codex && state.installed == true {
                 codexActions
             }
@@ -71,11 +82,14 @@ struct DesktopToolRow: View {
 
     private var configurationMenu: some View {
         Menu("管理配置…") {
+            if canManageWorkKey {
+                Button(workActionTitle) { present { store.openWorkBinding(tool) } }
+            }
             if tool == .codex {
                 if state.source == .unknown || state.source == .conflict {
                     Button("核对配置…") { present { store.openConflict(.codex) } }
                 } else {
-                    Button(state.source == .bee ? "调整蜂桥配置…" : "接入蜂桥…") {
+                    Button(store.toolAttribution(tool)?.isWork == true ? "改用个人 Key…" : (state.source == .bee ? "调整蜂桥配置…" : "接入蜂桥…")) {
                         present { store.retryBinding(.codex) }
                     }
                     if state.canRestore || state.restoreDestination != nil {
@@ -83,7 +97,9 @@ struct DesktopToolRow: View {
                     }
                 }
             } else {
-                Button("Gateway 设置…") { present { store.openClaudeDesktopGateway() } }
+                Button(store.toolAttribution(tool)?.isWork == true ? "改用个人 Key…" : "Gateway 设置…") {
+                    present { store.openClaudeDesktopGateway() }
+                }
                 if store.claudeDesktopStatus?.canRestore == true {
                     Button("恢复原配置…") { present { store.openClaudeDesktopRestore() } }
                 } else if store.claudeDesktopStatus?.canRecover == true {
@@ -100,6 +116,49 @@ struct DesktopToolRow: View {
         .disabled(managementDisabled)
         .accessibilityLabel("管理 \(tool.desktopAppName) 配置")
         .accessibilityIdentifier("\(tool.id).desktop.manage")
+    }
+
+    private var canManageWorkKey: Bool {
+        guard store.hasWorkBindingTarget else { return false }
+        if tool == .codex { return state.source != .conflict && state.source != .unknown }
+        return store.claudeDesktopStatus?.canApply == true || store.claudeDesktopStatus?.allowsManualImport == true
+    }
+
+    private var workActionTitle: String {
+        if let workspace = store.workspace.membership, store.toolAttribution(tool)?.belongs(to: workspace) == true {
+            return "调整工作 Key…"
+        }
+        return "改用工作 Key…"
+    }
+
+    @ViewBuilder private var bindingStatus: some View {
+        let gateway = tool == .claude ? store.claudeDesktopStatus : nil
+        let hasBeeBridgeRoute = tool == .codex ? state.source == .bee : gateway?.usingBeeBridge == true
+        if let current = store.toolAttribution(tool), gateway?.waitingForLaunch != true {
+            let unavailable = store.attributionUnavailable(current)
+            let isElsewhere = store.workspace.membership.map { !current.belongs(to: $0) } ?? current.isWork
+            Label {
+                Text(unavailable ? "\(current.spaceTitle) · 工作 Key 不可用"
+                     : (isElsewhere ? "此工具计费至 \(current.walletTitle)" : "使用 \(current.spaceTitle) Key"))
+                .lineLimit(2)
+            } icon: {
+                Image(systemName: unavailable ? "exclamationmark.circle" : "key")
+            }
+            .font(.caption)
+            .foregroundStyle(unavailable || isElsewhere ? DesktopPalette.accentInk : DesktopPalette.mutedInk)
+            .accessibilityIdentifier("\(tool.id).desktop.key-attribution")
+        } else if hasBeeBridgeRoute, gateway?.waitingForLaunch != true && gateway?.waitingForRelaunch != true {
+            Label("Key 归属待核验", systemImage: "questionmark.circle")
+                .font(.caption).foregroundStyle(DesktopPalette.accentInk)
+        } else if gateway?.waitingForRelaunch == true {
+            Text(gateway?.previousWasBeeBridge == true ? "当前进程的 Key 归属待核验" : "当前进程仍使用原配置")
+                .font(.caption).foregroundStyle(DesktopPalette.mutedInk)
+        }
+        if tool == .claude, let pending = store.pendingClaudeAttribution {
+            Label("\(gateway?.waitingForRelaunch == true ? "待重启" : "待打开") · \(pending.walletTitle)", systemImage: "clock")
+                .font(.caption).foregroundStyle(DesktopPalette.accentInk)
+                .accessibilityIdentifier("claude-desktop.workspace.pending")
+        }
     }
 
     private var codexRestoreTitle: String {

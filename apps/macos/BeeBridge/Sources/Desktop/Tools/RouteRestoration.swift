@@ -88,6 +88,9 @@ struct RouteRestoration {
             throw RouteProblem("当前配置文件已不存在，无法安全合并恢复。")
         }
         let exact = origin == .baseline
+        if exact, policy.tool == .codex, policy.provider == .desktop, let active {
+            try Self.verifyDesktopProviderForRestore(policy: policy, active: active, document: document)
+        }
         switch origin {
         case .codexOfficialDefaults:
             self.kind = .codexOfficialDefaults
@@ -120,8 +123,17 @@ struct RouteRestoration {
             }
         }
         self.removedParents = removedParents
-        if exact, policy.tool == .codex, try merged.value(at: ["model_provider"]) == .string("beebridge") {
-            throw RouteProblem("原有 Codex 路由与蜂桥 provider 冲突，无法安全恢复。")
+        if exact, policy.tool == .codex {
+            if try merged.value(at: ["model_provider"]) == .string(policy.provider.rawValue) {
+                throw RouteProblem("原有 Codex 路由与受管 provider 冲突，无法安全恢复。")
+            }
+            if policy.provider == .desktop {
+                if try merged.value(at: ["model_provider"]) == .string(CodexProvider.standard.rawValue) {
+                    try policy.validateLegacyBeeBridgeProvider(merged)
+                }
+                let model = fields.first { $0.path == RoutePolicy.codexModel }
+                try policy.validateDesktopProviderProfiles(document, changingModel: model?.before != model?.after)
+            }
         }
         let source = try policy.restoredSource(merged)
         self.unmergedSource = try policy.restoredSource(original)
@@ -147,7 +159,7 @@ struct RouteRestoration {
                 let mode = currentMode == active.after.mode ? baseline.before.mode ?? currentMode : currentMode
                 let bytes: Data
                 if policy.tool == .codex, let currentBytes = current.version.bytes {
-                    bytes = try RouteValue.editManagedCodexRoute(currentBytes, fields: fields, removing: removedParents, expecting: merged)
+                    bytes = try RouteValue.editManagedCodexRoute(currentBytes, fields: fields, removing: removedParents, expecting: merged, provider: policy.provider)
                 } else {
                     bytes = try merged.encode(for: policy.tool)
                 }
@@ -181,15 +193,30 @@ struct RouteRestoration {
         fingerprints += evidence
         let confirmation = routeDigest(Data(fingerprints.joined(separator: "\0").utf8))
         let endsManagementOnly = active != nil && file == current.version
-        let statusNote: String?
-        if file.bytes == nil { statusNote = "接入前没有此配置文件。恢复后会移除此文件。" }
-        else if file.mode != current.version.mode { statusNote = "恢复会写回原文件的权限。" }
-        else if endsManagementOnly { statusNote = "文件内容和权限已匹配。确认后会结束本次蜂桥配置管理。" }
+        var statusNotes: [String] = []
+        if file.bytes == nil { statusNotes.append("接入前没有此配置文件。恢复后会移除此文件。") }
+        else if file.mode != current.version.mode { statusNotes.append("恢复会写回原文件的权限。") }
+        else if endsManagementOnly { statusNotes.append("文件内容和权限已匹配。确认后会结束本次蜂桥配置管理。") }
         else if origin == .codexOfficialDefaults {
-            statusNote = "缺少接入前快照。确认后将保存当前蜂桥路由供切回。若 Codex 提示登录，请使用你自己的 ChatGPT 账号。"
-        } else { statusNote = nil }
+            statusNotes.append("缺少接入前快照。确认后将保存当前蜂桥路由供切回。若 Codex 提示登录，请使用你自己的 ChatGPT 账号。")
+        }
+        if source == .bee {
+            statusNotes.append("恢复后仍使用原有蜂桥路由及原凭据。该凭据的计费钱包归属待核验。")
+        }
+        let statusNote = statusNotes.isEmpty ? nil : statusNotes.joined(separator: "\n")
         self.preview = .init(path: path, source: source, changes: changes, statusNote: statusNote,
                              endsManagementOnly: endsManagementOnly, origin: origin, confirmation: confirmation)
+    }
+
+    private static func verifyDesktopProviderForRestore(policy: RoutePolicy, active: RouteTransaction, document: RouteValue) throws {
+        let conflict = RouteProblem("受管 beebridge_desktop 路由已被修改。请先核对配置中的路由字段。")
+        for field in active.fields where field.path != RoutePolicy.codexModel || active.next.codexModelOrigin != nil {
+            guard try document.value(at: field.path) == field.after else { throw conflict }
+        }
+        if let provider = try document.value(at: policy.provider.path)?.object,
+           RoutePolicy.codexAlternateAuthFields.contains(where: { provider[$0] != nil }) {
+            throw conflict
+        }
     }
 
     private static func canRestoreBaselineBytes(policy: RoutePolicy, current: RouteFileVersion, document: RouteValue,
@@ -204,7 +231,7 @@ struct RouteRestoration {
             RouteField(path: field.path, before: try original.value(at: field.path), after: field.before)
         }
         guard let replay else { return false }
-        return (try? RouteValue.editManagedCodexRoute(bytes, fields: replay, expecting: document)) == current.bytes
+        return (try? RouteValue.editManagedCodexRoute(bytes, fields: replay, expecting: document, provider: policy.provider)) == current.bytes
     }
 
     private static func isSensitive(_ path: [String]) -> Bool {

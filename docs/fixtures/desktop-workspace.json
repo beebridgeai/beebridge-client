@@ -1,0 +1,36 @@
+{
+  "directory": {
+    "account_id": "21",
+    "work_keys_enabled": true,
+    "items": [
+      {
+        "tenant_id": "bb01311f-3825-4f53-bc64-11803cf19a58",
+        "member_id": "bb01311f-3825-4f53-bc64-11803cf19a59",
+        "work_user_id": "101",
+        "version": "1",
+        "name": "Company A",
+        "role": "admin"
+      }
+    ]
+  },
+  "keys": {
+    "tenant_id": "bb01311f-3825-4f53-bc64-11803cf19a58",
+    "member_id": "bb01311f-3825-4f53-bc64-11803cf19a59",
+    "work_user_id": "101",
+    "version": "1",
+    "account_id": "21",
+    "p": 1,
+    "page_size": 50,
+    "total": 1,
+    "items": [
+      {
+        "uuid": "11111111-2222-4333-8444-555555555555",
+        "name": "project",
+        "group": "auto",
+        "enabled": true,
+        "masked_key": "sk-aaaaaa****aaaa",
+        "version": "6603ed22df6eb7ce4a1a3a6a36538c55"
+      }
+    ]
+  }
+}

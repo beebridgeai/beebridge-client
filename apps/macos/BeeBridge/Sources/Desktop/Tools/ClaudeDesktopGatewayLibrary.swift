@@ -13,6 +13,13 @@ struct ClaudeDesktopGatewayStatus: Equatable, Sendable {
     let canRecover: Bool
     let runningProcessIDs: Set<pid_t>
     var isRunning: Bool { !runningProcessIDs.isEmpty }
+    var attribution: ToolKeyAttribution?
+    var previousAttribution: ToolKeyAttribution?
+    var previousWasBeeBridge = false
+    var waitingForRelaunch = false
+    var waitingForLaunch = false
+    var modelAlias: String?
+    var allowsManualImport: Bool { issue == .format }
     let model: String?
     let modelDiscoveryDisabled: Bool
     let activeProfileName: String?
@@ -27,6 +34,15 @@ struct ClaudeDesktopGatewayStatus: Equatable, Sendable {
     func matchesLocalConfiguration(_ expected: Self) -> Bool {
         guard canApply, expected.canApply, !canRecover, !expected.canRecover, let fingerprint else { return false }
         return fingerprint == expected.fingerprint && usingBeeBridge == expected.usingBeeBridge
+    }
+}
+
+private struct ClaudeProcess: Codable, Equatable, Sendable {
+    let id: pid_t
+    let launchedAt: Date?
+
+    func matches(_ other: Self) -> Bool {
+        id == other.id && (launchedAt == nil || other.launchedAt == nil || launchedAt == other.launchedAt)
     }
 }
 
@@ -69,7 +85,9 @@ actor ClaudeDesktopGatewayLibrary {
     private let stateDirectory: URL
     private let managedPreferences: [URL]
     private let checkForcedPreferences: Bool
-    private let runningClaudeProcessIDs: @Sendable () -> Set<pid_t>
+    private let runningClaude: @Sendable () -> [ClaudeProcess]
+
+    private func runningClaudeProcessIDs() -> Set<pid_t> { Set(runningClaude().map(\.id)) }
     private let checkpoint: @Sendable (ClaudeDesktopGatewayCheckpoint) throws -> Void
 
     init() {
@@ -81,9 +99,10 @@ actor ClaudeDesktopGatewayLibrary {
         managedPreferences = [managed.appendingPathComponent(plist),
                               managed.appendingPathComponent(NSUserName()).appendingPathComponent(plist)]
         checkForcedPreferences = true
-        runningClaudeProcessIDs = {
-            Set(NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
-                .filter { !$0.isTerminated && $0.processIdentifier > 0 }.map(\.processIdentifier))
+        runningClaude = {
+            NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+                .filter { !$0.isTerminated && $0.processIdentifier > 0 }
+                .map { ClaudeProcess(id: $0.processIdentifier, launchedAt: $0.launchDate) }
         }
         checkpoint = { _ in }
     }
@@ -95,7 +114,7 @@ actor ClaudeDesktopGatewayLibrary {
         self.stateDirectory = stateDirectory
         self.managedPreferences = managedPreferences
         self.checkForcedPreferences = false
-        self.runningClaudeProcessIDs = runningProcessIDs
+        runningClaude = { runningProcessIDs().map { ClaudeProcess(id: $0, launchedAt: nil) } }
         self.checkpoint = checkpoint
     }
 
@@ -119,10 +138,13 @@ actor ClaudeDesktopGatewayLibrary {
     }
 
     func apply(model: String? = nil, behavesAs: String? = nil, key: String,
-               expecting: ClaudeDesktopGatewayStatus? = nil) throws -> ClaudeDesktopGatewayStatus {
+               expecting: ClaudeDesktopGatewayStatus? = nil, attribution: ToolKeyAttribution? = nil) throws -> ClaudeDesktopGatewayStatus {
         let selection = model.map { ClaudeDesktopGateway.Model(name: $0, behavesAs: behavesAs) }
         guard AccountCredentialFormat.modelKey(key) == key, selection?.isValid(excluding: key) != false,
-              model != nil || behavesAs == nil else { throw ClaudeDesktopGatewayIssue.invalidSelection }
+              model != nil || behavesAs == nil,
+              attribution?.isSafe(for: attribution?.accountID, excluding: key) != false else {
+            throw ClaudeDesktopGatewayIssue.invalidSelection
+        }
         return try mutate(expecting: expecting, creatingLibrary: true) { library, journal, state, current in
             var record: Record
             if let registered = state.value.record {
@@ -135,8 +157,13 @@ actor ClaudeDesktopGatewayLibrary {
                 record.previousID = current.meta.activeID
                 record.canReturnToOriginal = true
             }
-            let metaAfter = try current.meta.applying(record.id, registering: state.value.record == nil)
             let profile = try Profile.make(model: selection, key: key, existing: current.profile)
+            let metaAfter = try current.meta.applying(record.id, registering: state.value.record == nil)
+            if current.meta.activeID != record.id || profile != current.profile?.version || record.attribution != attribution {
+                record.activation = transition(from: current.status)
+            }
+            record.attribution = attribution
+            record.keyFingerprint = attribution.map { _ in routeDigest(Data(key.utf8)) }
             return try commit(library, journal: journal, state: state, current: current, record: record, activeAfter: record.id,
                               metaAfter: metaAfter, profileAfter: profile)
         }
@@ -151,6 +178,9 @@ actor ClaudeDesktopGatewayLibrary {
             let metaAfter = try current.meta.applying(originalID)
             record.previousID = nil
             record.canReturnToOriginal = false
+            record.activation = transition(from: current.status)
+            record.attribution = nil
+            record.keyFingerprint = nil
             return try commit(library, journal: journal, state: state, current: current, record: record, activeAfter: originalID,
                               metaAfter: metaAfter, profileAfter: nil)
         }
@@ -277,7 +307,7 @@ actor ClaudeDesktopGatewayLibrary {
         let fingerprint = ([path, meta.file.stamp, record?.id ?? "", record?.previousID ?? "",
                             record?.canReturnToOriginal == true ? "recorded" : "", profile?.stamp ?? ""] +
                            originals.keys.sorted().compactMap { originals[$0]?.stamp }).joined(separator: "\0")
-        let status = ClaudeDesktopGatewayStatus(usingBeeBridge: usingBeeBridge, canApply: true,
+        var status = ClaudeDesktopGatewayStatus(usingBeeBridge: usingBeeBridge, canApply: true,
                                                canRestore: usingBeeBridge && record?.canReturnToOriginal == true,
                                                canRecover: false, runningProcessIDs: running,
                                                model: usingBeeBridge ? models?.explicit : nil,
@@ -285,13 +315,47 @@ actor ClaudeDesktopGatewayLibrary {
                                                activeProfileName: meta.name(for: meta.activeID),
                                                originalProfileName: usingBeeBridge ? meta.name(for: record?.previousID) : nil, issue: nil,
                                                fingerprint: routeDigest(Data(fingerprint.utf8)))
+        if usingBeeBridge, let profile, let record, let binding = record.attribution,
+           let expected = record.keyFingerprint, try Profile.keyFingerprint(profile) == expected {
+            status.attribution = binding
+        }
+        status.modelAlias = usingBeeBridge ? models?.alias : nil
+        if let activation = record?.activation {
+            let processes = runningClaude()
+            let oldRunning = processes.contains { process in
+                activation.oldProcesses.contains(where: { $0.matches(process) })
+                    || process.launchedAt.map { $0 <= activation.startedAt } == true
+            }
+            status.waitingForRelaunch = oldRunning
+            status.waitingForLaunch = processes.isEmpty
+            if oldRunning {
+                status.previousAttribution = activation.previousAttribution
+                status.previousWasBeeBridge = activation.previousWasBeeBridge
+            }
+        }
         return Context(meta: meta, profile: profile, status: status, originals: originals)
+    }
+
+    private func transition(from current: ClaudeDesktopGatewayStatus) -> Activation {
+        .init(startedAt: Date(), oldProcesses: runningClaude(), previousAttribution: current.waitingForRelaunch
+              ? current.previousAttribution : current.attribution,
+              previousWasBeeBridge: current.waitingForRelaunch ? current.previousWasBeeBridge : current.usingBeeBridge)
+    }
+
+    private struct Activation: Codable, Equatable {
+        let startedAt: Date
+        let oldProcesses: [ClaudeProcess]
+        let previousAttribution: ToolKeyAttribution?
+        let previousWasBeeBridge: Bool
     }
 
     private struct Record: Codable, Equatable {
         let id: String
         var previousID: String?
         var canReturnToOriginal: Bool
+        var attribution: ToolKeyAttribution?
+        var keyFingerprint: String?
+        var activation: Activation?
 
         var valid: Bool {
             Meta.validID(id) && previousID != id && (canReturnToOriginal || previousID == nil) &&
@@ -650,16 +714,24 @@ actor ClaudeDesktopGatewayLibrary {
             return .init(try RouteValue.object(config).encode(for: .claude), mode: 0o600)
         }
 
-        static func models(from profile: RouteFileRead) throws -> (explicit: String?, discoveryDisabled: Bool) {
+        static func models(from profile: RouteFileRead) throws -> (explicit: String?, alias: String?, discoveryDisabled: Bool) {
             let config = try read(profile)
             let disabled = config["modelDiscoveryEnabled"] == .bool(false)
-            guard let selection = config["inferenceModels"], selection != .null else { return (nil, disabled) }
+            guard let selection = config["inferenceModels"], selection != .null else { return (nil, nil, disabled) }
             guard case .array(let entries) = selection else { throw ClaudeDesktopGatewayIssue.conflict }
-            guard let first = entries.first else { return (nil, disabled) }
+            guard let first = entries.first else { return (nil, nil, disabled) }
             guard let model = first.string ?? first.object?["name"]?.string, ClaudeDesktopGateway.displayable(model) else {
                 throw ClaudeDesktopGatewayIssue.conflict
             }
-            return (model, disabled)
+            let alias = first.object?["behavesAs"]?.string.flatMap { ClaudeDesktopGateway.displayable($0) ? $0 : nil }
+            return (model, alias, disabled)
+        }
+
+        static func keyFingerprint(_ profile: RouteFileRead) throws -> String? {
+            let config = try read(profile)
+            guard let key = config["inferenceGatewayApiKey"]?.string,
+                  AccountCredentialFormat.modelKey(key) == key else { return nil }
+            return routeDigest(Data(key.utf8))
         }
 
         static func fingerprintWithoutKey(_ profile: RouteFileVersion) throws -> String {

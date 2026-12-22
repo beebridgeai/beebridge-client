@@ -16,10 +16,14 @@ public sealed partial class MainWindow
     private async void ClaudeRestoreClicked(object sender, RoutedEventArgs args) => await RestoreAsync(DesktopTool.Claude);
     private async void ClaudeGuideClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(async token =>
     {
+        if (await ContinueWorkImportAsync(token)) return;
         await ShowClaudeGuideAsync(restore: false, token, claudeImportKey);
     });
 
-    private Task SetupAsync(DesktopTool tool) => RunOperationAsync(async token =>
+    private Task SetupAsync(DesktopTool tool) => visibleWorkspace is { } workspace
+        ? SetupWorkAsync(tool, workspace) : SetupPersonalAsync(tool);
+
+    private Task SetupPersonalAsync(DesktopTool tool) => RunOperationAsync(async token =>
     {
         await EnsureHomeAsync(token);
         if (!SignedIn)
@@ -34,6 +38,11 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (ToolCardFor(tool)?.Binding is not null && ToolCardFor(tool)?.NeedsRestart == true)
+        {
+            Notify("请先重新打开工具，让上一次配置生效。", InfoBarSeverity.Warning);
+            return;
+        }
         CancelRefresh();
         Feedback.IsOpen = false;
         bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide(restore: false);
@@ -49,7 +58,8 @@ public sealed partial class MainWindow
 
         SetProgress("正在读取配置预览…");
         var context = tool == DesktopTool.Codex ? desktop.ReadCodexContext() : new CodexContext("", "", "");
-        var preview = await desktop.PreviewAsync(new ChangeRequest(tool, key.Id, model, context), token);
+        bool keepModel = model is null && ToolCardFor(tool)?.Binding?.Current.TenantId is not null;
+        var preview = await desktop.PreviewAsync(new ChangeRequest(tool, key.Id, model, context, key.Label, keepModel), token);
         token.ThrowIfCancellationRequested();
         SetProgress(null);
         if (await ConfirmAsync($"接入 {ToolName(tool)}", preview.Description, "确认接入", token))
@@ -94,6 +104,7 @@ public sealed partial class MainWindow
         var result = await desktop.ReadHomeAsync(token);
         token.ThrowIfCancellationRequested();
         home = result;
+        if (workspaceOwner != result.AccountId) ResetWorkspaceState();
         RenderHome();
         SetProgress(null);
     }

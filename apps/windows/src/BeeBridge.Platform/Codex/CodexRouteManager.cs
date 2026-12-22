@@ -11,6 +11,7 @@ public enum CodexRouteSource { Unknown, Official, Other, BeeBridge, OtherBeeBrid
 public sealed record CodexRouteStatus(CodexRouteSource Source, bool CanRestore = false, string? Notice = null)
 {
     public string? ManagedConfig { get; init; }
+    public ToolBindingStatus? WorkspaceBinding { get; init; }
 
     public string Label => Source switch
     {
@@ -27,7 +28,8 @@ public sealed record CodexRouteChange(string Field, string? Before, string? Afte
 public sealed class CodexRoutePreview
 {
     internal CodexRoutePreview(CodexRouteManager owner, string scope, CodexPaths.Target target, string? model,
-        RouteFileEdit snapshot, bool restoring, Guid? binding, IReadOnlyList<CodexRouteChange> changes)
+        RouteFileEdit snapshot, bool restoring, Guid? binding, IReadOnlyList<CodexRouteChange> changes,
+        string provider, bool preserveModel = false, string? fixedModel = null)
     {
         Owner = owner;
         Scope = scope;
@@ -37,29 +39,41 @@ public sealed class CodexRoutePreview
         Restoring = restoring;
         BindingId = binding;
         Changes = changes;
+        Provider = provider;
+        PreserveModel = preserveModel;
+        FixedModel = fixedModel;
     }
 
     public string Target => Context.Config;
     public string Scope { get; }
     public bool Restoring { get; }
+    public string? FixedModel { get; }
+    public bool PreservesOriginalBeeBridge => Provider == CodexRouteManager.IndependentProvider;
     public IReadOnlyList<CodexRouteChange> Changes { get; }
     internal CodexRouteManager Owner { get; }
     internal CodexPaths.Target Context { get; }
     internal string? Model { get; }
     internal RouteFileEdit Snapshot { get; }
     internal Guid? BindingId { get; }
+    internal string Provider { get; }
+    internal bool PreserveModel { get; }
 }
 
 [SupportedOSPlatform("windows")]
 public sealed class CodexRouteManager
 {
     internal const string Gateway = "https://api.beeaicloud.com/v1";
+    internal const string DefaultProvider = "beebridge";
+    internal const string IndependentProvider = "beebridge_desktop";
     private const string Prefix = "codex-";
     private const string OtherChannel = "该 Codex 配置由其他蜂桥安装管理。请通过原安装恢复后重试。";
     private const string MissingHistory = "无法核对现有蜂桥配置的恢复记录。请使用原管理入口恢复。";
     private static readonly Regex SecretLike = new(@"(?:sk-|nap_)[A-Za-z0-9_-]{8,}", RegexOptions.CultureInvariant);
-    private static readonly string[] ProviderPath = ["model_providers", "beebridge"];
-    private static readonly string[] CommandPath = [.. ProviderPath, "auth", "command"];
+    private const string UnverifiedLegacyRoute = "无法安全核对旧 beebridge 的网关、协议、认证方式或当前默认路由，请检查 Codex 配置后重试。";
+    private const string OccupiedAlias = "Codex 已有 beebridge_desktop，无法安全新增蜂桥接入项。";
+    private const string PreserveLegacy = "可保留原 beebridge 配置，并新增独立的 BeeBridge Desktop 接入项。";
+    private static string[] ProviderPath(string provider) => ["model_providers", provider];
+    private static string[] CommandPath(string provider) => [.. ProviderPath(provider), "auth", "command"];
     private readonly RouteTransaction transactions;
     private readonly RouteTransaction? otherChannelTransactions;
     private readonly ISecretStore secrets;
@@ -98,12 +112,26 @@ public sealed class CodexRouteManager
             try
             {
                 paths.ValidateManagement(target);
-                if (active) _ = BuildRestore(scope, target);
-                else if (document.Get(ProviderPath) is not null || source == CodexRouteSource.BeeBridge)
-                    return new(CodexRouteSource.Unknown, Notice: MissingHistory);
+                var route = active ? BuildRestore(scope, target) : null;
+                if (!active)
+                {
+                    if (ReadText(document.Get("model_provider")) == IndependentProvider)
+                        return new(CodexRouteSource.Unknown, Notice: MissingHistory);
+                    if (LegacyBeeBridge(document))
+                    {
+                        CheckAliasAvailable(document);
+                        CheckIndependentProfiles(document, changesModel: false);
+                        return new(source, Notice: PreserveLegacy);
+                    }
+                    if (document.Get(ProviderPath(DefaultProvider)) is not null)
+                        return new(CodexRouteSource.Unknown, Notice: UnverifiedLegacyRoute);
+                    if (source == CodexRouteSource.BeeBridge) return new(CodexRouteSource.Unknown, Notice: MissingHistory);
+                }
                 return new(source, CanRestore: active)
                 {
-                    ManagedConfig = active && source == CodexRouteSource.BeeBridge ? target.Config : null
+                    ManagedConfig = active && source == CodexRouteSource.BeeBridge ? target.Config : null,
+                    WorkspaceBinding = route?.BindingId is Guid id && source == CodexRouteSource.BeeBridge
+                        ? RouteBindings.Inspect(secrets, scope, id) : null
                 };
             }
             catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
@@ -150,20 +178,25 @@ public sealed class CodexRouteManager
         }
     }
 
-    public void ConfirmConnect(CodexRoutePreview preview, string modelKey)
+    public CodexRoutePreview PreviewBinding(CodexContext context)
+    {
+        lock (gate) return BuildConnect(paths.Resolve(context, managing: true), model: null, preserveModel: true);
+    }
+
+    public void ConfirmConnect(CodexRoutePreview preview, string modelKey, ToolWorkspaceBinding? workspace = null)
     {
         CheckPreview(preview, restoring: false);
         if (modelKey is null || modelKey.Length is < 8 or > 2560 || modelKey.Any(c => c is < '!' or > '~'))
             throw new ArgumentException("请选择有效的 Codex 模型 Key。", nameof(modelKey));
         var bareKey = modelKey.StartsWith("sk-", StringComparison.Ordinal) ? modelKey[3..] : modelKey;
-        if (preview.Model is not null && (preview.Model.Contains(modelKey, StringComparison.Ordinal) ||
-            bareKey.Length >= 8 && preview.Model.Contains(bareKey, StringComparison.Ordinal))) throw InvalidModel();
+        if (preview.FixedModel is { } model && (model.Contains(modelKey, StringComparison.Ordinal) ||
+            bareKey.Length >= 8 && model.Contains(bareKey, StringComparison.Ordinal))) throw InvalidModel();
 
         lock (gate)
         {
             using var lease = new ScopeLease(preview.Scope);
             paths.ValidateManagement(preview.Context);
-            var current = BuildConnect(preview.Context, preview.Model);
+            var current = BuildConnect(preview.Context, preview.Model, preview.PreserveModel);
             CheckSnapshot(preview, current);
 
             string helper = NormalizeHelper(verifiedHelperPath());
@@ -172,21 +205,21 @@ public sealed class CodexRouteManager
             var binding = Guid.NewGuid();
             var before = new CodexToml(current.Snapshot.Expected);
             var baseline = new CodexToml(current.Snapshot.Desired);
-            var after = ApplyToml(before, baseline, preview.Model, installedHelperPath, binding, current.BindingId is not null);
-            if (ManagedBinding(new CodexToml(after)) != binding) throw CodexToml.Invalid();
+            var after = ApplyToml(before, baseline, preview.Model, installedHelperPath, binding,
+                current.BindingId is not null, preview.PreserveModel, current.Provider);
+            if (ManagedBinding(new CodexToml(after), current.Provider) != binding) throw CodexToml.Invalid();
             // Creating the user config directory is part of the confirmed operation.
             Directory.CreateDirectory(preview.Context.Home);
             paths.ValidateManagement(preview.Context);
-            string name = Binding(binding);
+            var previous = current.BindingId;
+            bool retainPrevious = workspace is not null || previous is Guid previousId && RouteBindings.HasPrevious(secrets, preview.Scope, previousId);
             try
             {
-                secrets.Write(name, modelKey);
-                if (!string.Equals(secrets.Read(name), modelKey, StringComparison.Ordinal))
-                    throw new IOException("无法核对已保存的 Codex 凭据。");
+                RouteBindings.Write(secrets, preview.Scope, binding, modelKey, workspace, retainPrevious ? previous : null);
             }
             catch
             {
-                TryDiscardUnusedBinding(preview, name);
+                TryDiscardUnusedBinding(preview, binding);
                 throw;
             }
 
@@ -198,10 +231,10 @@ public sealed class CodexRouteManager
             }
             catch
             {
-                TryDiscardUnusedBinding(preview, name);
+                TryDiscardUnusedBinding(preview, binding);
                 throw;
             }
-            if (current.BindingId is Guid previous) secrets.Delete(Binding(previous));
+            if (!retainPrevious && previous is Guid oldBinding) RouteBindings.Delete(secrets, oldBinding);
         }
     }
 
@@ -228,11 +261,11 @@ public sealed class CodexRouteManager
             var current = BuildRestore(preview.Scope, preview.Context);
             CheckSnapshot(preview, current);
             transactions.Restore(preview.Scope, [current.Snapshot], MergeFor(preview.Scope));
-            if (current.BindingId is Guid binding) secrets.Delete(Binding(binding));
+            if (current.BindingId is Guid binding) RouteBindings.DeleteChain(secrets, preview.Scope, binding);
         }
     }
 
-    private CodexRoutePreview BuildConnect(CodexPaths.Target target, string? model)
+    private CodexRoutePreview BuildConnect(CodexPaths.Target target, string? model, bool preserveModel = false)
     {
         string scope = ScopeFor(target.Config);
         var bytes = CodexPaths.ReadConfig(target.Config);
@@ -240,25 +273,41 @@ public sealed class CodexRouteManager
         CheckProfile(document);
         if (OtherHelper(document) || OtherChannelOwns(scope)) throw new InvalidOperationException(OtherChannel);
         Guid? binding = null;
+        string provider = DefaultProvider;
         var snapshot = new RouteFileEdit(target.Config, bytes, bytes);
+        var source = Source(document);
         if (ActiveScopes().Contains(scope, StringComparer.Ordinal))
         {
             snapshot = RestoreEdit(scope, target, requireSettled: true);
             if (!RouteTransaction.Equal(snapshot.Expected, bytes)) throw new RouteConflictException();
-            binding = ManagedBinding(document) ?? throw new InvalidOperationException(MissingHistory);
+            provider = RecoveryProvider(new CodexToml(snapshot.Desired));
+            binding = ManagedBinding(document, provider) ?? throw new InvalidOperationException(MissingHistory);
         }
-        var source = Source(document);
-        if (binding is null && (document.Get(ProviderPath) is not null || source == CodexRouteSource.BeeBridge))
+        else if (LegacyBeeBridge(document))
+        {
+            CheckAliasAvailable(document);
+            provider = IndependentProvider;
+            var observed = transactions.ReadConfigSnapshot(target.Config);
+            if (!RouteTransaction.Equal(observed.Version.Bytes, bytes)) throw new RouteConflictException();
+            snapshot = snapshot with { ExpectedSnapshot = observed };
+        }
+        else if (document.Get(ProviderPath(DefaultProvider)) is not null)
+            throw new InvalidOperationException(UnverifiedLegacyRoute);
+        else if (source == CodexRouteSource.BeeBridge || ReadText(document.Get("model_provider")) == IndependentProvider)
             throw new InvalidOperationException(MissingHistory);
         if (source == CodexRouteSource.Unknown)
             throw new InvalidOperationException("当前 Codex 路由不明确，请检查配置后重试。");
         var original = new CodexToml(snapshot.Desired);
-        // Use the fixed path and a throwaway binding to validate the exact edit shape without accessing the helper or vault.
-        var prospective = new CodexToml(ApplyToml(document, original, model, installedHelperPath, Guid.Empty, binding is not null));
-        if (ReadText(prospective.Get("model_provider")) != "beebridge" || ReadText(prospective.Get(CommandPath)) != installedHelperPath)
+        // Validate the edit shape without accessing the helper or credentials.
+        var prospective = new CodexToml(ApplyToml(document, original, model, installedHelperPath, Guid.Empty,
+            binding is not null, preserveModel, provider));
+        if (provider == IndependentProvider)
+            CheckIndependentProfiles(document, !CodexToml.SameValue(document.Get("model"), prospective.Get("model")));
+        if (ReadText(prospective.Get("model_provider")) != provider || ReadText(prospective.Get(CommandPath(provider))) != installedHelperPath)
             throw CodexToml.Invalid();
         return new(this, scope, target, model, snapshot, restoring: false,
-            binding, Changes(document, prospective, rotatesCredential: binding is not null));
+            binding, Changes(document, prospective, provider, rotatesCredential: binding is not null), provider, preserveModel,
+            ReadText(prospective.Get("model")));
     }
 
     private CodexRoutePreview BuildRestore(string scope, CodexPaths.Target? target)
@@ -276,12 +325,13 @@ public sealed class CodexRouteManager
         var after = new CodexToml(edit.Desired);
         CheckProfile(before);
         if (OtherHelper(before) || OtherChannelOwns(scope)) throw new InvalidOperationException(OtherChannel);
-        if (after.Get(ProviderPath) is not null || Source(after) is CodexRouteSource.BeeBridge or CodexRouteSource.Unknown)
-            throw new InvalidOperationException(MissingHistory);
-        var binding = ManagedBinding(before);
+        string provider = RecoveryProvider(after);
         // A prepared operation may be recovered when the file still equals the original.
-        if (binding is null && !RouteTransaction.Equal(edit.Expected, edit.Desired)) throw new InvalidOperationException(MissingHistory);
-        return new(this, scope, target, null, edit, restoring: true, binding, Changes(before, after, rotatesCredential: false));
+        Guid? binding = null;
+        if (!RouteTransaction.Equal(edit.Expected, edit.Desired))
+            binding = ManagedBinding(before, provider) ?? throw new InvalidOperationException(MissingHistory);
+        return new(this, scope, target, null, edit, restoring: true, binding,
+            Changes(before, after, provider, rotatesCredential: false), provider);
     }
 
     private RouteFileEdit RestoreEdit(string scope, CodexPaths.Target? target, bool requireSettled = false)
@@ -311,24 +361,25 @@ public sealed class CodexRouteManager
         if (applied is null || current is null) return false;
         var recorded = new CodexToml(applied);
         var live = new CodexToml(current);
-        if (!CodexToml.SameValue(recorded.Get("model_provider"), live.Get("model_provider")) ||
-            !CodexToml.SameValue(recorded.Get(ProviderPath), live.Get(ProviderPath)) || ManagedBinding(recorded) is null)
-            return false;
-
         var original = new CodexToml(baseline);
+        string provider = RecoveryProvider(original);
+        var path = ProviderPath(provider);
+        if (!CodexToml.SameValue(recorded.Get("model_provider"), live.Get("model_provider")) ||
+            !CodexToml.SameValue(recorded.Get(path), live.Get(path)) || ManagedBinding(recorded, provider) is null)
+            return false;
         // Existing journals describe model ownership through the change made at connection time.
         var appliedModel = recorded.Get("model");
         bool managedModel = !CodexToml.SameValue(original.Get("model"), appliedModel);
         if (managedModel && !CodexToml.SameValue(appliedModel, live.Get("model"))) return false;
+        if (provider == IndependentProvider) CheckIndependentProfiles(live, managedModel);
 
         var editor = new CodexRouteTomlEditor(live);
         editor.RestoreRootString("model_provider", original);
         if (managedModel) editor.RestoreRootString("model", original);
-        editor.RemoveProvider(hadProviders: original.Get("model_providers") is not null);
+        editor.RemoveProvider(provider, hadProviders: original.Get("model_providers") is not null);
         byte[] merged = editor.Finish();
         var result = new CodexToml(merged);
-        if (result.Get(ProviderPath) is not null || Source(result) is CodexRouteSource.BeeBridge or CodexRouteSource.Unknown)
-            return false;
+        if (RecoveryProvider(result) != provider) return false;
         restored = baseline is null && string.IsNullOrWhiteSpace(result.Text) ? null : merged;
         return true;
     }
@@ -341,22 +392,24 @@ public sealed class CodexRouteManager
         return Prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized))).ToLowerInvariant();
     }
 
-    private bool OtherHelper(CodexToml document)
-    {
-        var command = ReadText(document.Get(CommandPath));
-        return command is not null && !CodexPaths.SamePath(NormalizeCommand(command), installedHelperPath);
-    }
+    private bool OtherHelper(CodexToml document) => IsForeignHelper(document, DefaultProvider) ||
+        ReadText(document.Get("model_provider")) == IndependentProvider && IsForeignHelper(document, IndependentProvider);
 
-    private Guid? ManagedBinding(CodexToml document)
+    private bool IsForeignHelper(CodexToml document, string provider) =>
+        ReadText(document.Get(CommandPath(provider))) is string command &&
+        !CodexPaths.SamePath(NormalizeCommand(command), installedHelperPath);
+
+    private Guid? ManagedBinding(CodexToml document, string providerName)
     {
-        var provider = document.Get(ProviderPath);
+        var provider = document.Get(ProviderPath(providerName));
         if (provider is null) return null;
         var auth = provider.Children.GetValueOrDefault("auth");
-        if (ReadText(document.Get("model_provider")) != "beebridge" || !provider.IsTable || provider.Children.Count != 4 ||
-            ReadText(provider.Children.GetValueOrDefault("name")) != "BeeBridge" ||
+        string name = providerName == IndependentProvider ? "BeeBridge Desktop" : "BeeBridge";
+        if (ReadText(document.Get("model_provider")) != providerName || !provider.IsTable || provider.Children.Count != 4 ||
+            ReadText(provider.Children.GetValueOrDefault("name")) != name ||
             ReadText(provider.Children.GetValueOrDefault("base_url")) != Gateway ||
             ReadText(provider.Children.GetValueOrDefault("wire_api")) != "responses" || auth is null ||
-            !auth.IsTable || auth.Children.Count != 4 || !CodexPaths.SamePath(NormalizeCommand(ReadText(document.Get(CommandPath))), installedHelperPath) ||
+            !auth.IsTable || auth.Children.Count != 4 || !CodexPaths.SamePath(NormalizeCommand(ReadText(document.Get(CommandPath(providerName)))), installedHelperPath) ||
             auth.Children.GetValueOrDefault("timeout_ms")?.Value is not 5000L ||
             auth.Children.GetValueOrDefault("refresh_interval_ms")?.Value is not 0L ||
             auth.Children.GetValueOrDefault("args")?.Value is not IReadOnlyList<CodexToml.Node> { Count: 3 } args ||
@@ -366,9 +419,7 @@ public sealed class CodexRouteManager
         return id;
     }
 
-    private static string Binding(Guid id) => $"route/{id:D}";
-
-    private void TryDiscardUnusedBinding(CodexRoutePreview preview, string name)
+    private void TryDiscardUnusedBinding(CodexRoutePreview preview, Guid binding)
     {
         try
         {
@@ -376,7 +427,7 @@ public sealed class CodexRouteManager
             if (!RouteTransaction.Equal(CodexPaths.ReadConfig(preview.Target), preview.Snapshot.Expected)) return;
             if (ActiveScopes().Contains(preview.Scope, StringComparer.Ordinal) &&
                 !RouteTransaction.Equal(RestoreEdit(preview.Scope, preview.Context).Expected, preview.Snapshot.Expected)) return;
-            secrets.Delete(name);
+            RouteBindings.Delete(secrets, binding);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -392,7 +443,8 @@ public sealed class CodexRouteManager
 
     private static void CheckSnapshot(CodexRoutePreview preview, CodexRoutePreview current)
     {
-        if (preview.BindingId != current.BindingId || !RouteTransaction.Equal(preview.Snapshot.Expected, current.Snapshot.Expected) ||
+        if (preview.Provider != current.Provider || preview.BindingId != current.BindingId ||
+            !RouteTransaction.Equal(preview.Snapshot.Expected, current.Snapshot.Expected) ||
             !RouteTransaction.Equal(preview.Snapshot.Desired, current.Snapshot.Desired)) throw new RouteConflictException();
         if (preview.Snapshot.ExpectedSnapshot is { } reviewed)
         {
@@ -446,9 +498,75 @@ public sealed class CodexRouteManager
             throw new InvalidOperationException("Codex 用户配置选择了命名 Profile。请先取消该设置。");
     }
 
+    internal static void CheckIndependentProfiles(CodexToml document, bool changesModel)
+    {
+        if (document.Get("profiles") is not { } profiles) return;
+        if (!profiles.IsTable) throw CodexToml.Invalid();
+        foreach (var profile in profiles.Children.Values)
+        {
+            string? provider = ReadText(profile.Children.GetValueOrDefault("model_provider"));
+            if (!profile.IsTable || string.IsNullOrWhiteSpace(provider) || provider == IndependentProvider ||
+                changesModel && string.IsNullOrWhiteSpace(ReadText(profile.Children.GetValueOrDefault("model"))))
+                throw new InvalidOperationException("独立接入会影响 Codex Profile 继承的设置。请先核对 Profile 的服务商和模型。");
+        }
+    }
+
+    internal static bool LegacyBeeBridge(CodexToml document)
+    {
+        if (document.Get(ProviderPath(DefaultProvider)) is not { IsTable: true } provider) return false;
+        var value = ReadText(provider.Children.GetValueOrDefault("base_url"));
+        if (value is null || !Regex.IsMatch(value, @"\A(?i:https://api\.beeaicloud\.com)(?::443)?/v1/?\z", RegexOptions.CultureInvariant) ||
+            ReadText(provider.Children.GetValueOrDefault("wire_api")) is not (null or "responses") || !HasCompatibleLegacyAuth(provider)) return false;
+        var active = Source(document, requireSafeEndpoint: true);
+        return active is CodexRouteSource.Official or CodexRouteSource.Other ||
+            active == CodexRouteSource.BeeBridge && ReadText(document.Get("model_provider")) == DefaultProvider;
+    }
+
+    private static bool HasCompatibleLegacyAuth(CodexToml.Node provider)
+    {
+        var fields = provider.Children;
+        var modes = new[] { "auth", "env_key", "experimental_bearer_token", "aws", "gcp", "gateway_oauth" }
+            .Where(fields.ContainsKey).ToArray();
+        if (modes.Length > 1 || fields.TryGetValue("requires_openai_auth", out var account) &&
+            (account.Value is not bool || account.Value is true && modes.Length != 0)) return false;
+        foreach (var name in new[] { "http_headers", "env_http_headers" })
+        {
+            if (fields.GetValueOrDefault(name) is { } headers && (!headers.IsTable ||
+                headers.Children.Keys.Any(key => string.Equals(key, "Authorization", StringComparison.OrdinalIgnoreCase)))) return false;
+        }
+        return modes.FirstOrDefault() switch
+        {
+            null => true,
+            "env_key" or "experimental_bearer_token" => fields[modes[0]].Value is string value &&
+                !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl),
+            "auth" => fields["auth"] is { IsTable: true } helper &&
+                helper.Children.GetValueOrDefault("command")?.Value is string command && NormalizeCommand(command) is not null &&
+                (helper.Children.GetValueOrDefault("args") is null ||
+                    helper.Children["args"].Value is IReadOnlyList<CodexToml.Node> args && args.All(arg => arg.Value is string)),
+            _ => false
+        };
+    }
+
+    private static void CheckAliasAvailable(CodexToml document)
+    {
+        if (document.Get(ProviderPath(IndependentProvider)) is not null) throw new InvalidOperationException(OccupiedAlias);
+    }
+
+    private static string RecoveryProvider(CodexToml baseline)
+    {
+        if (LegacyBeeBridge(baseline))
+        {
+            CheckAliasAvailable(baseline);
+            return IndependentProvider;
+        }
+        if (baseline.Get(ProviderPath(DefaultProvider)) is not null || Source(baseline) is CodexRouteSource.BeeBridge or CodexRouteSource.Unknown)
+            throw new InvalidOperationException(MissingHistory);
+        return DefaultProvider;
+    }
+
     private static string? ReadText(CodexToml.Node? node) => node is null ? null : node.Value as string ?? throw CodexToml.Invalid();
 
-    private static CodexRouteSource Source(CodexToml document)
+    private static CodexRouteSource Source(CodexToml document, bool requireSafeEndpoint = false)
     {
         _ = ReadText(document.Get("model"));
         var providers = document.Get("model_providers");
@@ -458,7 +576,7 @@ public sealed class CodexRouteManager
         {
             if (providers?.Children.ContainsKey("openai") == true) return CodexRouteSource.Unknown;
             var endpoints = new[] { "openai_base_url", "chatgpt_base_url" }.Select(key => ReadText(document.Get(key)))
-                .Where(value => value is not null).Select(value => Endpoint(value!)).ToArray();
+                .Where(value => value is not null).Select(value => Endpoint(value!, requireSafeEndpoint)).ToArray();
             if (endpoints.Contains(CodexRouteSource.Unknown) ||
                 endpoints.Contains(CodexRouteSource.BeeBridge) && endpoints.Contains(CodexRouteSource.Other)) return CodexRouteSource.Unknown;
             if (endpoints.Contains(CodexRouteSource.BeeBridge)) return CodexRouteSource.BeeBridge;
@@ -466,14 +584,16 @@ public sealed class CodexRouteManager
         }
         var custom = providers?.Children.GetValueOrDefault(provider);
         if (custom?.IsTable == true && ReadText(custom.Children.GetValueOrDefault("base_url")) is string baseUrl)
-            return Endpoint(baseUrl);
+            return Endpoint(baseUrl, requireSafeEndpoint);
         return provider is "ollama" or "lmstudio" or "ollama-chat" ? CodexRouteSource.Other : CodexRouteSource.Unknown;
     }
 
-    private static CodexRouteSource Endpoint(string value)
+    private static CodexRouteSource Endpoint(string value, bool requireSafeEndpoint)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Host.Length == 0 || uri.Scheme is not ("https" or "http"))
             return CodexRouteSource.Unknown;
+        if (requireSafeEndpoint && (uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            uri.Scheme == "http" && !uri.IsLoopback)) return CodexRouteSource.Unknown;
         if (uri.Host == "api.beeaicloud.com") return CodexRouteSource.BeeBridge;
         if (uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0)
         {
@@ -485,28 +605,30 @@ public sealed class CodexRouteManager
         return CodexRouteSource.Other;
     }
 
-    private static byte[] ApplyToml(CodexToml before, CodexToml baseline, string? model, string helper, Guid binding, bool active)
+    private static byte[] ApplyToml(CodexToml before, CodexToml baseline, string? model, string helper, Guid binding,
+        bool active, bool preserveModel, string provider)
     {
         var editor = new CodexRouteTomlEditor(before);
         if (model is not null) editor.RootString("model", model);
-        else if (active) editor.RestoreRootString("model", baseline);
-        editor.RootString("model_provider", "beebridge");
+        else if (active && !preserveModel) editor.RestoreRootString("model", baseline);
+        editor.RootString("model_provider", provider);
         string args = $"[\"credential\", \"--id\", \"{binding:D}\"]";
         if (active)
         {
-            editor.Replace(before.Get(CommandPath)!, CodexToml.Quote(helper));
-            editor.Replace(before.Get([.. ProviderPath, "auth", "args"])!, args);
+            editor.Replace(before.Get(CommandPath(provider))!, CodexToml.Quote(helper));
+            editor.Replace(before.Get([.. ProviderPath(provider), "auth", "args"])!, args);
         }
-        else editor.AddProvider(helper, args);
+        else editor.AddProvider(helper, args, provider);
         return editor.Finish();
     }
 
-    private static IReadOnlyList<CodexRouteChange> Changes(CodexToml before, CodexToml after, bool rotatesCredential)
+    private static IReadOnlyList<CodexRouteChange> Changes(CodexToml before, CodexToml after, string provider, bool rotatesCredential)
     {
         var changes = new List<CodexRouteChange>();
-        string[][] fields = [["model_provider"], ["model"], [.. ProviderPath, "name"], [.. ProviderPath, "base_url"],
-            [.. ProviderPath, "wire_api"], CommandPath, [.. ProviderPath, "auth", "args"],
-            [.. ProviderPath, "auth", "timeout_ms"], [.. ProviderPath, "auth", "refresh_interval_ms"]];
+        var path = ProviderPath(provider);
+        string[][] fields = [["model_provider"], ["model"], [.. path, "name"], [.. path, "base_url"],
+            [.. path, "wire_api"], CommandPath(provider), [.. path, "auth", "args"],
+            [.. path, "auth", "timeout_ms"], [.. path, "auth", "refresh_interval_ms"]];
         foreach (var field in fields)
         {
             string? oldValue = Display(before.Get(field));
