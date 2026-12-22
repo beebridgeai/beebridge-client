@@ -4,7 +4,7 @@
 
 ## 项目概况
 
-蜂桥（BeeBridge）桌面客户端在 macOS 使用窗口与菜单栏，在 Windows 使用 WinUI 3 窗口与系统托盘。它把 Codex 和 Claude Desktop 接入蜂桥模型网关（`https://api.beeaicloud.com`），显示账户余额和用量，也能把工具恢复到原来的配置。
+蜂桥（BeeBridge）桌面客户端在 macOS 使用窗口与菜单栏，在 Windows 使用 WinUI 3 窗口与系统托盘。它把 Codex、Claude Desktop 和 WorkBuddy 接入蜂桥模型网关（`https://api.beeaicloud.com`），显示账户余额和用量，也能把工具恢复到原来的配置。
 
 - `apps/macos/BeeBridge/` 使用 SwiftUI（macOS 14+）。`apps/windows/` 使用 C# / .NET 10 / WinUI 3，面向 Windows 10 21H1 及以上的 x64 设备和 Windows 11 ARM64 设备。Windows 工程、测试与安装器的入口见 `apps/windows/README.md`。
 - 账户授权、接口和用量口径维护在 `docs/client-contract.md`。改 OAuth、接口调用或用量显示之前先读这份文档。
@@ -100,6 +100,11 @@ apps/macos/BeeBridge/release/test.sh                    # 发布脚本自身的�
 - 默认由 Claude Desktop 启动时请求网关的 `/v1/models` 自动发现模型，也可以显式固定一个模型。
 - Claude Desktop 完全退出并重新打开后，新配置才会生效。
 
+### WorkBuddy 桌面版
+
+- `WorkBuddyModelLibrary` 单独维护个人版 `~/.workbuddy/models.json` 中的一组自定义模型记录，使用 `RouteDirectory` 做文件核对和替换。加密恢复记录位于 `BeeBridge/Desktop/WorkBuddy/`。Windows 的 `WorkBuddyService` 使用平台的 `RouteTransaction`。
+- 仅在版本、路径和文件结构均符合条件且用户确认后写入。模型文件包含明文 Key。「全选」同时勾选模型和工具调用，跳过手动添加的同名条目。写入和恢复前核对每一条受管记录，冲突时整批停止。build 25 兼容旧版单模型记录。状态显示「官方默认」或已核对的蜂桥模型数量，当前会话的模型由 WorkBuddy 用户选择。
+
 ### 账户（`Sources/Desktop/Account/`）
 
 - `AccountOAuth` 和 `AccountOAuthLoopback` 负责授权：打开系统浏览器，用 S256 PKCE，回调到随机端口的 IPv4 回环地址 `/beebridge/callback`。客户端 ID 是 `beebridge-macos`，scope 为 `profile:read usage:read api_key:read api_key:reveal`。授权结果是 PAT（`native_pat` 模式）。PAT 过期或被撤销后，由用户重新连接。
@@ -119,7 +124,7 @@ apps/macos/BeeBridge/release/test.sh                    # 发布脚本自身的�
 
 ### 安装与启动（`Sources/Desktop/Install/`）
 
-`DesktopInstaller` 分别检测 Codex 桌面 App、Codex CLI 和 `Claude.app`。连接中心和菜单栏的安装与打开主操作使用桌面 App 检测结果。显式的终端入口使用 CLI 检测结果及所选配置目录、项目和 Profile。用户选择打开后才请求系统执行评估。
+`DesktopInstaller` 分别检测 Codex 桌面 App、Codex CLI、`Claude.app` 和 `WorkBuddy.app`。连接中心和菜单栏的安装与打开主操作使用桌面 App 检测结果。显式的终端入口使用 CLI 检测结果及所选配置目录、项目和 Profile。用户选择打开后才请求系统执行评估。
 
 ## 本机数据位置
 

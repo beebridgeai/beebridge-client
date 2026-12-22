@@ -1,6 +1,6 @@
 # BeeBridge 客户端
 
-蜂桥桌面客户端支持 macOS 和 Windows。你可以在连接中心安装和打开 Codex、Claude Desktop，分别为它们接入蜂桥或恢复原配置，也可以查看钱包余额和近 7 天消费。
+蜂桥桌面客户端支持 macOS 和 Windows。你可以在连接中心安装和打开 Codex、Claude Desktop 和 WorkBuddy，分别为它们接入蜂桥或恢复原配置，也可以查看钱包余额和近 7 天消费。
 
 ## 下载与安装
 
@@ -34,10 +34,10 @@
 
 ## 接入和恢复工具配置
 
-1. 在连接中心找到 Codex 或 Claude Desktop。尚未安装时点击「下载安装」。Windows 用户也可以点击「选择本地安装包」，使用与本机架构匹配的官方 MSIX 文件。
+1. 在「连接中心 → 本机工具」找到目标应用，尚未安装时点击「下载安装」。Windows 本地安装支持 Codex、Claude 的官方 MSIX 和 WorkBuddy 指定版本的 x64 用户安装包。
 2. 如果工具已运行，先保存工作并完全退出。Windows 上请检查系统托盘，Codex 可能显示为 ChatGPT。
 3. 在工具右侧选择「管理配置 → 接入蜂桥」。Windows 会预选第一个可用的 API Key，你也可以改选其他 Key。核对 Key 和配置后，按提示完成接入。
-4. 点击「打开 Codex」或「打开 Claude」按当前配置启动。也可以从 macOS 菜单栏或 Windows 系统托盘打开工具。
+4. 点击对应的「打开」按钮启动应用。WorkBuddy 还需在对话中选择蜂桥模型。也可以从 macOS 菜单栏或 Windows 系统托盘打开工具。
 
 断开蜂桥账户后，已接入的工具仍可继续使用原先选定的 Key。要切回接入前的服务，请在该工具的「管理配置」中选择「恢复原配置」（macOS）或「恢复配置」（Windows），核对恢复目标后确认。
 
@@ -64,6 +64,18 @@
 **macOS** · 近 24 小时、今天和昨天的消费趋势按小时显示，近 7 天和近 30 天按日显示。
 
 ![账户用量概览和按日显示的用量热力图](docs/screenshots/account-usage.png)
+
+### WorkBuddy 国内个人版
+
+未接入时，连接中心显示「官方默认」。应用配置后显示「已配置 N 个蜂桥模型」，只统计蜂桥管理并核对通过的模型。
+
+安装后先在 WorkBuddy 中完成登录。蜂桥 API Key 用于模型调用，WorkBuddy 仍显示自己登录的账号。随后在蜂桥中选择「管理配置 → 接入蜂桥」，选择一个 API Key，勾选多个对话模型或点「全选」。「全选」会同时勾选工具调用，并跳过与手动配置同名的模型。对不支持工具调用的模型，可单独取消该选项。确认使用个人版默认文件后再应用。
+
+再次配置时选择「管理配置 → 更换 API Key 或模型」。所有勾选项共用所选 Key。取消勾选后应用会移除对应的蜂桥模型，换 Key 时请核对新 Key 无权使用的模型。「恢复配置」会移除所有由蜂桥管理的模型。
+
+**WorkBuddy 的模型文件会明文保存所选 Key。** 请勿分享该文件。添加后在 WorkBuddy 对话框的「自定义模型」中选择带蜂桥名称的目标模型。已有会话和辅助任务不会自动切换。使用模型可能产生蜂桥费用。
+
+无法确认版本或目录时，打开「查看配置步骤」，按 [WorkBuddy 模型配置说明](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) 添加自定义模型，接口填写 `https://api.beeaicloud.com/v1/chat/completions`。蜂桥只恢复自己写入且仍能核对的条目。自行添加的模型请在 WorkBuddy 内删除。
 
 ### Claude Desktop Gateway
 

@@ -29,6 +29,8 @@ struct DesktopSheetView: View {
             DesktopConflictSheet(store: store, tool: tool)
         case .install(let target):
             DesktopInstallSheet(store: store, target: target)
+        case .workBuddy, .workBuddyGuide, .workBuddyRestore:
+            WorkBuddySheet(store: store, sheet: sheet)
         case .claudeDesktopGateway:
             DesktopClaudeGatewaySheet(store: store)
         case .claudeDesktopRestore:
@@ -45,9 +47,10 @@ struct DesktopSheetView: View {
 }
 
 @MainActor
-private struct DesktopModal<Mark: View, Content: View, Actions: View>: View {
+struct DesktopModal<Mark: View, Content: View, Actions: View>: View {
     let title: String
     let subtitle: String
+    var contentHeight: CGFloat = 284
     @ViewBuilder var mark: () -> Mark
     @ViewBuilder var content: () -> Content
     @ViewBuilder var actions: () -> Actions
@@ -67,7 +70,7 @@ private struct DesktopModal<Mark: View, Content: View, Actions: View>: View {
                     content().frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .frame(maxHeight: 284)
+            .frame(maxHeight: contentHeight)
             HStack(spacing: 9) {
                 Spacer(minLength: 0)
                 actions()
@@ -838,6 +841,34 @@ private struct DesktopConflictSheet: View {
     }
 }
 
+struct DesktopDownloadProgress: View {
+    let progress: InstallerDownloadProgress
+
+    private func size(_ bytes: Int64) -> String {
+        String(format: "%.1f MB", Double(bytes) / 1_000_000)
+    }
+
+    var body: some View {
+        let received = size(progress.receivedBytes)
+        let total = progress.totalBytes.map { " / " + size($0) } ?? ""
+        VStack(spacing: 6) {
+            HStack {
+                Text("已下载 \(received)\(total)").foregroundStyle(DesktopPalette.mutedInk)
+                Spacer()
+                if let percent = progress.percent {
+                    Text("\(percent)%").fontWeight(.semibold).foregroundStyle(DesktopPalette.ink)
+                }
+            }
+            .font(.callout).monospacedDigit()
+            ProgressView(value: progress.fractionCompleted)
+                .progressViewStyle(.linear)
+                .tint(DesktopPalette.goldBarSelected)
+                .accessibilityLabel("下载进度")
+                .accessibilityIdentifier("installer.download.progress")
+        }
+    }
+}
+
 @MainActor
 private struct DesktopInstallSheet: View {
     @ObservedObject var store: DesktopStore
@@ -846,30 +877,38 @@ private struct DesktopInstallSheet: View {
     var body: some View {
         let state = store.installState(target)
         DesktopModal(title: title(state), subtitle: subtitle(state)) {
-            DesktopMark(tool: target.tool, size: 43)
+            if target == .workBuddy { WorkBuddyMark(size: 43) }
+            else { DesktopMark(tool: target.tool, size: 43) }
         } content: {
             VStack(alignment: .leading, spacing: 12) {
                 if !state.installationUnverified {
-                    let source = target == .claudeApp ? "Anthropic · 磁盘映像" : target.tool.installerLabel
+                    let source = target == .claudeApp ? "Anthropic · 磁盘映像" : (target.tool?.installerLabel ?? "腾讯 · 磁盘映像")
                     DesktopDetails(rows: [("安装来源", source), ("适用系统", "macOS")])
                 }
                 if !state.busy {
                     if target == .claudeApp, state.installed == false {
                         Link("前往 Claude 官方下载页", destination: DesktopInstaller.claudeAppInstallURL)
                             .font(.callout)
-                    } else if state.canInstall || state.installationUnverified {
-                        Link("打开官方安装说明", destination: DesktopInstaller.officialInstallURL(for: target.tool))
+                    } else if target == .workBuddy, state.installed == false {
+                        Link("前往 WorkBuddy 官方下载页", destination: InstallerSources.workBuddyPage)
+                            .font(.callout)
+                    } else if let tool = target.tool, state.canInstall || state.installationUnverified {
+                        Link("打开官方安装说明", destination: DesktopInstaller.officialInstallURL(for: tool))
                             .font(.callout)
                     }
                 }
-                if state.busy {
+                if let progress = state.downloadProgress {
+                    DesktopDownloadProgress(progress: progress)
+                } else if state.busy {
                     ProgressView().accessibilityLabel("正在准备 \(target.name) 安装程序")
                 }
                 if target == .tool(.codex), state.installationUnverified, state.restoreDestination != nil {
                     Button("核对原配置…") { store.openConflict(.codex) }
                         .buttonStyle(.link)
                 }
-                if !state.installationDetail.isEmpty {
+                if state.downloadProgress != nil {
+                    DesktopInlineNotice(text: "返回列表后下载会继续，可点击「安装进度」查看。", symbol: "info.circle")
+                } else if !state.installationDetail.isEmpty {
                     DesktopInlineNotice(text: state.installationDetail, symbol: state.busy || state.installPending || state.installed == true
                                         ? "info.circle" : "exclamationmark.triangle")
                 }
@@ -898,7 +937,7 @@ private struct DesktopInstallSheet: View {
                         .buttonStyle(DesktopActionStyle(emphasis: .primary))
                         .keyboardShortcut(.defaultAction)
                 } else if state.canInstall && !state.busy {
-                    if target == .claudeApp {
+                    if target == .claudeApp || target == .workBuddy {
                         Button("重新检测") { store.detectInstallation(target) }
                             .buttonStyle(DesktopActionStyle())
                     }
@@ -913,6 +952,7 @@ private struct DesktopInstallSheet: View {
     private func title(_ state: DesktopToolState) -> String {
         if state.installed == true { return "\(target.name) 已安装" }
         if state.installationUnverified { return "\(target.name) 安装待核验" }
+        if state.downloadProgress != nil { return "正在下载 \(target.name)" }
         if state.busy { return "正在准备 \(target.name) 安装" }
         if state.installPending { return "等待 \(target.name) 安装完成" }
         return "安装 \(target.name)"
@@ -923,6 +963,7 @@ private struct DesktopInstallSheet: View {
             return "可在连接中心或菜单栏选择打开方式。"
         }
         if state.installationUnverified { return "请检查本机安装后重新检测。" }
+        if state.downloadProgress != nil { return "下载完成后将自动验证磁盘映像和应用签名。" }
         if state.awaitingExternalInstall {
             return "请在磁盘映像中将 \(target.name) 拖入「应用程序」。"
         }

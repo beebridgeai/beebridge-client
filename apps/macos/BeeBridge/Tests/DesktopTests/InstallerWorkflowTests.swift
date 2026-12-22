@@ -4,6 +4,64 @@ import XCTest
 @testable import BeeBridgeDesktop
 
 final class InstallerWorkflowTests: XCTestCase {
+    func testTransportReportsReceivedBytesWithServerPinnedOrUnknownLength() async throws {
+        let fixture = try InstallerFixture(temporaryDirectory: URL(fileURLWithPath: "/private/tmp"))
+        defer { fixture.remove() }
+        for name in ["sized", "pinned", "unknown"] {
+            let source = InstallerDownload(url: URL(string: "https://installer.invalid/\(name)")!,
+                                           contentTypes: ["application/octet-stream"], byteLimit: 200_000,
+                                           exactSize: name == "pinned" ? 131_072 : nil)
+            let target = fixture.home.appendingPathComponent(name)
+            let events = InstallerTrace<InstallerDownloadProgress>()
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [InstallerChunkProtocol.self]
+            try await InstallerTransport.download(source, to: target, configuration: configuration) { events.append($0) }
+            let first = try XCTUnwrap(events.values.first)
+            XCTAssertEqual(first.receivedBytes, 65_536)
+            XCTAssertEqual(first.totalBytes, name == "unknown" ? nil : 131_072)
+            XCTAssertEqual(first.fractionCompleted, name == "unknown" ? nil : 0.5)
+            XCTAssertEqual(first.percent, name == "unknown" ? nil : 50)
+            if name != "unknown" { XCTAssertEqual(events.values.last?.percent, 100) }
+            XCTAssertEqual(try Data(contentsOf: target).count, 131_072)
+        }
+    }
+
+    func testTransportRejectsTruncatedImageWithoutContentLength() async throws {
+        let fixture = try InstallerFixture(temporaryDirectory: URL(fileURLWithPath: "/private/tmp"))
+        defer { fixture.remove() }
+        let source = InstallerDownload(url: URL(string: "https://installer.invalid/truncated")!,
+                                       contentTypes: ["application/octet-stream"], byteLimit: 200_000, exactSize: 150_000)
+        let target = fixture.home.appendingPathComponent("truncated")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [InstallerChunkProtocol.self]
+        do {
+            try await InstallerTransport.download(source, to: target, configuration: configuration) { _ in }
+            XCTFail("Truncated download succeeded")
+        } catch InstallerError.invalidDownload {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+
+    func testTransportCancellationDuringDownloadDoesNotPublishFile() async throws {
+        let fixture = try InstallerFixture(temporaryDirectory: URL(fileURLWithPath: "/private/tmp"))
+        defer { fixture.remove() }
+        let source = InstallerDownload(url: URL(string: "https://installer.invalid/paused")!,
+                                       contentTypes: ["application/octet-stream"], byteLimit: 200_000)
+        let target = fixture.home.appendingPathComponent("cancelled")
+        let started = expectation(description: "First chunk received")
+        let task = Task {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [InstallerChunkProtocol.self]
+            try await InstallerTransport.download(source, to: target, configuration: configuration) { _ in started.fulfill() }
+        }
+        await fulfillment(of: [started], timeout: 3)
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Cancelled download succeeded")
+        } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+
     func testExistingCodexCLIDoesNotBlockVerifiedDesktopDownloadOrCountAsInstalledApp() async throws {
         for architecture in InstallerArchitecture.allCases {
             let fixture = try InstallerFixture(architecture)
@@ -17,7 +75,7 @@ final class InstallerWorkflowTests: XCTestCase {
                 XCTAssertEqual(asset.url.host, "persistent.oaistatic.com")
                 XCTAssertEqual(asset.url.path, "/codex-app-prod/\(expected)")
                 trace.append("download")
-                progress(0.5)
+                progress(.init(receivedBytes: 1, totalBytes: 2))
                 try Data("fixture disk image".utf8).write(to: destination)
             }
             dependencies.validateDiskImage = { url, identity, selectedArchitecture, _ in
@@ -47,7 +105,7 @@ final class InstallerWorkflowTests: XCTestCase {
             try await installer.install(.codex, onProgress: { stages.append($0) })
             XCTAssertEqual(trace.values, ["download", "validate", "quarantine", "open"])
             XCTAssertEqual(stages.values.map(\.stage), [.preparing, .downloading, .downloading, .verifying, .opening])
-            XCTAssertEqual(stages.values[2].fractionCompleted, 0.5)
+            XCTAssertEqual(stages.values[2].download?.fractionCompleted, 0.5)
             let afterHandoff = await installer.detect(.codex)
             XCTAssertEqual(afterHandoff.state, .missing)
             XCTAssertTrue(afterHandoff.canInstall)
@@ -166,7 +224,7 @@ final class InstallerWorkflowTests: XCTestCase {
                 XCTAssertEqual(asset.url.absoluteString, "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect")
                 XCTAssertEqual(destination.lastPathComponent, "Claude.dmg")
                 trace.append("download")
-                progress(0.5)
+                progress(.init(receivedBytes: 1, totalBytes: 2))
                 try Data("fixture desktop image".utf8).write(to: destination)
             }
             dependencies.validateDiskImage = { image, identity, selectedArchitecture, _ in
@@ -192,7 +250,7 @@ final class InstallerWorkflowTests: XCTestCase {
             try await installer.installClaudeApp(onProgress: { stages.append($0) })
             XCTAssertEqual(trace.values, ["download", "validate", "quarantine", "open"])
             XCTAssertEqual(stages.values.map(\.stage), [.preparing, .downloading, .downloading, .verifying, .opening])
-            XCTAssertEqual(stages.values[2].fractionCompleted, 0.5)
+            XCTAssertEqual(stages.values[2].download?.fractionCompleted, 0.5)
             let afterHandoff = await installer.detectClaudeApp()
             XCTAssertEqual(afterHandoff.state, .missing)
 
@@ -389,6 +447,26 @@ final class InstallerWorkflowTests: XCTestCase {
         } catch is CancellationError {}
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dependencies.staging.path).isEmpty)
     }
+}
+
+private final class InstallerChunkProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url!
+        var headers = ["Content-Type": "application/octet-stream"]
+        if url.path == "/sized" { headers["Content-Length"] = "131072" }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let chunk = Data(repeating: 1, count: 65_536)
+        client?.urlProtocol(self, didLoad: chunk)
+        if url.path == "/paused" { return }
+        client?.urlProtocol(self, didLoad: chunk)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 struct InstallerFixture: Sendable {

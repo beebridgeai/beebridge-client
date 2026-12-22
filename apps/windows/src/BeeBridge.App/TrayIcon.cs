@@ -6,7 +6,7 @@ namespace BeeBridge.App;
 
 internal enum TrayCommand : uint
 {
-    Show = 1, Usage, Codex, Claude, Terminal, SetupCodex, SetupClaude, RestoreCodex, RestoreClaude, Settings, Exit
+    Show = 1, Usage, Codex, Claude, Terminal, SetupCodex, SetupClaude, RestoreCodex, RestoreClaude, Settings, Exit, WorkBuddy, SetupWorkBuddy, RestoreWorkBuddy
 }
 
 /// <summary>Owns a Shell notification icon and its standard Windows context menu.</summary>
@@ -159,9 +159,12 @@ internal sealed class TrayIcon : IDisposable
         {
             if (!Item(TrayCommand.Show, "打开蜂桥") || !Item(TrayCommand.Usage, "账户用量") || !Separator() ||
                 !Item(TrayCommand.Codex, actionLabel(DesktopTool.Codex)) || !Item(TrayCommand.Claude, actionLabel(DesktopTool.Claude)) ||
+                !Item(TrayCommand.WorkBuddy, actionLabel(DesktopTool.WorkBuddy)) ||
                 !Item(TrayCommand.Terminal, "打开 Codex 终端") || !Separator() ||
                 !Item(TrayCommand.SetupCodex, "接入 Codex…") || !Item(TrayCommand.SetupClaude, "接入 Claude…") ||
+                !Item(TrayCommand.SetupWorkBuddy, "接入 WorkBuddy…") ||
                 !Item(TrayCommand.RestoreCodex, "恢复 Codex 配置…") || !Item(TrayCommand.RestoreClaude, "恢复 Claude 配置…") ||
+                !Item(TrayCommand.RestoreWorkBuddy, "恢复 WorkBuddy 配置…") ||
                 !Separator() || !Item(TrayCommand.Settings, "设置") || !Item(TrayCommand.Exit, "退出蜂桥")) return 0;
             SetMenuDefaultItem(menu, (uint)TrayCommand.Show, false);
             // Shell menus need a foreground owner and a posted message after TrackPopupMenuEx returns.

@@ -97,10 +97,18 @@ public sealed partial class MainWindow : Window
     }
 
     internal string ToolActionLabel(DesktopTool tool) => ToolCardFor(tool)?.Installed == false
-        ? $"下载安装 {ToolName(tool)}" : $"打开 {ToolName(tool)}";
+        ? tool == DesktopTool.WorkBuddy && !CanInstallWorkBuddy ? "前往 WorkBuddy 官网" : $"下载安装 {ToolName(tool)}"
+        : $"打开 {ToolName(tool)}";
 
-    private static string ToolName(DesktopTool tool) => tool == DesktopTool.Codex ? "Codex" : "Claude";
-    private ToolCard? ToolCardFor(DesktopTool tool) => tool == DesktopTool.Codex ? home?.Codex : home?.Claude;
+    private static bool CanInstallWorkBuddy => System.Runtime.InteropServices.RuntimeInformation.OSArchitecture ==
+        System.Runtime.InteropServices.Architecture.X64;
+
+    private static string ToolName(DesktopTool tool) => tool.ToString();
+    private ToolCard? ToolCardFor(DesktopTool tool) => tool switch
+    {
+        DesktopTool.Codex => home?.Codex, DesktopTool.Claude => home?.Claude, DesktopTool.WorkBuddy => home?.WorkBuddy,
+        _ => throw new ArgumentOutOfRangeException(nameof(tool))
+    };
 
     internal void HandleTrayCommand(TrayCommand command)
     {
@@ -120,6 +128,9 @@ public sealed partial class MainWindow : Window
                 break;
             case TrayCommand.Codex: _ = LaunchToolAsync(DesktopTool.Codex); break;
             case TrayCommand.Claude: _ = LaunchToolAsync(DesktopTool.Claude); break;
+            case TrayCommand.WorkBuddy: _ = LaunchToolAsync(DesktopTool.WorkBuddy); break;
+            case TrayCommand.SetupWorkBuddy: _ = ManageFromTrayAsync(DesktopTool.WorkBuddy, restore: false); break;
+            case TrayCommand.RestoreWorkBuddy: _ = ManageFromTrayAsync(DesktopTool.WorkBuddy, restore: true); break;
             case TrayCommand.Terminal: _ = OpenTerminalAsync(); break;
             case TrayCommand.SetupCodex: _ = ManageFromTrayAsync(DesktopTool.Codex, restore: false); break;
             case TrayCommand.SetupClaude: _ = ManageFromTrayAsync(DesktopTool.Claude, restore: false); break;
@@ -183,9 +194,9 @@ public sealed partial class MainWindow : Window
         // Returning from an external installer should only read local tool state.
         try
         {
-            var cards = await Task.WhenAll(desktop.ReadCardAsync(DesktopTool.Codex), desktop.ReadCardAsync(DesktopTool.Claude));
+            var cards = await Task.WhenAll(desktop.ReadCardAsync(DesktopTool.Codex), desktop.ReadCardAsync(DesktopTool.Claude), desktop.ReadCardAsync(DesktopTool.WorkBuddy));
             if (stopping || operation is not null || !ReferenceEquals(home, previous)) return;
-            home = previous with { Codex = cards[0], Claude = cards[1] };
+            home = previous with { Codex = cards[0], Claude = cards[1], WorkBuddy = cards[2] };
             RenderTools(home);
         }
         catch (Exception) when (stopping || operation is not null || !ReferenceEquals(home, previous)) { }
@@ -327,13 +338,14 @@ public sealed partial class MainWindow : Window
         DisconnectButton.Visibility = VisibilityFor(SignedIn || home?.Notice is not null);
         DisconnectButton.IsEnabled = idle;
         AccountUsage.Visibility = ViewUsageButton.Visibility = OverviewCards.Visibility = VisibilityFor(SignedIn);
-        CodexOpen.IsEnabled = ClaudeOpen.IsEnabled = idle && (home is not null || refresh is null);
-        CodexOffline.IsEnabled = ClaudeOffline.IsEnabled = idle;
-        CodexManage.IsEnabled = ClaudeManage.IsEnabled = idle;
+        CodexOpen.IsEnabled = ClaudeOpen.IsEnabled = WorkBuddyOpen.IsEnabled = idle && (home is not null || refresh is null);
+        CodexOffline.IsEnabled = ClaudeOffline.IsEnabled = WorkBuddyOffline.IsEnabled = idle;
+        CodexManage.IsEnabled = ClaudeManage.IsEnabled = WorkBuddyManage.IsEnabled = idle;
         TerminalButton.IsEnabled = CodexContextButton.IsEnabled = idle;
         CodexKey.IsEnabled = CodexSetup.IsEnabled = idle && SignedIn;
+        WorkBuddySetup.IsEnabled = idle && SignedIn && home?.WorkBuddy.Installed == true;
         ClaudeSetup.IsEnabled = idle && SignedIn && home?.Claude.Installed == true;
-        CodexRestore.IsEnabled = ClaudeRestore.IsEnabled = idle;
+        CodexRestore.IsEnabled = ClaudeRestore.IsEnabled = WorkBuddyRestore.IsEnabled = idle;
         StartAtLogin.IsEnabled = idle && home is not null;
     }
 
@@ -391,11 +403,12 @@ public sealed partial class MainWindow : Window
 
     private async void OfflineInstallerClicked(object sender, RoutedEventArgs args)
     {
-        var tool = ReferenceEquals(sender, CodexOffline) ? DesktopTool.Codex : DesktopTool.Claude;
+        var tool = ReferenceEquals(sender, WorkBuddyOffline) ? DesktopTool.WorkBuddy :
+            ReferenceEquals(sender, CodexOffline) ? DesktopTool.Codex : DesktopTool.Claude;
         await RunOperationAsync(async token =>
         {
             var picker = new FileOpenPicker(AppWindow.Id);
-            picker.FileTypeFilter.Add(".msix");
+            picker.FileTypeFilter.Add(tool == DesktopTool.WorkBuddy ? ".exe" : ".msix");
             var file = await picker.PickSingleFileAsync().AsTask(token);
             if (file is not null) await InstallToolAsync(tool, token, file.Path);
         });
@@ -404,6 +417,11 @@ public sealed partial class MainWindow : Window
     private async Task InstallToolAsync(DesktopTool tool, CancellationToken token, string? path = null)
     {
         string name = ToolName(tool);
+        if (tool == DesktopTool.WorkBuddy && !CanInstallWorkBuddy)
+        {
+            DesktopApplications.OpenWeb(new Uri("https://www.workbuddy.cn/"));
+            return;
+        }
         // A home read started before deployment must not restore an obsolete download button.
         if (refresh is not null)
         {
@@ -430,7 +448,9 @@ public sealed partial class MainWindow : Window
                 path = await desktop.DownloadInstallerAsync(tool, percent, token);
             }
             SetProgress(null);
-            string description = $"蜂桥将校验安装包签名、发布者和架构，然后为当前 Windows 用户安装 {name}。\n\n" +
+            string description = tool == DesktopTool.WorkBuddy
+                ? $"蜂桥将核验腾讯官方 WorkBuddy 5.13.2 x64 安装包，然后打开安装向导。请按向导提示完成安装。\n\n{path}"
+                : $"蜂桥将校验安装包签名、发布者和架构，然后为当前 Windows 用户安装 {name}。\n\n" +
                 $"安装系统服务时，Windows 可能会请求管理员批准。取消后，可用「选择本地安装包」重试。\n\n{path}";
             if (!await ConfirmAsync($"安装 {name}", description, "确认安装", token)) return;
             committing = true;
@@ -444,7 +464,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 refreshAfterOperation = true;
-                Notify($"Windows 已完成安装，暂未检测到 {name} 的启动入口，请稍后刷新。", InfoBarSeverity.Warning);
+                Notify($"安装程序已退出，暂未检测到 {name} 的启动入口，请稍后刷新。", InfoBarSeverity.Warning);
             }
         }
         catch (OperationCanceledException error) when (committing && !token.IsCancellationRequested && !stopping)
@@ -459,7 +479,7 @@ public sealed partial class MainWindow : Window
                 HttpRequestException { StatusCode: { } code } => $"服务器返回 HTTP {(int)code}",
                 _ => "无法连接下载服务器"
             };
-            throw new InvalidOperationException($"{name} 下载失败，{reason}。请重试，或点击“选择本地安装包”安装官方 MSIX 文件。", error);
+            throw new InvalidOperationException($"{name} 下载失败，{reason}。请重试，或点击“选择本地安装包”安装官方安装包。", error);
         }
         catch (InvalidDataException error)
         {
@@ -478,7 +498,13 @@ public sealed partial class MainWindow : Window
         token.ThrowIfCancellationRequested();
         if (!stopping && home is { } current)
         {
-            home = tool == DesktopTool.Codex ? current with { Codex = card } : current with { Claude = card };
+            home = tool switch
+            {
+                DesktopTool.Codex => current with { Codex = card },
+                DesktopTool.Claude => current with { Claude = card },
+                DesktopTool.WorkBuddy => current with { WorkBuddy = card },
+                _ => throw new ArgumentOutOfRangeException(nameof(tool))
+            };
             RenderTools(home);
         }
         return card.Installed;
@@ -491,6 +517,7 @@ public sealed partial class MainWindow : Window
     });
 
     private async void CodexOpenClicked(object sender, RoutedEventArgs args) => await LaunchToolAsync(DesktopTool.Codex);
+    private async void WorkBuddyOpenClicked(object sender, RoutedEventArgs args) => await LaunchToolAsync(DesktopTool.WorkBuddy);
     private async void ClaudeOpenClicked(object sender, RoutedEventArgs args) => await LaunchToolAsync(DesktopTool.Claude);
     private async void TerminalClicked(object sender, RoutedEventArgs args) => await OpenTerminalAsync();
     private async void ConsoleClicked(object sender, RoutedEventArgs args) => await RunOperationAsync(_ =>

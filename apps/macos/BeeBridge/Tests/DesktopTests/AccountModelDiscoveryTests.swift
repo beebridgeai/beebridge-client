@@ -46,6 +46,17 @@ final class AccountModelDiscoveryTests: XCTestCase {
         ])
     }
 
+    func testWorkBuddyRequiresTheSelectedKeyAndDoesNotSendAnInferenceRequest() async throws {
+        let fixture = try AccountFixture()
+        let session = try await fixture.service.connect()
+        try mockDiscovery(fixture, catalogs: [42: ["both", "chat", "unknown"]], pricing: .init(status: 200, body: pricing))
+        let models = try await fixture.service.workBuddyModels(session, keyID: 42)
+        XCTAssertEqual(models, ["chat"])
+        XCTAssertEqual(Array(fixture.requests.dropFirst(2)), [
+            "POST /api/token/42/key", "GET /v1/models", "GET /api/pricing"
+        ])
+    }
+
     func testPrivateGroupKeyDeclaresItsOwnEndpointsWithoutAPricingRequest() async throws {
         let fixture = try AccountFixture()
         let session = try await fixture.service.connect()

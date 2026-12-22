@@ -277,14 +277,14 @@ private struct DesktopHomeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            DesktopHeading(title: "连接中心", subtitle: "管理 Codex 和 Claude Desktop 的接入配置。")
+            DesktopHeading(title: "连接中心", subtitle: "安装本机工具，管理蜂桥模型配置。")
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     DesktopSectionTitle(title: "本机工具")
                     Spacer(minLength: 4)
                     HStack(spacing: 5) {
                         Circle().fill(DesktopPalette.goldBarSelected).frame(width: 6, height: 6).accessibilityHidden(true)
-                        Text("Codex / Claude Desktop · \(store.configuredDesktopCount) 项使用蜂桥")
+                        Text("3 项工具 · \(store.configuredDesktopCount) 项已配置蜂桥")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -294,6 +294,8 @@ private struct DesktopHomeView: View {
                         if tool != ClientTool.allCases.first { Divider() }
                         DesktopToolRow(store: store, tool: tool)
                     }
+                    Divider()
+                    WorkBuddyRow(store: store)
                 }
                 .padding(.horizontal, 15)
                 .desktopCard()

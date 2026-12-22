@@ -54,6 +54,12 @@ public sealed class RouteTransaction
         files.CreateConfigDirectory(WindowsRouteFiles.Normalize(directory));
     }
 
+    internal Snapshot InspectTarget(string path)
+    {
+        using var files = new WindowsRouteFiles(root, createRoot: false);
+        return ReadTarget(files, TargetPath(path));
+    }
+
     public void Apply(string scope, IReadOnlyList<RouteFileEdit> edits) => Apply(scope, edits, merge: null);
 
     internal void Apply(string scope, IReadOnlyList<RouteFileEdit> edits, MergeRestore? merge)
@@ -180,7 +186,7 @@ public sealed class RouteTransaction
             {
                 if (merge is not null && current.Version.Bytes is not null &&
                     !MatchesMergeSecurity(files, current.Version, recorded.After, legacy, createdCodexConfig))
-                    throw new RouteConflictException("Codex 配置文件的所有者或访问权限已变更。请核对文件权限后重试，恢复记录仍保留。");
+                    throw new RouteConflictException("配置文件的所有者或访问权限已变更。请核对文件权限后重试，恢复记录仍保留。");
                 throw new RouteConflictException("配置与恢复记录冲突，恢复记录仍保留。");
             }
             edits.Add(new(path, recorded.Parent, current.Version, baseline, createdCodexConfig));

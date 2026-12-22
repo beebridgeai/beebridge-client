@@ -59,7 +59,13 @@ internal sealed class AccountModelCatalog(Dictionary<string, HashSet<string>?> r
 
     internal IReadOnlyList<string> VerifiedModels(ModelProtocol protocol, AccountModelCatalog? pricing)
     {
-        var (kind, path) = protocol == ModelProtocol.Responses ? ("openai-response", "/v1/responses") : ("anthropic", "/v1/messages");
+        var (kind, path) = protocol switch
+        {
+            ModelProtocol.Responses => ("openai-response", "/v1/responses"),
+            ModelProtocol.Messages => ("anthropic", "/v1/messages"),
+            ModelProtocol.ChatCompletions => ("openai", "/v1/chat/completions"),
+            _ => throw new ArgumentOutOfRangeException(nameof(protocol))
+        };
         var expected = new Route("POST", path);
         var keyRoute = Routes?.GetValueOrDefault(kind);
         if (protocol == ModelProtocol.Responses && keyRoute is not null && keyRoute != expected)
@@ -81,9 +87,13 @@ internal sealed class AccountModelCatalog(Dictionary<string, HashSet<string>?> r
                 if (protocol != ModelProtocol.Responses || declaredRoutes?.ContainsKey(kind) != true) pending = true;
                 continue;
             }
+            if (protocol == ModelProtocol.ChatCompletions &&
+                types.Overlaps(["image-generation", "embeddings", "openai-video", "jina-rerank"])) continue;
             if (Encoding.UTF8.GetByteCount(name) <= 200 && !name.Any(char.IsWhiteSpace)) verified.Add(name);
         }
         if (verified.Count > 0) return verified.AsReadOnly();
+        if (protocol == ModelProtocol.ChatCompletions)
+            throw new AccountException(pending ? AccountErrorCode.ModelCompatibilityPending : AccountErrorCode.NoChatModels);
         // Valid older catalogs may omit endpoint declarations. Leave automatic selection to the tool.
         if (pending && (protocol == ModelProtocol.Responses || Rows.Values.Any(type => type is null))) return Array.Empty<string>();
         throw new AccountException(pending ? AccountErrorCode.ModelCompatibilityPending :

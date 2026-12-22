@@ -7,12 +7,12 @@ public sealed record AccountSnapshot(long Id, string Name, long Quota, decimal? 
 
 public sealed record AccountKey(long Id, string Name, string Masked, bool Usable);
 
-public enum ModelProtocol { Responses, Messages }
+public enum ModelProtocol { Responses, Messages, ChatCompletions }
 
 public enum AccountErrorCode
 {
     NotConnected, InvalidPat, AccountMismatch, ScopeDenied, InvalidKeySelection, ModelKeyRejected,
-    NoResponsesModels, NoMessagesModels, ModelCompatibilityPending, Unavailable, RequestRejected, InvalidResponse,
+    NoResponsesModels, NoMessagesModels, NoChatModels, ModelCompatibilityPending, Unavailable, RequestRejected, InvalidResponse,
     AlreadyConnecting, CallbackUnavailable, BrowserUnavailable, AuthorizationDenied, AuthorizationTimedOut,
     AuthorizationRejected, ExchangeUncertain, LocalStorage, AuthorizationScopeRejected
 }
@@ -32,6 +32,7 @@ public sealed class AccountException(AccountErrorCode code) : Exception(MessageF
         AccountErrorCode.InvalidKeySelection => "请选择有效的 API Key。",
         AccountErrorCode.ModelKeyRejected => "蜂桥拒绝了此 API Key，请核对启用状态、额度和访问限制。",
         AccountErrorCode.NoResponsesModels => "该 Key 没有支持 Responses 的模型，请选择其他 Key。",
+        AccountErrorCode.NoChatModels => "该 Key 没有可确认支持 Chat Completions 的对话模型，请更换 Key。",
         AccountErrorCode.NoMessagesModels => "该 Key 没有支持 Messages 的模型，请选择其他 Key。",
         AccountErrorCode.ModelCompatibilityPending => "暂时无法验证所选 Key 的模型协议，请刷新目录或选择其他 Key。",
         AccountErrorCode.Unavailable => "暂时无法连接蜂桥，请稍后重试。",

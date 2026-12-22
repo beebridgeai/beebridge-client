@@ -44,6 +44,8 @@ struct DesktopMenuView: View {
                     if tool != ClientTool.allCases.first { Divider().overlay { DesktopPalette.border } }
                     DesktopToolRow(store: store, tool: tool, compact: true, showConnectionCenter: openConnectionCenter)
                 }
+                Divider().overlay { DesktopPalette.border }
+                WorkBuddyRow(store: store, compact: true, showConnectionCenter: openConnectionCenter)
             }
             if let notice = store.notice {
                 DesktopInlineNotice(text: notice, symbol: "info.circle")

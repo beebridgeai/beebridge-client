@@ -105,7 +105,7 @@
                                 <StackPanel Spacing="4">
                                     <TextBlock Text="连接中心" FontSize="31" FontWeight="Bold" Foreground="{ThemeResource UsageInkBrush}"
                                                AutomationProperties.HeadingLevel="Level1" />
-                                    <TextBlock Text="管理 Codex 和 Claude Desktop 的接入配置。" FontSize="14" Style="{StaticResource UsageMutedStyle}" />
+                                    <TextBlock Text="安装本机工具，管理蜂桥模型配置。" FontSize="14" Style="{StaticResource UsageMutedStyle}" />
                                 </StackPanel>
                                 <Button Grid.Column="1" Click="RefreshClicked" VerticalAlignment="Top" Style="{StaticResource SubtleButtonStyle}"
                                         AutomationProperties.Name="刷新账户并重新检测工具" ToolTipService.ToolTip="刷新账户并重新检测工具">
@@ -118,7 +118,7 @@
                                     <Grid Grid.Column="1" ColumnDefinitions="Auto,*" ColumnSpacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
                                         <Border Width="6" Height="6" CornerRadius="3" Background="#9C7330" />
                                         <TextBlock Grid.Column="1" Style="{StaticResource UsageMutedStyle}">
-                                            <Run x:Name="ToolNames" Text="Codex / Claude Desktop · "/><Run x:Name="ToolCount" Text="正在检测…" />
+                                            <Run x:Name="ToolNames" Text="3 项工具 · "/><Run x:Name="ToolCount" Text="正在检测…" />
                                         </TextBlock>
                                     </Grid>
                                 </Grid>
@@ -213,6 +213,43 @@
                                             <Button x:Name="ClaudeOffline" Style="{StaticResource HomeLink}" Content="选择本地安装包" Visibility="Collapsed"
                                                     AutomationProperties.Name="选择 Claude 本地安装包" Click="OfflineInstallerClicked" />
                                             <TextBlock x:Name="ClaudeNotice" Style="{StaticResource UsageMutedStyle}" Visibility="Collapsed" />
+                                        </StackPanel>
+                                        <Border Height="1" Background="{ThemeResource UsageRuleBrush}" />
+                                        <StackPanel Padding="0,14" Spacing="6">
+                                            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                                    <Border Style="{StaticResource ToolMark}" Background="#1968E5" BorderBrush="#1968E5">
+                                                        <TextBlock Text="W" Foreground="White" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Spacing="3">
+                                                        <TextBlock Text="WorkBuddy" Style="{StaticResource UsageHeadingStyle}" AutomationProperties.HeadingLevel="Level3" />
+                                                        <Border x:Name="WorkBuddyBadge" Style="{StaticResource ToolBadge}">
+                                                            <TextBlock x:Name="WorkBuddyStatus" Text="正在检测…" Style="{StaticResource ToolStatus}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <StackPanel x:Name="WorkBuddyActions" Orientation="Horizontal" Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                                                    <DropDownButton x:Name="WorkBuddyManage" Style="{StaticResource ToolMenu}" AutomationProperties.Name="管理 WorkBuddy 配置">
+                                                        <DropDownButton.Flyout>
+                                                            <MenuFlyout>
+                                                                <MenuFlyoutItem x:Name="WorkBuddySetup" Text="接入蜂桥…" Click="WorkBuddySetupClicked" IsEnabled="False" />
+                                                                <MenuFlyoutItem x:Name="WorkBuddyRestore" Text="恢复配置…" Click="WorkBuddyRestoreClicked" />
+                                                                <MenuFlyoutSeparator />
+                                                                <MenuFlyoutItem Text="查看 WorkBuddy 配置步骤" Click="WorkBuddyGuideClicked" />
+                                                            </MenuFlyout>
+                                                        </DropDownButton.Flyout>
+                                                    </DropDownButton>
+                                                    <Button x:Name="WorkBuddyOpen" Style="{StaticResource HomeAction}" IsEnabled="False" Click="WorkBuddyOpenClicked">
+                                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                                            <FontIcon x:Name="WorkBuddyActionIcon" Glyph="&#xE8A7;" FontSize="13" />
+                                                            <TextBlock x:Name="WorkBuddyActionText" Text="打开 WorkBuddy" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                            <Button x:Name="WorkBuddyOffline" Style="{StaticResource HomeLink}" Content="选择本地安装包" Visibility="Collapsed"
+                                                    AutomationProperties.Name="选择 WorkBuddy 本地安装包" Click="OfflineInstallerClicked" />
+                                            <TextBlock x:Name="WorkBuddyNotice" Style="{StaticResource UsageMutedStyle}" Visibility="Collapsed" />
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>

@@ -351,6 +351,8 @@ indirect enum RouteValue: Codable, Equatable {
         }
     }
 
+    var jsonFragment: Data { Data(jsonText(depth: 0).utf8) }
+
     private func jsonText(depth: Int) -> String {
         switch self {
         case .object(let values):
@@ -433,15 +435,22 @@ indirect enum RouteValue: Codable, Equatable {
 
 // Foundation JSONSerialization discards duplicate keys and can round large numbers. This
 // scan keeps exact number tokens and rejects duplicate keys before any settings are changed.
-private struct RouteJSONParser {
+struct RouteJSONParser {
     let bytes: [UInt8]
     private var index = 0
+    private let trackedArray: String?
+    private(set) var arrayStart: Int?
+    private(set) var elements = [Range<Int>]()
 
-    init(bytes: [UInt8]) { self.bytes = bytes }
+    init(bytes: [UInt8], tracking trackedArray: String? = nil) {
+        self.bytes = bytes
+        self.trackedArray = trackedArray
+    }
 
     mutating func parse() throws -> RouteValue {
-        let value = try value(depth: 0)
-        guard value.object != nil, peek() == nil else { throw RouteProblem.invalid }
+        let rootArray = trackedArray != nil && peek() == 91
+        let value = try value(depth: 0, track: rootArray)
+        guard (rootArray || value.object != nil), peek() == nil else { throw RouteProblem.invalid }
         return value
     }
 
@@ -456,7 +465,7 @@ private struct RouteJSONParser {
         return true
     }
 
-    private mutating func value(depth: Int) throws -> RouteValue {
+    private mutating func value(depth: Int, track: Bool = false) throws -> RouteValue {
         guard depth <= 64 else { throw RouteProblem.invalid }
         guard let token = peek() else { throw RouteProblem.invalid }
         switch token {
@@ -467,15 +476,21 @@ private struct RouteJSONParser {
             repeat {
                 let key = try string()
                 guard values[key] == nil, take(58) else { throw RouteProblem.invalid }
-                values[key] = try value(depth: depth + 1)
+                values[key] = try value(depth: depth + 1, track: depth == 0 && key == trackedArray)
             } while take(44)
             guard take(125) else { throw RouteProblem.invalid }
             return .object(values)
         case 91:
             index += 1
+            if track { arrayStart = index }
             var values = [RouteValue]()
             if take(93) { return .array(values) }
-            repeat { values.append(try value(depth: depth + 1)) } while take(44)
+            repeat {
+                _ = peek()
+                let start = index
+                values.append(try value(depth: depth + 1))
+                if track { elements.append(start..<index) }
+            } while take(44)
             guard take(93) else { throw RouteProblem.invalid }
             return .array(values)
         case 34: return .string(try string())

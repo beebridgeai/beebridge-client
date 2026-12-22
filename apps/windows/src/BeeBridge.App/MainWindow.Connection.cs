@@ -20,8 +20,8 @@ public sealed partial class MainWindow
     private void ResizeHome(double width)
     {
         bool stacked = width < 550;
-        ToolNames.Text = stacked ? "" : "Codex / Claude Desktop · ";
-        foreach (var actions in new[] { CodexActions, ClaudeActions })
+        ToolNames.Text = stacked ? "" : "3 项工具 · ";
+        foreach (var actions in new[] { CodexActions, ClaudeActions, WorkBuddyActions })
         {
             Grid.SetRow(actions, stacked ? 1 : 0);
             Grid.SetColumn(actions, stacked ? 0 : 1);
@@ -62,8 +62,14 @@ public sealed partial class MainWindow
 
     private void RenderTools(HomeView view)
     {
-        int count = new[] { view.Codex, view.Claude }.Count(card => card.Installed && card.UsingBeeBridge);
-        ToolCount.Text = $"{count} 项使用蜂桥";
+        int count = new[] { view.Codex, view.Claude, view.WorkBuddy }.Count(card => card.Installed && card.UsingBeeBridge);
+        ToolCount.Text = $"{count} 项已配置蜂桥";
+        RenderStatus(view.WorkBuddy, WorkBuddyBadge, WorkBuddyStatus, WorkBuddyNotice);
+        WorkBuddyActionText.Text = ToolActionLabel(DesktopTool.WorkBuddy);
+        AutomationProperties.SetName(WorkBuddyOpen, WorkBuddyActionText.Text);
+        WorkBuddyActionIcon.Glyph = view.WorkBuddy.Installed ? "\uE8A7" : "\uE896";
+        WorkBuddyOffline.Visibility = VisibilityFor(!view.WorkBuddy.Installed && CanInstallWorkBuddy);
+        WorkBuddySetup.Text = view.WorkBuddy.UsingBeeBridge ? "更换 API Key 或模型…" : "接入蜂桥…";
         RenderStatus(view.Codex, CodexBadge, CodexStatus, CodexNotice);
         RenderStatus(view.Claude, ClaudeBadge, ClaudeStatus, ClaudeNotice);
         CodexActionText.Text = ToolActionLabel(DesktopTool.Codex);

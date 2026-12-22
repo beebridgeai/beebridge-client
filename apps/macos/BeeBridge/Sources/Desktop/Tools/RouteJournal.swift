@@ -321,7 +321,7 @@ final class RouteJournal {
         routeDigest(Data((tool.rawValue + "\0" + path).utf8))
     }
 
-    private static func associatedData(scope: String, name: String) -> Data {
+    static func associatedData(scope: String, name: String) -> Data {
         Data("beebridge-route-v1:\(scope):\(name)".utf8)
     }
 

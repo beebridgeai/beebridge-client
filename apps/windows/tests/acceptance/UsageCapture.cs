@@ -288,7 +288,7 @@ public sealed partial class MainWindow
             .ToArray();
         var fixture = new ConfigurationDesktop
         {
-            CenterHome = new HomeView("演示账户", "$62.40", new(true, "其他服务"), new(true, "蜂桥", UsingBeeBridge: true), false),
+            CenterHome = new HomeView("演示账户", "$62.40", new(true, "其他服务"), new(true, "蜂桥", UsingBeeBridge: true), new(false, "未安装"), false),
             CenterOverview = new UsageView("$25.80", null, daily, "已同步 · 2026年12月10日 17:20")
         };
         var window = new MainWindow(fixture, () => { });
@@ -365,9 +365,12 @@ public sealed partial class MainWindow
                 var codex = await VerifyActionAsync(window.CodexOpen, viewport);
                 var claude = await VerifyActionAsync(window.ClaudeOpen, viewport);
                 if (codex.Bottom > claude.Top + tolerance)
-                    throw new InvalidOperationException("两个工具行应按 Codex、Claude 的顺序布局。");
+                    throw new InvalidOperationException("Claude 工具行应位于 Codex 下方。");
                 VerifyToolRow(await VerifyActionAsync(window.CodexManage, viewport), codex);
                 VerifyToolRow(await VerifyActionAsync(window.ClaudeManage, viewport), claude);
+                var buddy = await VerifyActionAsync(window.WorkBuddyOpen, viewport, allowScroll: true);
+                VerifyToolRow(await VerifyActionAsync(window.WorkBuddyManage, viewport, allowScroll: true), buddy);
+                await ScrollToAsync(0);
 
                 if (window.SignedIn)
                 {
@@ -670,11 +673,17 @@ public sealed partial class MainWindow
         }
 
         public Task<HomeView> ReadHomeAsync(CancellationToken token) => Task.FromResult(CenterHome ??
-            new HomeView("合成账户", "$0.00", new(true, "合成状态"), new(ClaudeInstalled, "合成状态"), false));
+            new HomeView("合成账户", "$0.00", new(true, "合成状态"), new(ClaudeInstalled, "合成状态"), new(false, "未安装"), false));
         public async Task<ToolCard> ReadCardAsync(DesktopTool tool)
         {
             var view = await ReadHomeAsync(CancellationToken.None);
-            return tool == DesktopTool.Codex ? view.Codex : view.Claude;
+            return tool switch
+            {
+                DesktopTool.Codex => view.Codex,
+                DesktopTool.Claude => view.Claude,
+                DesktopTool.WorkBuddy => view.WorkBuddy,
+                _ => throw new ArgumentOutOfRangeException(nameof(tool))
+            };
         }
         public Task ConnectAsync(CancellationToken token) => throw new NotSupportedException();
         public void Disconnect() => CenterHome = (CenterHome ?? throw new NotSupportedException()) with { Account = null };

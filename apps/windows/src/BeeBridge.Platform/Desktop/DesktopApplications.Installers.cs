@@ -18,7 +18,7 @@ public sealed partial class DesktopApplications
         Timeout = Timeout.InfiniteTimeSpan
     };
 
-    /// <summary>Downloads and verifies an MSIX before publishing it in the user's Downloads folder.</summary>
+    /// <summary>Downloads and verifies the installer before publishing it in the user's Downloads folder.</summary>
     public static Task<string> DownloadInstallerAsync(DesktopTool tool, IProgress<int> progress, CancellationToken token) =>
         DownloadInstallerAsync(tool, progress, token, RuntimeInformation.OSArchitecture, InstallerClient, Authenticode.IsTrusted,
             GetInstallerDownloadsDirectory);
@@ -31,19 +31,22 @@ public sealed partial class DesktopApplications
         string arch = InstallerArchitecture(architecture);
         Uri[] sources = tool switch
         {
+            DesktopTool.WorkBuddy when architecture == Architecture.X64 => [new(WorkBuddyInstallerUrl)],
+            DesktopTool.WorkBuddy => throw new InvalidDataException("此架构请从 WorkBuddy 官网下载适用的安装包。"),
             DesktopTool.Codex => [new($"https://persistent.oaistatic.com/codex-app-prod/ChatGPT-{arch}.msix")],
             DesktopTool.Claude => [new($"https://claude.ai/api/desktop/win32/{arch}/msix/latest/redirect"),
                 new($"https://downloads.claude.ai/releases/win32/{arch}/19.9903.1/Claude-f254c3e77c997354f53c20415f7be138de1bcb8e.msix")],
             _ => throw new ArgumentOutOfRangeException(nameof(tool))
         };
         string directory = await Task.Run(getDownloadsDirectory, token).ConfigureAwait(false);
-        string name = $"{(tool == DesktopTool.Codex ? "ChatGPT" : "Claude")}-{arch}";
+        string name = $"{(tool == DesktopTool.Codex ? "ChatGPT" : tool.ToString())}-{arch}";
+        string extension = tool == DesktopTool.WorkBuddy ? ".exe" : ".msix";
         int lastPercent = -1;
         Report(0);
         for (int attempt = 0; ; attempt++)
         {
             token.ThrowIfCancellationRequested();
-            string staging = Path.Combine(directory, $".BeeBridge-{Guid.NewGuid():N}.partial.msix");
+            string staging = Path.Combine(directory, $".BeeBridge-{Guid.NewGuid():N}.partial{extension}");
             var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
             bool published = false;
             try
@@ -52,7 +55,7 @@ public sealed partial class DesktopApplications
                     await SaveInstallerAsync(client, sources, sources[attempt], output, Report, token).ConfigureAwait(false);
                 await Task.Run(() => ValidateInstaller(tool, staging, architecture, isTrusted), token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                string path = PublishInstaller(staging, directory, name);
+                string path = PublishInstaller(staging, directory, name, extension);
                 published = true;
                 Report(100);
                 return path;
@@ -81,13 +84,13 @@ public sealed partial class DesktopApplications
         }
     }
 
-    private static string PublishInstaller(string staging, string directory, string name)
+    private static string PublishInstaller(string staging, string directory, string name, string extension)
     {
-        string path = Path.Combine(directory, name + ".msix");
+        string path = Path.Combine(directory, name + extension);
         try { File.Move(staging, path, overwrite: false); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException && Path.Exists(path))
         {
-            path = Path.Combine(directory, $"{name}-{Guid.NewGuid():N}.msix");
+            path = Path.Combine(directory, $"{name}-{Guid.NewGuid():N}{extension}");
             File.Move(staging, path, overwrite: false);
         }
         return path;
@@ -194,7 +197,8 @@ public sealed partial class DesktopApplications
     internal static void ValidateInstaller(DesktopTool tool, string path, Architecture architecture, Func<string, bool> isTrusted)
     {
         using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        ValidateInstaller(tool, file, architecture, isTrusted);
+        if (tool == DesktopTool.WorkBuddy) ValidateWorkBuddy(file, architecture, isTrusted);
+        else ValidateInstaller(tool, file, architecture, isTrusted);
     }
 
     private static XElement ValidateInstaller(DesktopTool tool, FileStream file, Architecture architecture, Func<string, bool> isTrusted)

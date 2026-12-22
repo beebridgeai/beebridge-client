@@ -32,7 +32,7 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
             try { account.Restore(); }
             catch (AccountException error) { notice = error.Message; }
         }
-        var tools = Task.WhenAll(ReadCardAsync(DesktopTool.Codex), ReadCardAsync(DesktopTool.Claude));
+        var tools = Task.WhenAll(ReadCardAsync(DesktopTool.Codex), ReadCardAsync(DesktopTool.Claude), ReadCardAsync(DesktopTool.WorkBuddy));
         var profile = account.Current;
         if (profile != null)
         {
@@ -49,7 +49,7 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
         }
         var cards = await tools;
         EnsureSession(generation, token);
-        return new HomeView(profile?.Name, UsagePresentation.Money(profile?.BalanceUsd), cards[0], cards[1],
+        return new HomeView(profile?.Name, UsagePresentation.Money(profile?.BalanceUsd), cards[0], cards[1], cards[2],
             LoginStartup.Enabled(InstalledBuild.StartupName, Environment.ProcessPath!), notice);
     }
 
@@ -118,7 +118,13 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
     public async Task<IReadOnlyList<KeyChoice>> ListKeysAsync(CancellationToken token) =>
         (await account.GetKeysAsync(token)).Where(k => k.Usable).Select(k => new KeyChoice(k.Id, $"{k.Name}  {k.Masked}")).ToArray();
     public async Task<ModelChoices> ListModelsAsync(DesktopTool tool, long keyId, CancellationToken token) =>
-        new(await account.GetModelsAsync(keyId, tool == DesktopTool.Codex ? ModelProtocol.Responses : ModelProtocol.Messages, token), true);
+        new(await account.GetModelsAsync(keyId, tool switch
+        {
+            DesktopTool.Codex => ModelProtocol.Responses,
+            DesktopTool.Claude => ModelProtocol.Messages,
+            DesktopTool.WorkBuddy => ModelProtocol.ChatCompletions,
+            _ => throw new ArgumentOutOfRangeException(nameof(tool))
+        }, token), tool != DesktopTool.WorkBuddy);
     public Task<string> RevealSelectedKeyAsync(long keyId, CancellationToken token) => account.RevealKeyAsync(keyId, token);
 
     private void EnsureSession(long generation, CancellationToken token)

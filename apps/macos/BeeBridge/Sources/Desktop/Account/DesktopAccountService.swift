@@ -146,6 +146,10 @@ final class DesktopAccountService {
         try await models(session, keyID: keyID, cacheKeyForEmptyCatalog: true, load: api.codexDesktopModels)
     }
 
+    func workBuddyModels(_ session: AccountConnection, keyID: Int64) async throws -> [String] {
+        try await models(session, keyID: keyID, cacheKeyForEmptyCatalog: false, load: api.workBuddyModels)
+    }
+
     func claudeDesktopModels(_ session: AccountConnection, keyID: Int64) async throws -> [String] {
         try await models(session, keyID: keyID, cacheKeyForEmptyCatalog: true, load: api.claudeDesktopModels)
     }

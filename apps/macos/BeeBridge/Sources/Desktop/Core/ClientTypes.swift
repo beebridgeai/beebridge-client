@@ -10,17 +10,18 @@ enum ClientTool: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 enum DesktopInstallTarget: Hashable, Sendable {
-    case tool(ClientTool), claudeApp
+    case tool(ClientTool), claudeApp, workBuddy
 
-    var tool: ClientTool {
+    var tool: ClientTool? {
         switch self {
         case .tool(let tool): return tool
         case .claudeApp: return .claude
+        case .workBuddy: return nil
         }
     }
 
-    var id: String { self == .claudeApp ? "claude-app" : tool.id }
-    var name: String { self == .claudeApp ? "Claude Desktop" : tool.configurationName }
+    var id: String { self == .claudeApp ? "claude-app" : tool?.id ?? "workbuddy" }
+    var name: String { self == .claudeApp ? "Claude Desktop" : tool?.configurationName ?? "WorkBuddy" }
 }
 
 enum ToolSource: String, Codable, Sendable { case official, bee, other, unknown, conflict }
@@ -55,7 +56,7 @@ enum DesktopPage: String, CaseIterable { case home, usage, history }
 enum DesktopSheet: Identifiable, Equatable {
     case account, bind(ClientTool), conflict(ClientTool), install(DesktopInstallTarget)
     case claudeDesktopGateway, claudeDesktopRestore, credentialMigration
-    case codexContext
+    case codexContext, workBuddy, workBuddyRestore, workBuddyGuide
 
     var id: String {
         switch self {
@@ -64,6 +65,9 @@ enum DesktopSheet: Identifiable, Equatable {
         case .bind(let tool): return "bind/" + tool.id
         case .conflict(let tool): return "conflict/" + tool.id
         case .install(let target): return "install/" + target.id
+        case .workBuddy: return "workbuddy/setup"
+        case .workBuddyRestore: return "workbuddy/restore"
+        case .workBuddyGuide: return "workbuddy/guide"
         case .codexContext: return "codex/context"
         case .claudeDesktopGateway: return "claude-desktop/gateway"
         case .claudeDesktopRestore: return "claude-desktop/restore"
@@ -97,6 +101,7 @@ struct DesktopToolState {
     var canReactivate = false
     var busy = false
     var installPending = false
+    var downloadProgress: InstallerDownloadProgress?
 
     private(set) var installationIssue: String?
     var installationDetail: String { installationIssue ?? detail }

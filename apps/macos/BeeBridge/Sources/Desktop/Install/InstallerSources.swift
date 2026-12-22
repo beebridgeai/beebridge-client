@@ -30,7 +30,7 @@ enum InstallerArchitecture: String, CaseIterable, Sendable {
 }
 
 enum InstallerCodeIdentity: Sendable {
-    case codexDesktop, codexDesktopBeta, codexCLI, claudeDesktop, claudeCLI
+    case codexDesktop, codexDesktopBeta, codexCLI, claudeDesktop, claudeCLI, workBuddy
 
     static let codexBundleNames = [
         "Codex.app", "ChatGPT.app", "Codex Desktop.app",
@@ -43,12 +43,14 @@ enum InstallerCodeIdentity: Sendable {
         case .codexDesktopBeta: return ["com.openai.codex.beta"]
         case .codexCLI: return ["codex", "codex-aarch64-apple-darwin", "codex-x86_64-apple-darwin"]
         case .claudeDesktop: return ["com.anthropic.claudefordesktop"]
+        case .workBuddy: return ["com.tencent.workbuddy.mac"]
         case .claudeCLI: return ["com.anthropic.claude-code"]
         }
     }
 
     var requirement: String {
         let team = switch self {
+        case .workBuddy: "FN2V63AD2J"
         case .claudeDesktop, .claudeCLI: "Q6L2SF6YDW"
         case .codexDesktop, .codexDesktopBeta, .codexCLI: "2DC432GLL2"
         }
@@ -61,7 +63,7 @@ enum InstallerCodeIdentity: Sendable {
 
     var isDesktopApp: Bool {
         switch self {
-        case .codexDesktop, .codexDesktopBeta, .claudeDesktop: return true
+        case .codexDesktop, .codexDesktopBeta, .claudeDesktop, .workBuddy: return true
         case .codexCLI, .claudeCLI: return false
         }
     }
@@ -81,6 +83,18 @@ enum InstallerSources {
             url: URL(string: "https://persistent.oaistatic.com/codex-app-prod/\(name)")!,
             contentTypes: ["application/x-apple-diskimage", "application/octet-stream"],
             byteLimit: 2_000_000_000
+        )
+    }
+
+    static let workBuddyPage = URL(string: "https://www.workbuddy.cn/")!
+
+    static func workBuddyImage(_ architecture: InstallerArchitecture) -> InstallerDownload {
+        let platform = architecture == .arm64 ? "darwin-arm64" : "darwin-x64"
+        let root = "https://acc-1258344699.cos.ap-guangzhou.myqcloud.com/workbuddy/saas"
+        return InstallerDownload(
+            url: URL(string: "\(root)/\(platform)/WorkBuddy-\(platform)-5.13.2.46730741-396a5079.dmg")!,
+            contentTypes: ["application/x-apple-diskimage", "application/octet-stream"],
+            byteLimit: 600_000_000, exactSize: architecture == .arm64 ? 384647568 : 409103535
         )
     }
 

@@ -232,7 +232,7 @@ struct DesktopToolRow: View {
     }
 }
 
-private extension DesktopPrimaryAction {
+extension DesktopPrimaryAction {
     var emphasis: DesktopActionStyle.Emphasis {
         switch self {
         case .openApp: .primary

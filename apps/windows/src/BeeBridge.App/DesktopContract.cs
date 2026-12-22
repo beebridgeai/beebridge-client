@@ -3,13 +3,15 @@ using BeeBridge.Platform;
 
 namespace BeeBridge.App;
 
-public sealed record ToolCard(bool Installed, string Current, string? Notice = null, bool UsingBeeBridge = false);
-public sealed record HomeView(string? Account, string Balance, ToolCard Codex, ToolCard Claude, bool StartAtLogin, string? Notice = null);
+public sealed record ToolCard(bool Installed, string Current, string? Notice = null, bool UsingBeeBridge = false, bool SupportsModelEdit = false,
+    WorkBuddyConfiguration? WorkBuddy = null);
+public sealed record HomeView(string? Account, string Balance, ToolCard Codex, ToolCard Claude, ToolCard WorkBuddy, bool StartAtLogin, string? Notice = null);
 public sealed record UsageView(string Amount, string? Notice, IReadOnlyList<UsageDay>? Daily = null, string? Sync = null);
 public sealed record KeyChoice(long Id, string Label);
 public sealed record ModelChoices(IReadOnlyList<string> Models, bool CanKeepDefault);
 public sealed record CodexContext(string ConfigDirectory, string ProjectDirectory, string Profile);
-public sealed record ChangeRequest(DesktopTool Tool, long KeyId, string? Model, CodexContext Context);
+public sealed record ChangeRequest(DesktopTool Tool, long KeyId, string? Model, CodexContext Context,
+    IReadOnlyList<WorkBuddyModel>? WorkBuddyModels = null);
 public sealed record ChangePreview(string Description, Func<CancellationToken, Task> ConfirmAsync);
 public sealed record ClaudeGuide(string Instructions, Uri OfficialInstructions, string? ActionLabel = null, Action? Advance = null);
 

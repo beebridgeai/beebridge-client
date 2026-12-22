@@ -98,6 +98,19 @@ struct AccountKeyModelCatalog {
         routes = catalog.routes
     }
 
+    func workBuddyModels(fallback: AccountProtocolPricing?) -> [String] {
+        let route = AccountEndpointRoute(method: "POST", path: "/v1/chat/completions")
+        guard routes == nil || routes?["openai"] == route else { return [] }
+        return models.compactMap { model in
+            if model.endpointTypes == nil, let table = fallback?.routes, table["openai"] != route { return nil }
+            guard let types = model.endpointTypes ?? fallback?.types(for: model.id),
+                  types.contains("openai"), RoutePolicy.validModel(model.id),
+                  types.isDisjoint(with: ["image-generation", "embeddings", "openai-video", "jina-rerank"])
+            else { return nil }
+            return model.id
+        }
+    }
+
     func verifiedModels(for tool: ClientTool, fallback: AccountProtocolPricing?,
                         rejectExplicitRouteMismatch: Bool = false) throws -> [String] {
         let kind: String
