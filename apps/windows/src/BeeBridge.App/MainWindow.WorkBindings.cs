@@ -14,14 +14,24 @@ public sealed partial class MainWindow
     private readonly HashSet<(string TenantId, string KeyId)> unavailableWorkKeys = [];
     private Action? dismissWorkKeyDisplay;
 
-    private string SetupLabel(ToolCard? card) => visibleWorkspace is not null ? "改用工作 Key…" :
-        card?.Binding?.Current.TenantId is not null ? "改用个人 Key…" : "接入蜂桥…";
+    private string SetupLabel(DesktopTool tool)
+    {
+        var card = ToolCardFor(tool);
+        if (tool == DesktopTool.WorkBuddy)
+        {
+            if (visibleWorkspace is not null) return "配置个人 API Key 和模型…";
+            return card?.UsingBeeBridge == true ? "更换 API Key 或模型…" : "接入蜂桥…";
+        }
+        return visibleWorkspace is not null ? "改用工作 Key…" :
+            card?.Binding?.Current.TenantId is not null ? "改用个人 Key…" : "接入蜂桥…";
+    }
 
     private ToolWorkspaceBinding? EffectiveBinding(ToolCard card) =>
         card.NeedsRestart ? card.Binding?.Previous : card.Binding?.Current;
 
     private string? ToolScopeLabel(ToolCard card)
     {
+        if (card.WorkBuddy is not null) return null;
         if (card.ManualWorkspace is not null) return "手动配置 · 待核验";
         var active = EffectiveBinding(card);
         if (active?.AccountId == workspaceOwner && active is not null)

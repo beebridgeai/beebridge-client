@@ -170,9 +170,11 @@ public sealed class AccountServiceTests
                 {
                     new { id = "claude", supported_endpoint_types = new[] { "anthropic" } },
                     new { id = "gpt", supported_endpoint_types = new[] { "openai-response" } },
+                    new { id = "chat", supported_endpoint_types = new[] { "openai" } },
+                    new { id = "image", supported_endpoint_types = new[] { "openai", "image-generation" } },
                     new { id = "possible" }
                 } }),
-                "/api/pricing" => AccountFixture.Data(new[] { new { model_name = "possible", supported_endpoint_types = new[] { "openai-response" } },
+                "/api/pricing" => AccountFixture.Data(new[] { new { model_name = "possible", supported_endpoint_types = new[] { "openai-response", "openai" } },
                     new { model_name = "unavailable-to-key", supported_endpoint_types = new[] { "openai-response" } } }),
                 _ => throw new InvalidOperationException("Unexpected request")
             };
@@ -191,6 +193,7 @@ public sealed class AccountServiceTests
         Assert.All(fixture.Requests, request => Assert.Equal("/api/token/", request.Path));
         Assert.Equal(["gpt", "possible"], await service.GetModelsAsync(1, ModelProtocol.Responses));
         Assert.Equal(["claude"], await service.GetModelsAsync(1, ModelProtocol.Messages));
+        Assert.Equal(["chat", "possible"], await service.GetModelsAsync(1, ModelProtocol.ChatCompletions));
         rejected = true;
         Assert.Equal(AccountErrorCode.ModelKeyRejected,
             (await Assert.ThrowsAsync<AccountException>(() => service.GetModelsAsync(1, ModelProtocol.Responses))).Code);

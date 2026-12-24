@@ -29,7 +29,7 @@ struct InstallProgress: Equatable, Sendable {
 
     let stage: Stage
     let detail: String
-    var fractionCompleted: Double? = nil
+    var download: InstallerDownloadProgress? = nil
 }
 
 enum InstallerError: Error, LocalizedError, Equatable, Sendable {
@@ -87,7 +87,7 @@ struct InstallerDependencies: Sendable {
     var registeredApplications: @MainActor @Sendable (String) -> [URL] = {
         NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0)
     }
-    var download: @Sendable (InstallerDownload, URL, @escaping @Sendable (Double?) -> Void) async throws -> Void = {
+    var download: @Sendable (InstallerDownload, URL, @escaping @Sendable (InstallerDownloadProgress) -> Void) async throws -> Void = {
         try await InstallerTransport.download($0, to: $1, progress: $2)
     }
     var run: @Sendable (InstallerProcess) async throws -> InstallerProcess.Result = { try await $0.run() }
@@ -231,12 +231,32 @@ actor DesktopInstaller {
         }
     }
 
+    func detectWorkBuddy() async -> (InstallStatus, String?) {
+        do {
+            let app = try await desktopApp(.workBuddy)
+            let status = app.status(missingDetail: "未安装 WorkBuddy。")
+            guard case .verified(let target, _) = app, target.isCurrent else { return (status, nil) }
+            let info = CFBundleCopyInfoDictionaryInDirectory(target.url as CFURL) as? [String: Any]
+            return (status, info?["CFBundleShortVersionString"] as? String)
+        } catch { return (Self.detectionCancelled, nil) }
+    }
+
+    func openWorkBuddy() async throws {
+        guard case .verified(let app, _) = try await desktopApp(.workBuddy), app.isCurrent else {
+            throw InstallerError.unverifiedInstallation
+        }
+        try Task.checkCancellation()
+        do { try await dependencies.openApplication(app.url) }
+        catch { throw InstallerError.launchFailed }
+    }
+
     private func detectInstallation(_ product: DesktopInstallTarget) async -> InstallStatus {
         do {
             let discovery: Discovery
             switch product {
             case .tool(.codex): discovery = try await desktopApp(.codex)
             case .tool(.claude): discovery = try await discoverCLI(.claude, includeBundle: false)
+            case .workBuddy: discovery = try await desktopApp(.workBuddy)
             case .claudeApp: discovery = try await desktopApp(.claude)
             }
             try Task.checkCancellation()
@@ -311,7 +331,7 @@ actor DesktopInstaller {
         } else {
             folder = nil
         }
-        let discovery = try await desktopApp(tool, requireFolderSupport: folder != nil)
+        let discovery = try await desktopApp(tool == .codex ? .codex : .claude, requireFolderSupport: folder != nil)
         try Task.checkCancellation()
         let target: InstallerVerifiedPath
         switch discovery {
@@ -535,6 +555,10 @@ actor DesktopInstaller {
         try await installProduct(.claudeApp, onProgress: onProgress)
     }
 
+    func installWorkBuddy(onProgress: @escaping @Sendable (InstallProgress) -> Void) async throws {
+        try await installProduct(.workBuddy, onProgress: onProgress)
+    }
+
     private func installProduct(_ product: DesktopInstallTarget,
                                 onProgress: @escaping @Sendable (InstallProgress) -> Void) async throws {
         try Task.checkCancellation()
@@ -563,6 +587,10 @@ actor DesktopInstaller {
                     in: directory, onProgress: onProgress)
             case .tool(.claude):
                 artifact = try await prepareClaude(in: directory, onProgress: onProgress)
+            case .workBuddy:
+                artifact = try await prepareDiskImage(InstallerSources.workBuddyImage(dependencies.architecture),
+                    filename: "WorkBuddy.dmg", identity: .workBuddy, name: product.name, origin: InstallerSources.workBuddyPage,
+                    in: directory, onProgress: onProgress)
             case .claudeApp:
                 artifact = try await prepareDiskImage(InstallerSources.claudeAppImage, filename: "Claude.dmg",
                     identity: .claudeDesktop, name: product.name, origin: Self.claudeAppInstallURL,
@@ -589,8 +617,10 @@ actor DesktopInstaller {
         }
     }
 
-    private func desktopApp(_ tool: ClientTool, requireFolderSupport: Bool = false) async throws -> Discovery {
-        let name = tool == .codex ? "Codex 桌面端" : "Claude 桌面端"
+    private enum DesktopProduct { case codex, claude, workBuddy }
+
+    private func desktopApp(_ tool: DesktopProduct, requireFolderSupport: Bool = false) async throws -> Discovery {
+        let name = tool == .workBuddy ? "WorkBuddy" : tool == .codex ? "Codex 桌面端" : "Claude 桌面端"
         let candidates = try await desktopCandidates(tool)
         // Apple Silicon can also open an installed Intel app under Rosetta.
         let requiredArchitecture: InstallerArchitecture? = dependencies.architecture == .x86_64 ? .x86_64 : nil
@@ -678,9 +708,13 @@ actor DesktopInstaller {
         return found ? .unverified("检测到内置 Codex CLI，但无法核验桌面端或 CLI。请重新安装或按官方指南安装独立 CLI。") : nil
     }
 
-    private func desktopCandidates(_ tool: ClientTool) async throws -> [(URL, InstallerCodeIdentity, Bundle)] {
-        let identities: [InstallerCodeIdentity] = tool == .codex ? [.codexDesktop, .codexDesktopBeta] : [.claudeDesktop]
-        let bundleNames = tool == .codex ? InstallerCodeIdentity.codexBundleNames : ["Claude.app"]
+    private func desktopCandidates(_ tool: DesktopProduct) async throws -> [(URL, InstallerCodeIdentity, Bundle)] {
+        let identities: [InstallerCodeIdentity], bundleNames: [String]
+        switch tool {
+        case .codex: identities = [.codexDesktop, .codexDesktopBeta]; bundleNames = InstallerCodeIdentity.codexBundleNames
+        case .claude: identities = [.claudeDesktop]; bundleNames = ["Claude.app"]
+        case .workBuddy: identities = [.workBuddy]; bundleNames = ["WorkBuddy.app"]
+        }
         let locations = dependencies.applicationDirectories + [dependencies.home.appendingPathComponent("Applications")]
         let allowedLocations = locations.compactMap { InstallerCodexNPM.realURL($0)?.pathComponents }
         let known = locations.flatMap { directory in
@@ -759,9 +793,10 @@ actor DesktopInstaller {
     private func fetch(_ asset: InstallerDownload, to destination: URL, detail: String,
                        onProgress: @escaping @Sendable (InstallProgress) -> Void) async throws {
         do {
-            onProgress(InstallProgress(stage: .downloading, detail: detail))
-            try await dependencies.download(asset, destination) { fraction in
-                onProgress(InstallProgress(stage: .downloading, detail: detail, fractionCompleted: fraction))
+            onProgress(InstallProgress(stage: .downloading, detail: detail,
+                                       download: .init(receivedBytes: 0, totalBytes: asset.exactSize)))
+            try await dependencies.download(asset, destination) { download in
+                onProgress(InstallProgress(stage: .downloading, detail: detail, download: download))
             }
             try Task.checkCancellation()
             guard let size = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize,

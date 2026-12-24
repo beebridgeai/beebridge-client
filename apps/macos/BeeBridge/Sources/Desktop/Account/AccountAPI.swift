@@ -44,6 +44,15 @@ struct AccountAPI {
         return try catalog.verifiedModels(for: tool, fallback: pricing)
     }
 
+    func workBuddyModels(key: String) async throws -> [String] {
+        let catalog = try await selectedKeyCatalog(key: key, requireValidMetadata: true)
+        let fallback = catalog.needsPricing ? try await publicProtocolPricing() : nil
+        try Task.checkCancellation()
+        let models = catalog.workBuddyModels(fallback: fallback)
+        guard !models.isEmpty else { throw DesktopAccountError.noChatModels }
+        return models
+    }
+
     func codexDesktopModels(key: String) async throws -> [String] {
         let catalog = try await selectedKeyCatalog(key: key, requireValidMetadata: true)
         if catalog.isEmpty { return [] }

@@ -7,7 +7,7 @@ using Windows.Management.Deployment;
 
 namespace BeeBridge.Platform;
 
-public enum DesktopTool { Codex, Claude }
+public enum DesktopTool { Codex, Claude, WorkBuddy }
 
 public sealed record DesktopInstallation(bool Installed, string Label, string? Version, string? Channel = null, Architecture? Architecture = null, string? ApplicationDirectory = null);
 
@@ -23,7 +23,8 @@ public sealed partial class DesktopApplications
     public async Task<DesktopInstallation> DetectAsync(DesktopTool tool)
     {
         var target = await FindAsync(tool);
-        return new DesktopInstallation(target != null, target?.Label ?? (tool == DesktopTool.Codex ? "Codex" : "Claude"), target?.Version, target?.Channel, target?.Architecture, target?.CodexDirectory ??
+        return new DesktopInstallation(target != null, target?.Label ?? tool.ToString(), target?.Version,
+            target?.Channel, target?.Architecture, target?.CodexDirectory ??
             (target?.Executable is { } executable ? Path.GetDirectoryName(executable) : target?.PackageDirectory));
     }
 
@@ -59,10 +60,16 @@ public sealed partial class DesktopApplications
         Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
     }
 
-    internal static string MainAppUserModelId(DesktopTool tool) => tool == DesktopTool.Codex ? CodexFamily + "!App" : ClaudeFamily + "!Claude";
+    internal static string MainAppUserModelId(DesktopTool tool) => tool switch
+    {
+        DesktopTool.Codex => CodexFamily + "!App",
+        DesktopTool.Claude => ClaudeFamily + "!Claude",
+        _ => throw new ArgumentOutOfRangeException(nameof(tool))
+    };
 
     private static async Task<Target?> FindAsync(DesktopTool tool)
     {
+        if (tool == DesktopTool.WorkBuddy) return await Task.Run(FindWorkBuddy);
         string family = tool == DesktopTool.Codex ? CodexFamily : ClaudeFamily;
         var manager = new PackageManager();
         // The current Codex package can display as ChatGPT. The legacy ChatGPT-only package is a different application.

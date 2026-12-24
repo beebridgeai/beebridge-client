@@ -20,7 +20,12 @@ internal sealed partial class WindowsDesktop
 
     public Task<AuthorizedWorkKey> AuthorizeWorkKeyAsync(WorkspaceMembership workspace, WorkspaceKey? key, DesktopTool tool,
         WorkKeyDelivery delivery, CancellationToken token) => account.AuthorizeWorkKeyAsync(workspace, key,
-            tool == DesktopTool.Codex ? WorkKeyTool.Codex : WorkKeyTool.Claude, delivery, token);
+            tool switch
+            {
+                DesktopTool.Codex => WorkKeyTool.Codex,
+                DesktopTool.Claude => WorkKeyTool.Claude,
+                _ => throw new InvalidOperationException("此工具不支持工作 Key。")
+            }, delivery, token);
 
     public void OpenWorkspaceKeys(WorkspaceMembership workspace)
     {
@@ -58,6 +63,7 @@ internal sealed partial class WindowsDesktop
             });
         }
 
+        if (tool != DesktopTool.Claude) throw new InvalidOperationException("此工具不支持工作 Key。");
         var installation = await DetectClaudeAsync() ?? throw new InvalidOperationException("尚未安装 Claude Desktop。");
         EnsureSession(generation, token);
         var claudePlan = claude.PreviewBinding(installation);

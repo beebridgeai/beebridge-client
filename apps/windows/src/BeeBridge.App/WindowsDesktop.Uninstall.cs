@@ -19,6 +19,10 @@ internal sealed partial class WindowsDesktop
                 var plan = desktop.codex.PreviewRestore(scope);
                 changes.Add((Describe(plan), () => desktop.codex.ConfirmRestore(plan)));
             }
+            else if (scope == WorkBuddyService.Scope)
+            {
+                changes.Add(("移除蜂桥为 WorkBuddy 添加的模型。", desktop.workBuddy.PreviewRestore()));
+            }
             else if (scope == ClaudeGatewayService.TransactionScope)
             {
                 var plan = desktop.claude.PreviewRestore();

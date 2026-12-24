@@ -1,14 +1,16 @@
 # 蜂桥桌面端 · macOS
 
-双击应用打开连接中心。菜单栏可以查看余额、安装桌面应用或按当前配置打开 Codex 和 Claude Desktop。关闭主窗口后仍可使用菜单栏。支持 macOS 14 或更新版本。
+双击应用打开连接中心。菜单栏可以查看余额、安装桌面应用或按当前配置打开 Codex、Claude Desktop 和 WorkBuddy。关闭主窗口后仍可使用菜单栏。支持 macOS 14 或更新版本。
 
-本机未安装桌面 App 时点「下载安装」。仅安装命令行工具也会显示桌面版安装入口。完成安装后，点「打开 Codex」或「打开 Claude」即可按当前配置启动。需要接入或恢复时，从「管理配置…」选择对应操作。原先使用第三方服务的配置会恢复为该服务。Codex 的「在终端中打开」继续使用已选择的配置目录、项目和 Profile。[Claude 桌面版下载](https://claude.com/download)
+本机未安装桌面 App 时点「下载安装」。仅安装命令行工具也会显示桌面版安装入口。下载过程中会显示已下载大小。总大小已知时，还会显示进度条和百分比。返回列表后下载会继续，点击「安装进度…」可以查看或取消下载。完成安装后，点对应工具的「打开」按钮即可按当前配置启动。需要接入或恢复时，从「管理配置…」选择对应操作。原先使用第三方服务的配置会恢复为该服务。Codex 的「在终端中打开」继续使用已选择的配置目录、项目和 Profile。[Claude 桌面版下载](https://claude.com/download)
 
 首次接入 Codex，选择有效的 API Key，完成核验后即可保存。「高级模型设置」默认使用「沿用 Codex 设置」，也可从当前 Key 支持的 Responses 模型中选择。点「API Key…」可以重新选择。原有显式选择会在展开后显示。
 
 「设置…」中可以进入蜂桥控制台，或开启「开机自启动」。macOS 用户登录时，蜂桥驻留菜单栏。系统要求批准时，在登录项中允许蜂桥。如果旧版蜂桥曾接管 Claude Code CLI，这里还可以恢复接入前的配置。恢复时核对目标和差异，即使已卸载 CLI 也可操作。
 
 Claude 桌面应用的「桌面 Gateway」使用独立的本机 Profile。选择模型 API Key 后，默认由 Claude Desktop 在启动时请求网关的 `/v1/models`，填充该 Key 可用且能识别的 Claude 模型。需要固定模型或使用路由别名时，可显式指定。应用会保存并选中 BeeBridge Profile，记住前一个 Profile 供恢复。以前通过蜂桥固定到单一模型的用户，可以选择自动发现并重新应用。Claude 完全退出并重新打开后加载已保存的 Gateway。首次使用时，确认「应用到 Claude Desktop」会创建本机 Profile。如果 Claude 重启后仍进入 Claude.ai，请在 Developer → Configure Third-Party Inference… 右上角选择 BeeBridge，再点 Apply Changes → Relaunch now。若没有 Developer 菜单，先打开 Help → Troubleshooting → Enable Developer Mode。[本地配置与生效时机](https://claude.com/docs/third-party/claude-desktop/configuration-format) · [官方导入流程](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
+
+WorkBuddy 国内版按 Mac 芯片类型下载腾讯发布的 5.13.2 磁盘映像，校验通过后按提示完成安装。5.11.3 和 5.13.2 个人版可在确认路径后向 `~/.workbuddy/models.json` 批量添加蜂桥模型。选择 Key 后可搜索、多选或全选可用的对话模型。「全选」会同时勾选工具调用，并跳过与手动配置同名的模型。可逐项取消工具调用，再点「全选」可补齐。「清空」会清除两列勾选。该文件明文保存模型 Key，请勿分享。需要更换时使用「管理配置 → 更换 API Key 或模型」。所有勾选的模型共用同一 Key，未勾选的蜂桥模型会在确认后移除。build 25 能读取 build 24 的单模型记录。批量接入后，请在新版中管理和恢复配置。WorkBuddy 保留自己的账号。在 WorkBuddy 的对话中选择新模型，列表未刷新时完全退出后重开。其他版本、自定义目录和不兼容的文件请查看手动配置步骤。
 
 现有 Codex 配置已经指向蜂桥，但本机没有接入前记录时，从「管理配置…」选择恢复操作会进入「切回 Codex 官方默认」预览。之后可从「管理配置…」切回已保存的蜂桥路由。官方服务可能要求登录自己的 ChatGPT 账户。
 

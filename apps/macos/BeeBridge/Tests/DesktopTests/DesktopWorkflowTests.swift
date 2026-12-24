@@ -343,7 +343,7 @@ final class DesktopWorkflowTests: XCTestCase {
         deps.download = { asset, url, progress in
             downloads.append(asset.url)
             let isClaude = asset.url == InstallerSources.claudeAppImage.url
-            progress(isClaude ? 0.25 : 0.5)
+            progress(.init(receivedBytes: isClaude ? 1 : 2, totalBytes: 4))
             var stream = (isClaude ? claudeStream : codexStream).makeAsyncIterator()
             _ = await stream.next()
             try Task.checkCancellation()
@@ -358,6 +358,7 @@ final class DesktopWorkflowTests: XCTestCase {
         try await waitUntil { store.claudeApp.canInstall && store.installState(.tool(.codex)).canInstall }
         store.performDesktopAction(.claude)
         try await waitUntil { store.claudeApp.detail.hasSuffix("25%") }
+        XCTAssertEqual(store.claudeApp.downloadProgress?.fractionCompleted, 0.25)
         store.performDesktopAction(.claude)
         XCTAssertEqual(store.sheet, .install(.claudeApp))
         store.dismissSheet()
@@ -368,11 +369,14 @@ final class DesktopWorkflowTests: XCTestCase {
         store.cancelInstall(.claudeApp)
         claudeGate.finish()
         try await waitUntil { !store.claudeApp.busy }
+        XCTAssertNil(store.claudeApp.downloadProgress)
+        XCTAssertEqual(store.installState(.tool(.codex)).downloadProgress?.percent, 50)
         XCTAssertEqual(store.sheet, .install(.tool(.codex)))
         XCTAssertTrue(store.installState(.tool(.codex)).busy)
         XCTAssertFalse(store.claudeApp.installPending)
         codexGate.finish()
         try await waitUntil { store.installState(.tool(.codex)).awaitingExternalInstall }
+        XCTAssertNil(store.installState(.tool(.codex)).downloadProgress)
         XCTAssertEqual(handoffs.values, [.diskImage])
         XCTAssertEqual(downloads.values.count, 2)
         XCTAssertEqual(downloads.values.first, InstallerSources.claudeAppImage.url)

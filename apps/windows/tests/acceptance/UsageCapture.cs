@@ -288,7 +288,7 @@ public sealed partial class MainWindow
             .ToArray();
         var fixture = new ConfigurationDesktop
         {
-            CenterHome = new HomeView("演示账户", "$62.40", new(true, "其他服务"), new(true, "蜂桥", UsingBeeBridge: true), false),
+            CenterHome = new HomeView("演示账户", "$62.40", new(true, "其他服务"), new(true, "蜂桥", UsingBeeBridge: true), new(false, "未安装"), false),
             CenterOverview = new UsageView("$25.80", null, daily, "已同步 · 2026年12月10日 17:20")
         };
         var window = new MainWindow(fixture, () => { });
@@ -365,9 +365,12 @@ public sealed partial class MainWindow
                 var codex = await VerifyActionAsync(window.CodexOpen, viewport);
                 var claude = await VerifyActionAsync(window.ClaudeOpen, viewport);
                 if (codex.Bottom > claude.Top + tolerance)
-                    throw new InvalidOperationException("两个工具行应按 Codex、Claude 的顺序布局。");
+                    throw new InvalidOperationException("Claude 工具行应位于 Codex 下方。");
                 VerifyToolRow(await VerifyActionAsync(window.CodexManage, viewport), codex);
                 VerifyToolRow(await VerifyActionAsync(window.ClaudeManage, viewport), claude);
+                var buddy = await VerifyActionAsync(window.WorkBuddyOpen, viewport, allowScroll: true);
+                VerifyToolRow(await VerifyActionAsync(window.WorkBuddyManage, viewport, allowScroll: true), buddy);
+                await ScrollToAsync(0);
 
                 if (window.SignedIn)
                 {
@@ -512,12 +515,41 @@ public sealed partial class MainWindow
             "bb01311f-3825-4f53-bc64-11803cf19a59", "101", "1");
         var first = new WorkspaceKey("11111111-2222-4333-8444-555555555555", "研发", "auto", "****1111", true, new string('a', 32));
         var second = first with { Uuid = "11111111-2222-4333-8444-555555555556", Name = "测试" };
-        fixture.CenterHome = new("合成账户", "$0.00", new(true, "原蜂桥配置"), new(false, "未安装"), false, AccountId: 21);
+        fixture.CenterHome = new("合成账户", "$0.00", new(true, "原蜂桥配置"), new(false, "未安装"),
+            new(true, "官方默认", SupportsModelEdit: true, WorkBuddy: new([], new HashSet<string> { "manual" })), false, AccountId: 21);
         fixture.Workspaces = new("21", true, [workspace]);
         home = fixture.CenterHome;
         workspaceDirectory = fixture.Workspaces;
         workspaceOwner = 21;
         SetVisibleWorkspace(workspace, null);
+        if (!TraySetupLabel(DesktopTool.WorkBuddy).Contains("个人 API Key", StringComparison.Ordinal) ||
+            !TraySetupLabel(DesktopTool.Codex).Contains("工作 Key", StringComparison.Ordinal) ||
+            !TraySetupLabel(DesktopTool.Claude).Contains("工作 Key", StringComparison.Ordinal))
+            throw new InvalidOperationException("企业空间中仅 Codex 和 Claude Desktop 可改用工作 Key。");
+
+        var workBuddy = SetupAsync(DesktopTool.WorkBuddy);
+        var buddyDialog = await WaitForDialogAsync("配置 WorkBuddy");
+        var buddyPanel = (StackPanel)((ScrollViewer)buddyDialog.Content).Content;
+        var models = buddyPanel.Children.OfType<Expander>().Single();
+        var personal = buddyPanel.Children.OfType<CheckBox>().Single();
+        using (var deadline = new CancellationTokenSource(timeout))
+        {
+            while (models.Visibility != Visibility.Visible && !deadline.IsCancellationRequested)
+                await App.WaitForFramesAsync();
+        }
+        if (!buddyDialog.IsPrimaryButtonEnabled || models.IsExpanded || personal.IsChecked != true ||
+            models.Header is not TextBlock { Text: "模型列表 · 已选 2 / 2" })
+            throw new InvalidOperationException("WorkBuddy 应默认收起列表、全选可用模型并勾选个人版。");
+        models.IsExpanded = true;
+        var list = ((StackPanel)models.Content).Children.OfType<ScrollViewer>().Single();
+        var rows = ((StackPanel)list.Content).Children.OfType<Grid>().ToArray();
+        if (rows.Length != 3 || rows.Take(2).SelectMany(row => row.Children.OfType<CheckBox>()).Count(box => box.IsChecked == true) != 4 ||
+            rows[2].Children.OfType<CheckBox>().Single() is not { IsEnabled: false, IsChecked: false })
+            throw new InvalidOperationException("WorkBuddy 应同时开启工具调用，并跳过手动添加的同名模型。");
+        InvokeButton(CommandButton(buddyDialog, "CloseButton"));
+        await workBuddy.WaitAsync(timeout);
+        if (fixture.WorkPreviews != 0 || fixture.WorkKeyReads != 0 || fixture.WorkKeyRequests != 0)
+            throw new InvalidOperationException("配置 WorkBuddy 时不得读取或申请工作 Key。");
 
         var single = ChooseWorkKeyAsync(DesktopTool.Codex, workspace, [first], CancellationToken.None);
         var dialog = await WaitForDialogAsync("为 Codex 选择工作 Key");
@@ -804,15 +836,22 @@ public sealed partial class MainWindow
             Requests.Add(keyId);
             await Task.Yield();
             token.ThrowIfCancellationRequested();
+            if (tool == DesktopTool.WorkBuddy) return new([$"fixture-{keyId}", "chat", "manual"], false);
             return new([$"fixture-{keyId}"], true);
         }
 
         public Task<HomeView> ReadHomeAsync(CancellationToken token) => Task.FromResult(CenterHome ??
-            new HomeView("合成账户", "$0.00", new(true, "合成状态"), new(ClaudeInstalled, "合成状态"), false));
+            new HomeView("合成账户", "$0.00", new(true, "合成状态"), new(ClaudeInstalled, "合成状态"), new(false, "未安装"), false));
         public async Task<ToolCard> ReadCardAsync(DesktopTool tool)
         {
             var view = await ReadHomeAsync(CancellationToken.None);
-            return tool == DesktopTool.Codex ? view.Codex : view.Claude;
+            return tool switch
+            {
+                DesktopTool.Codex => view.Codex,
+                DesktopTool.Claude => view.Claude,
+                DesktopTool.WorkBuddy => view.WorkBuddy,
+                _ => throw new ArgumentOutOfRangeException(nameof(tool))
+            };
         }
         public Task ConnectAsync(CancellationToken token) => throw new NotSupportedException();
         public void Disconnect() => CenterHome = (CenterHome ?? throw new NotSupportedException()) with { Account = null };

@@ -11,7 +11,14 @@ macOS 的公开客户端 ID 是 `beebridge-macos`，Windows 使用独立的 `bee
 | `GET /api/user/self`、`GET /api/status` | 本人资料与原生额度、当前 quota/USD 比例。以十进制换算金额，比例未知时保留未知。 |
 | `GET /api/token/`、`POST /api/token/{id}/key` | 分页读取脱敏 Key，按选中的 ID 取密。 |
 | `GET /v1/models` | 验证所选 Key 并读取其模型目录。Codex 的「沿用 Codex 设置」允许有效空目录或缺少协议声明。手动下拉项只展示已核实支持 Responses 的模型。网关拒绝 Key、响应损坏或网络错误时提示重试。 |
+| `GET /api/pricing` | 当所选 Key 的目录缺少协议声明时，为 Codex 和 WorkBuddy 补充同名模型的协议信息。不能据此扩展 Key 可用的模型范围。 |
 | `GET /desktop/v1/usage` | 用本人 PAT 读取窗口内的用量。日期、模型、小时、请求数、Tokens 和账户费用保持同一统计口径。 |
+
+## WorkBuddy 自定义模型
+
+WorkBuddy 需要明确选择支持 `openai` 的模型。目录声明接口时必须匹配 `POST /v1/chat/completions`，排除同时标注图像生成、向量、视频或重排的条目。目录未提供可靠的工具调用能力标记。单独勾选新模型时默认关闭工具调用。「全选」同时勾选可用模型和工具调用，随后可逐项关闭。「清空」清除两列勾选。蜂桥自身不发送测试推理请求。
+
+用户确认后将同一个模型 Key 明文写入个人版 `.workbuddy/models.json` 的各个选中条目。全选仅覆盖此 Key 的兼容模型，跳过手动添加的同名模型。蜂桥不修改 WorkBuddy 的登录身份和辅助任务选择。连接中心仅统计经过本地恢复记录核对的蜂桥模型。数量为零时显示「官方默认」，有记录时显示「已配置 N 个蜂桥模型」。读取失败或出现冲突时提示核对配置。数量不代表会话正在使用的模型。断开蜂桥账户后仍可离线恢复。
 
 ## 时间区间与显示
 

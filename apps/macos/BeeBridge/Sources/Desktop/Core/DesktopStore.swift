@@ -32,6 +32,13 @@ final class DesktopStore: ObservableObject {
     @Published private(set) var busyRestorePreview = false
     @Published private(set) var contexts: [ClientTool: DesktopToolContext] = [:]
     @Published private(set) var tools: [ClientTool: DesktopToolState] = [:]
+    @Published private(set) var workBuddyApp = DesktopToolState()
+    @Published private(set) var workBuddyStatus = WorkBuddyStatus.unavailable("正在核对配置…")
+    @Published private(set) var workBuddyVersion: String?
+    @Published private(set) var workBuddyBusy = false
+    private let workBuddyLibrary: WorkBuddyModelLibrary?
+    private var workBuddyDetectionTask: Task<Void, Never>?
+    private var workBuddyRevision = UUID()
     @Published private(set) var claudeApp = DesktopToolState()
     @Published private(set) var claudeDesktopLaunchError: String?
     @Published private(set) var claudeDesktopStatus: ClaudeDesktopGatewayStatus?
@@ -75,12 +82,14 @@ final class DesktopStore: ObservableObject {
     convenience init() {
         self.init(accounts: DesktopAccountService(), routes: DesktopRouteService(), installer: DesktopInstaller(),
                   stats: DesktopUsageService(), recordsURL: LocalRecords.location,
-                  claudeDesktopLibrary: ClaudeDesktopGatewayLibrary(), credentialMigration: CredentialMigration())
+                  claudeDesktopLibrary: ClaudeDesktopGatewayLibrary(), credentialMigration: CredentialMigration(),
+                  workBuddyLibrary: WorkBuddyModelLibrary())
     }
     init(accounts: DesktopAccountService, routes: DesktopRouteService, installer: DesktopInstaller,
          stats: DesktopUsageService, recordsURL: URL, claudeDesktopGateway: ClaudeDesktopGateway = .init(),
          claudeDesktopLibrary: ClaudeDesktopGatewayLibrary? = nil, inspectRoute: RouteInspection? = nil,
-         credentialMigration: CredentialMigration? = nil) {
+         credentialMigration: CredentialMigration? = nil, workBuddyLibrary: WorkBuddyModelLibrary? = nil) {
+        self.workBuddyLibrary = workBuddyLibrary
         self.accounts = accounts; self.routes = routes; self.installer = installer; self.stats = stats; self.recordsURL = recordsURL
         self.inspectRoute = inspectRoute ?? { service, tool, accountID in
             try await service.inspect(tool, accountID: accountID)
@@ -230,6 +239,7 @@ final class DesktopStore: ObservableObject {
     }
     func detect() {
         guard credentialsReady else { return }
+        detectWorkBuddy()
         detectClaudeApp()
         detectTools()
         Task { await refreshLegacyClaudeRestore() }
@@ -237,13 +247,15 @@ final class DesktopStore: ObservableObject {
 
     func detectInstallation(_ target: DesktopInstallTarget) {
         guard credentialsReady, target != .tool(.claude) else { return }
-        if target == .claudeApp { detectClaudeApp() }
+        if target == .workBuddy { detectWorkBuddy() }
+        else if target == .claudeApp { detectClaudeApp() }
         else { detectTools() }
     }
 
     private func detectAfterCurrentProbe(_ target: DesktopInstallTarget) async {
         let observedInstall = installIDs[target]
         switch target {
+        case .workBuddy: await workBuddyDetectionTask?.value
         case .claudeApp: await claudeAppDetectionTask?.value
         case .tool: await detectionTask?.value
         }
@@ -307,6 +319,129 @@ final class DesktopStore: ObservableObject {
         return status.primary
     }
 
+    private func detectWorkBuddy() {
+        guard let library = workBuddyLibrary, workBuddyDetectionTask == nil,
+              installTasks[.workBuddy] == nil, !workBuddyBusy else { return }
+        let install = installIDs[.workBuddy], revision = workBuddyRevision
+        workBuddyDetectionTask = Task {
+            defer { workBuddyDetectionTask = nil }
+            let (status, version) = await installer.detectWorkBuddy()
+            let config = await library.inspect(installed: status.installed)
+            guard install == installIDs[.workBuddy], revision == workBuddyRevision else { return }
+            workBuddyApp.updateInstallation(status)
+            workBuddyApp.detail = workBuddyApp.installPending ? "等待完成系统安装，再重新检测。" : status.detail
+            workBuddyVersion = version
+            workBuddyStatus = config
+        }
+    }
+
+    var workBuddyAction: DesktopPrimaryAction {
+        if installTasks[.workBuddy] != nil || workBuddyApp.installPending { return .installProgress }
+        if workBuddyApp.installed == nil { return .detecting }
+        if workBuddyApp.installationUnverified { return .verifyInstallation }
+        if workBuddyBusy { return .busy }
+        return workBuddyApp.canInstall ? .install : .openApp
+    }
+
+    func openWorkBuddy() {
+        guard workBuddyAction == .openApp else { return }
+        workBuddyBusy = true
+        Task {
+            defer { workBuddyBusy = false }
+            do { try await installer.openWorkBuddy() }
+            catch { notice = "无法打开 WorkBuddy，请重新检测安装。" }
+        }
+    }
+
+    func configureWorkBuddy() {
+        guard workBuddyApp.installed == true, !workBuddyBusy, !busyBinding,
+              sheet == nil || sheet == .workBuddy else { return }
+        guard let user = session, !needsReconnect, user.expiresAt > Date() else {
+            requestBindingLogin(.workBuddy)
+            return
+        }
+        clearBinding()
+        sheet = .workBuddy
+        busyBinding = true
+        let request = bindID, epoch = generation
+        bindTask = Task {
+            defer { finishBindingRequest(request) }
+            do {
+                let list = try await accounts.keys(user)
+                guard isCurrentBinding(.workBuddy, request: request, epoch: epoch) else { return }
+                keys = list
+                guard let key = list.first(where: \.usable) else {
+                    bindingMessage = "没有可用的 API Key，请在蜂桥控制台检查。"
+                    return
+                }
+                selectKey(key.id)
+            } catch {
+                if isCurrentBinding(.workBuddy, request: request, epoch: epoch) {
+                    reportBindingError(error, target: .workBuddy)
+                }
+            }
+        }
+    }
+
+    var workBuddyCanWrite: Bool {
+        workBuddyApp.installed == true && ["5.11.3", "5.13.2"].contains(workBuddyVersion ?? "")
+            && workBuddyStatus.canEdit
+    }
+
+    private func workBuddyKey() throws -> String {
+        guard sheet == .workBuddy, !busyBinding, !needsReconnect, let user = session,
+              user.expiresAt > Date(), let id = selectedKeyID, !models.isEmpty,
+              let key = try accounts.cachedModelKey(accountID: user.id, keyID: id),
+              Self.keyFingerprint(key) == verifiedBindingKeyFingerprint else { throw DesktopAccountError.invalidKeySelection }
+        return key
+    }
+
+    func copyWorkBuddyKey() {
+        do { bindingMessage = try claudeDesktopGateway.copyKey(workBuddyKey()) ? "已复制，两分钟后自动清除。" : "复制失败。" }
+        catch { bindingMessage = error.localizedDescription }
+    }
+
+    func changeWorkBuddy(expecting preview: WorkBuddyStatus, selection: Set<String> = [], tools: Set<String> = []) {
+        let restoring = sheet == .workBuddyRestore
+        guard let library = workBuddyLibrary, !workBuddyBusy, !busyBinding,
+              restoring ? !preview.managed.isEmpty : workBuddyCanWrite && sheet == .workBuddy else { return }
+        let chosen = models.filter(selection.contains)
+        guard restoring || (!chosen.isEmpty && chosen.count == selection.count && tools.isSubset(of: selection)) else {
+            bindingMessage = "可选模型已变化，请重新选择。"
+            return
+        }
+        let key: String?
+        do { key = restoring ? nil : try workBuddyKey() }
+        catch { bindingMessage = error.localizedDescription; return }
+        workBuddyBusy = true
+        bindingMessage = nil
+        workBuddyRevision = UUID()
+        let epoch = generation, request = bindID, target = sheet, version = workBuddyVersion
+        Task {
+            defer { workBuddyBusy = false }
+            do {
+                if let key {
+                    let (_, detected) = await installer.detectWorkBuddy()
+                    guard generation == epoch, request == bindID, sheet == target else { return }
+                    guard detected == version, workBuddyCanWrite else {
+                        throw RouteProblem("WorkBuddy 安装已变化，请关闭窗口并重新检测。")
+                    }
+                    workBuddyStatus = try await library.apply(models: chosen, key: key, tools: tools, expecting: preview)
+                } else {
+                    workBuddyStatus = try await library.restore(expecting: preview)
+                }
+                guard generation == epoch, request == bindID, sheet == target else { return }
+                clearBinding()
+                sheet = nil
+                notice = restoring ? "已移除蜂桥添加的 \(preview.managed.count) 个模型。请检查引用它们的任务。" :
+                    "已配置 \(chosen.count) 个蜂桥模型。请在 WorkBuddy「新建任务」中选择一个蜂桥模型，后续新任务可沿用该选择。"
+            } catch {
+                workBuddyStatus = await library.inspect()
+                if request == bindID && sheet == target { bindingMessage = error.localizedDescription }
+            }
+        }
+    }
+
     private func detectClaudeApp() {
         guard claudeAppDetectionTask == nil, installTasks[.claudeApp] == nil else { return }
         let observedInstall = installIDs[.claudeApp]
@@ -365,7 +500,8 @@ final class DesktopStore: ObservableObject {
         let codex = tools[.codex]?.installed == true && tools[.codex]?.source == .bee
         let claude = claudeApp.installed == true && claudeDesktopStatus?.usingBeeBridge == true
             && claudeDesktopStatus?.canApply == true && claudeDesktopStatus?.conflict == false
-        return (codex ? 1 : 0) + (claude ? 1 : 0)
+        let workBuddy = workBuddyApp.installed == true && !workBuddyStatus.managed.isEmpty
+        return (codex ? 1 : 0) + (claude ? 1 : 0) + (workBuddy ? 1 : 0)
     }
 
     func primaryDesktopAction(for tool: ClientTool) -> DesktopPrimaryAction {
@@ -457,12 +593,17 @@ final class DesktopStore: ObservableObject {
     }
 
     func installState(_ target: DesktopInstallTarget) -> DesktopToolState {
-        target == .claudeApp ? claudeApp : tools[target.tool] ?? DesktopToolState()
+        switch target {
+        case .workBuddy: workBuddyApp
+        case .claudeApp: claudeApp
+        case .tool(let tool): tools[tool] ?? DesktopToolState()
+        }
     }
 
     private func updateInstallState(_ target: DesktopInstallTarget, _ update: (inout DesktopToolState) -> Void) {
         switch target {
         case .tool(let tool): update(&tools[tool, default: .init()])
+        case .workBuddy: update(&workBuddyApp)
         case .claudeApp: update(&claudeApp)
         }
     }
@@ -478,27 +619,31 @@ final class DesktopStore: ObservableObject {
     func install(_ target: DesktopInstallTarget) {
         let state = installState(target)
         guard target != .tool(.claude), state.canInstall, !state.busy, installTasks[target] == nil,
-              !hasBusyDesktopTool(target.tool) else { return }
+              !(target.tool.map(hasBusyDesktopTool) ?? workBuddyBusy) else { return }
         let id = UUID()
         installIDs[target] = id
         updateInstallState(target) { state in
             state.busy = true
+            state.downloadProgress = nil
             state.detail = "准备从指定来源下载安装程序…"
         }
         Analytics.capture("tool_install_started", properties: ["target": target.id])
         sheet = .install(target)
         installTasks[target] = Task {
             let reportProgress: @Sendable (InstallProgress) -> Void = { [weak self] progress in
-                Task { @MainActor in
+                DispatchQueue.main.async {
                     guard let self, self.installIDs[target] == id, self.installTasks[target]?.isCancelled == false else { return }
-                    let percent = progress.fractionCompleted.map { " \(Int($0 * 100))%" } ?? ""
-                    self.updateInstallState(target) { $0.detail = progress.detail + percent }
+                    self.updateInstallState(target) {
+                        $0.downloadProgress = progress.download
+                        $0.detail = progress.detail + (progress.download?.percent.map { " \($0)%" } ?? "")
+                    }
                 }
             }
             var recheckInstall = false
             do {
                 switch target {
                 case .tool(let tool): try await installer.install(tool, onProgress: reportProgress)
+                case .workBuddy: try await installer.installWorkBuddy(onProgress: reportProgress)
                 case .claudeApp: try await installer.installClaudeApp(onProgress: reportProgress)
                 }
                 updateInstallState(target) { state in
@@ -513,7 +658,10 @@ final class DesktopStore: ObservableObject {
                     recheckInstall = failure == .alreadyAvailable || failure == .unverifiedInstallation
                 }
             }
-            updateInstallState(target) { $0.busy = false }
+            updateInstallState(target) {
+                $0.busy = false
+                $0.downloadProgress = nil
+            }
             installTasks[target] = nil
             if recheckInstall || installState(target).installPending {
                 await detectAfterCurrentProbe(target)
@@ -573,7 +721,7 @@ final class DesktopStore: ObservableObject {
             usageAccessDenied = false
             resetWorkspaces()
         }
-        if session?.id != value.id || (newAuthorization && sheet == .claudeDesktopGateway) { clearBinding() }
+        if session?.id != value.id || (newAuthorization && (sheet == .claudeDesktopGateway || sheet == .workBuddy)) { clearBinding() }
         session = value; needsReconnect = expired || (needsReconnect && !newAuthorization)
         account = accountInfo(id: value.id, name: value.name, quota: value.quota, rate: value.quotaPerUSD, at: date)
     }
@@ -609,6 +757,7 @@ final class DesktopStore: ObservableObject {
                 notice = "已连接蜂桥账户。"
                 switch requestedBinding {
                 case .bind(let tool): retryBinding(tool, previouslyReviewed: codexLoginPreview)
+                case .workBuddy: configureWorkBuddy()
                 case .claudeDesktopGateway: openClaudeDesktopGateway()
                 default: break
                 }
@@ -972,9 +1121,10 @@ final class DesktopStore: ObservableObject {
     }
 
     func dismissSheet() {
-        guard !migratingCredentials, workBinding?.phase != .applying else { return }
+        guard !migratingCredentials, workBinding?.phase != .applying,
+              !workBuddyBusy || (sheet != .workBuddy && sheet != .workBuddyRestore),
+              sheet?.isClaudeDesktopGateway != true || claudeDesktopOperation == nil else { return }
         closeWorkBinding()
-        guard sheet?.isClaudeDesktopGateway != true || claudeDesktopOperation == nil else { return }
         pendingBinding = nil
         pendingCodexLoginPreview = nil
         clearBinding()
@@ -1458,6 +1608,9 @@ final class DesktopStore: ObservableObject {
         case .bind(let current):
             guard current == .codex else { return }
             saved = records.binding(accountID: user.id, tool: current)
+        case .workBuddy:
+            guard !workBuddyBusy else { return }
+            saved = nil
         case .claudeDesktopGateway:
             guard claudeDesktopOperation == nil else { return }
             saved = nil
@@ -1473,6 +1626,13 @@ final class DesktopStore: ObservableObject {
             defer { finishBindingRequest(request) }
             do {
                 guard isCurrentBinding(target, request: request, epoch: epoch) else { return }
+                if target == .workBuddy {
+                    let options = try await accounts.workBuddyModels(user, keyID: id)
+                    guard isCurrentBinding(target, request: request, epoch: epoch) else { return }
+                    verifiedBindingKeyFingerprint = try bindingKeyFingerprint(accountID: user.id, keyID: id)
+                    models = options
+                    return
+                }
                 if target == .claudeDesktopGateway {
                     let options = try await accounts.claudeDesktopModels(user, keyID: id)
                     guard isCurrentBinding(target, request: request, epoch: epoch) else { return }

@@ -37,7 +37,7 @@
     <None Update="Assets/BeeBridge.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- The wallet illustration is rendered from DesktopWalletArt.swift at 3x. -->
     <None Update="Assets/WalletBridge.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="$(DesktopMarks)/beebridge.png;$(DesktopMarks)/codex.svg;$(DesktopMarks)/claude.svg;$(DesktopMarks)/LICENSE.lobe-icons"
+    <None Include="$(DesktopMarks)/beebridge.png;$(DesktopMarks)/codex.svg;$(DesktopMarks)/claude.svg;$(DesktopMarks)/workbuddy.png;$(DesktopMarks)/LICENSE.lobe-icons"
           Link="Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

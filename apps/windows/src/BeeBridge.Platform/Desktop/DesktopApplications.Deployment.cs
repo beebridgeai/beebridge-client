@@ -24,7 +24,16 @@ public sealed partial class DesktopApplications
         Func<Uri, Task> add, Func<DesktopTool, FileStream, Task<int>> elevate, Func<string, Task> register)
     {
         // Hold the file open through the UAC prompt and both deployment operations.
-        using var file = OpenLocalInstaller(path);
+        using var file = OpenLocalInstaller(path, elevated: tool == DesktopTool.WorkBuddy);
+        if (tool == DesktopTool.WorkBuddy)
+        {
+            ValidateWorkBuddy(file, architecture, isTrusted);
+            using var setup = Process.Start(new ProcessStartInfo(file.Name) { UseShellExecute = false })
+                ?? throw new InvalidOperationException("无法启动 WorkBuddy 安装程序。");
+            await setup.WaitForExitAsync();
+            if (setup.ExitCode != 0) throw new InvalidOperationException("未完成 WorkBuddy 安装，请检查安装向导。");
+            return;
+        }
         var identity = ValidateInstaller(tool, file, architecture, isTrusted);
         try
         {

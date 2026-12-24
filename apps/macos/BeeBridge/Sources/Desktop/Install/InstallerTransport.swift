@@ -38,42 +38,64 @@ struct InstallerDownload: Sendable {
     }
 }
 
+struct InstallerDownloadProgress: Equatable, Sendable {
+    let receivedBytes: Int64
+    let totalBytes: Int64?
+
+    var fractionCompleted: Double? {
+        guard let totalBytes, totalBytes > 0 else { return nil }
+        return Double(receivedBytes) / Double(totalBytes)
+    }
+
+    var percent: Int? {
+        guard let totalBytes, totalBytes > 0 else { return nil }
+        return Int(receivedBytes * 100 / totalBytes)
+    }
+}
+
 enum InstallerTransport {
     static func download(
         _ asset: InstallerDownload,
         to destination: URL,
-        progress: @escaping @Sendable (Double?) -> Void
+        configuration: URLSessionConfiguration = .ephemeral,
+        progress: @escaping @Sendable (InstallerDownloadProgress) -> Void
     ) async throws {
         try Task.checkCancellation()
         guard asset.permits(asset.url) else { throw InstallerError.invalidDownload }
-        let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 20 * 60
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
-        let delegate = InstallerDownloadDelegate(asset: asset, progress: progress)
-        let (location, response) = try await session.download(for: URLRequest(url: asset.url), delegate: delegate)
-        defer { try? FileManager.default.removeItem(at: location) }
+        // Completion-handler downloads skip didWriteData. Use the delegate for
+        // incremental size checks and move the temporary file before it expires.
+        let (updates, continuation) = AsyncThrowingStream<InstallerDownloadProgress, Error>.makeStream()
+        let delegate = InstallerDownloadDelegate(asset: asset, destination: destination, updates: continuation)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        session.downloadTask(with: asset.url).resume()
+        for try await update in updates {
+            try Task.checkCancellation()
+            progress(update)
+        }
         try Task.checkCancellation()
-        guard let response = response as? HTTPURLResponse, asset.accepts(response),
-              let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              asset.acceptsSize(Int64(size)) else { throw InstallerError.invalidDownload }
-        try FileManager.default.moveItem(at: location, to: destination)
     }
 }
 
 private final class InstallerDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let asset: InstallerDownload
-    private let progress: @Sendable (Double?) -> Void
-    private var lastPercent = -1
+    private let destination: URL
+    private let updates: AsyncThrowingStream<InstallerDownloadProgress, Error>.Continuation
+    // URLSession serializes these callbacks on its delegate queue.
+    private var lastUpdate: ContinuousClock.Instant?
+    private var fileError: Error? = InstallerError.invalidDownload
 
-    init(asset: InstallerDownload, progress: @escaping @Sendable (Double?) -> Void) {
+    init(asset: InstallerDownload, destination: URL,
+         updates: AsyncThrowingStream<InstallerDownloadProgress, Error>.Continuation) {
         self.asset = asset
-        self.progress = progress
+        self.destination = destination
+        self.updates = updates
     }
 
     func urlSession(
@@ -111,18 +133,34 @@ private final class InstallerDownloadDelegate: NSObject, URLSessionDownloadDeleg
             downloadTask.cancel()
             return
         }
-        let total = asset.exactSize ?? totalBytesExpectedToWrite
-        guard total > 0, totalBytesWritten <= total else { return }
-        let fraction = Double(totalBytesWritten) / Double(total)
-        let percent = Int(fraction * 100)
-        guard percent > lastPercent else { return }
-        lastPercent = percent
-        progress(fraction)
+        let total = asset.exactSize ?? (totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil)
+        if let total, totalBytesWritten > total {
+            downloadTask.cancel()
+            return
+        }
+        let now = ContinuousClock.now
+        if let lastUpdate, totalBytesWritten != total, now - lastUpdate < .milliseconds(150) { return }
+        lastUpdate = now
+        updates.yield(.init(receivedBytes: totalBytesWritten, totalBytes: total))
     }
 
     func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
-    ) {}
+    ) {
+        do {
+            guard let response = downloadTask.response as? HTTPURLResponse, asset.accepts(response),
+                  let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  asset.acceptsSize(Int64(size)) else { throw InstallerError.invalidDownload }
+            try FileManager.default.moveItem(at: location, to: destination)
+            fileError = nil
+        } catch {
+            fileError = error
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        updates.finish(throwing: error ?? fileError)
+    }
 }

@@ -1,6 +1,6 @@
 # BeeBridge 客户端
 
-蜂桥桌面客户端支持 macOS 和 Windows。你可以在连接中心安装和打开 Codex、Claude Desktop，分别为它们接入蜂桥或恢复原配置，也可以查看钱包余额和近 7 天消费。
+蜂桥桌面客户端支持 macOS 和 Windows。你可以在连接中心安装和打开 Codex、Claude Desktop 和 WorkBuddy，分别为它们接入蜂桥或恢复原配置，也可以查看钱包余额和近 7 天消费。
 
 ## 下载与安装
 
@@ -34,16 +34,18 @@
 
 ## 首次接入工具
 
-1. 在连接中心找到 Codex 或 Claude Desktop。尚未安装时点击「下载安装」。Windows 用户也可以点击「选择本地安装包」，使用与本机架构匹配的官方 MSIX 文件。
-2. 如果工具已运行，先保存工作并完全退出。Windows 上请检查系统托盘，Codex 可能显示为 ChatGPT。
+1. 在「连接中心 → 本机工具」找到目标应用，尚未安装时点击「下载安装」。Windows 本地安装支持 Codex、Claude 的官方 MSIX 和 WorkBuddy 指定版本的 x64 用户安装包。
+2. 使用 WorkBuddy 时，先在应用中完成登录。配置前请保存工作并完全退出目标工具。Windows 上请检查系统托盘，Codex 可能显示为 ChatGPT。
 3. 在个人空间打开工具右侧的「管理配置」，选择「接入蜂桥」（macOS 的 Claude Desktop 选「Gateway 设置」）。Windows 会预选第一个可用的 API Key，你也可以改选其他 Key。核对 Key 和配置后，按提示完成接入。
-4. 点击「打开 Codex」或「打开 Claude」按当前配置启动。也可以从 macOS 菜单栏或 Windows 系统托盘打开工具。
+4. 点击对应的「打开」按钮启动应用，也可以从 macOS 菜单栏或 Windows 系统托盘打开。使用 WorkBuddy 时，还需在对话中选择蜂桥模型。
 
 ## 个人空间与企业空间
 
 > 上方提供的 macOS build 31 和 Windows 0.1.13 预览版均支持企业空间。截图使用演示数据。
 
 **切换空间只会改变你看到的钱包、用量和可选 Key。每款工具用哪一个钱包，取决于它实际加载的 Key。** 例如，你可以让 Codex 使用企业钱包，同时让 Claude Desktop 使用个人钱包。
+
+切换空间后，请在工具卡片上核对实际计费账户。Codex 和 Claude Desktop 可以分别改绑。[WorkBuddy 国内个人版](#workbuddy-国内个人版) 仅支持个人 API Key，选用蜂桥模型时按个人钱包计费。
 
 ### 授权和切换空间
 
@@ -60,7 +62,7 @@
 
 ### 修改工具的 Key 或模型
 
-先保存工作并完全退出目标工具。在「连接中心」找到它，打开「管理配置」。如果两款工具都要换，请分别操作。
+以下步骤适用于 Codex 和 Claude Desktop。先保存工作并完全退出目标工具，在「连接中心」找到它，打开「管理配置」。如果两款工具都要换，请分别操作。
 
 | 要做的事 | 先切到 | macOS | Windows |
 | --- | --- | --- | --- |
@@ -122,6 +124,18 @@ Claude Desktop 如需手动导入，先导出不含 Key 的 JSON 并在 Claude �
 企业空间的「工作用量」只统计本人在所选企业的工作账号。可按近 7、14 或 30 天查看消费、请求数、消费趋势和模型分布。
 
 ![macOS 企业 A 的工作用量与模型分布](docs/screenshots/work-usage.png)
+
+### WorkBuddy 国内个人版
+
+未接入时，连接中心显示「官方默认」。应用配置后显示「已配置 N 个蜂桥模型」，只统计蜂桥管理并核对通过的模型。
+
+安装后先在 WorkBuddy 中完成登录。蜂桥 API Key 用于模型调用，WorkBuddy 仍显示自己登录的账号。在蜂桥中选择「管理配置 → 接入蜂桥」。每次打开配置或切换 API Key 时，列表默认收起，自动选中全部可用对话模型和工具调用，并跳过与手动配置同名的模型。展开「模型列表」可搜索、单独勾选或清空。对不支持工具调用的模型，请取消该选项。支持直接写入时，「个人版」默认勾选，确认后才会写入文件。
+
+再次配置时选择「管理配置 → 更换 API Key 或模型」。所有勾选项共用所选 Key。取消勾选后应用会移除对应的蜂桥模型，换 Key 时请核对新 Key 无权使用的模型。「恢复配置」会移除所有由蜂桥管理的模型。
+
+**WorkBuddy 的模型文件会明文保存所选 Key。** 请勿分享该文件。在 WorkBuddy「新建任务」的模型选择器中，从「自定义模型」选择带蜂桥名称的模型。后续新任务可沿用该选择，已有会话和辅助任务不会自动切换。使用模型可能产生蜂桥费用。
+
+无法确认版本或目录时，打开「查看配置步骤」，按 [WorkBuddy 模型配置说明](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) 添加自定义模型，接口填写 `https://api.beeaicloud.com/v1/chat/completions`。蜂桥只恢复自己写入且仍能核对的条目。自行添加的模型请在 WorkBuddy 内删除。
 
 ### Claude Desktop Gateway
 

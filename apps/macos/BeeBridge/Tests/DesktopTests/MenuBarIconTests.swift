@@ -4,6 +4,12 @@ import XCTest
 
 @MainActor
 final class MenuBarIconTests: XCTestCase {
+    func testWorkBuddyMarkIsBundledWithoutAnInstalledApp() throws {
+        let image = try XCTUnwrap(DesktopMark.workBuddyImage)
+        XCTAssertFalse(image.isTemplate)
+        XCTAssertTrue(try representation(of: image, pixels: 128).hasAlpha)
+    }
+
     func testMenuBarBrandUsesTemplateAtStandardAndRetinaScales() throws {
         let image = try XCTUnwrap(DesktopMark.menuBarImage)
         let pointSize = NSSize(width: 16, height: 16)

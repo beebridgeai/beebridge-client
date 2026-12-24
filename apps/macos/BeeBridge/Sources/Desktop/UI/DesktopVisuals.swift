@@ -257,6 +257,8 @@ struct DesktopMark: View {
         return image
     }()
 
+    static let workBuddyImage = loadMark("workbuddy", withExtension: "png")
+
     private static let marks: [String: NSImage] = {
         let files = [("beebridge", "png"), ("codex", "svg"), ("claude", "svg")]
         return Dictionary(uniqueKeysWithValues: files.compactMap { name, ext in

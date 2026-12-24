@@ -10,6 +10,26 @@ namespace BeeBridge.App;
 
 public sealed partial class MainWindow
 {
+    private async void WorkBuddySetupClicked(object sender, RoutedEventArgs args) => await SetupAsync(DesktopTool.WorkBuddy);
+    private async void WorkBuddyRestoreClicked(object sender, RoutedEventArgs args) => await RestoreAsync(DesktopTool.WorkBuddy);
+    private async void WorkBuddyGuideClicked(object sender, RoutedEventArgs args) =>
+        await RunOperationAsync(token => WorkBuddyGuideAsync(token));
+
+    private async Task WorkBuddyGuideAsync(CancellationToken token, KeyChoice? key = null, string? model = null)
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(DialogText("登录 WorkBuddy，在「设置 → 模型 → 添加模型」选择「自定义」。每个模型添加一次，填写以下地址、模型 ID 和蜂桥 API Key。"));
+        panel.Children.Add(new TextBlock { Text = WorkBuddyService.Endpoint, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+        if (model != null) panel.Children.Add(new TextBlock { Text = model, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(DialogText("Key 会保存在本机，模型请求按蜂桥用量计费。保存并测试连接后，在对话中选用该模型。手动配置的模型请在 WorkBuddy 中删除。组织限制时请联系管理员。"));
+        var link = new HyperlinkButton { Content = "前往 WorkBuddy 官网下载" };
+        link.Click += (_, _) => DesktopApplications.OpenWeb(new Uri("https://www.workbuddy.cn/"));
+        panel.Children.Add(link);
+        var dialog = CreateDialog("WorkBuddy 配置步骤", panel, key is null ? "知道了" : "查看所选 Key");
+        if (await ShowDialogAsync(dialog, token) == ContentDialogResult.Primary && key != null)
+            await ShowSecretAsync(key, token, workBuddy: true);
+    }
+
     private async void CodexSetupClicked(object sender, RoutedEventArgs args) => await SetupAsync(DesktopTool.Codex);
     private async void ClaudeSetupClicked(object sender, RoutedEventArgs args) => await SetupAsync(DesktopTool.Claude);
     private async void CodexRestoreClicked(object sender, RoutedEventArgs args) => await RestoreAsync(DesktopTool.Codex);
@@ -20,7 +40,7 @@ public sealed partial class MainWindow
         await ShowClaudeGuideAsync(restore: false, token, claudeImportKey);
     });
 
-    private Task SetupAsync(DesktopTool tool) => visibleWorkspace is { } workspace
+    private Task SetupAsync(DesktopTool tool) => tool != DesktopTool.WorkBuddy && visibleWorkspace is { } workspace
         ? SetupWorkAsync(tool, workspace) : SetupPersonalAsync(tool);
 
     private Task SetupPersonalAsync(DesktopTool tool) => RunOperationAsync(async token =>
@@ -30,6 +50,11 @@ public sealed partial class MainWindow
         {
             Notify("请先连接蜂桥账户。", InfoBarSeverity.Informational);
             ConnectButton.Focus(FocusState.Programmatic);
+            return;
+        }
+        if (tool == DesktopTool.WorkBuddy && ToolCardFor(tool)?.Installed != true)
+        {
+            Notify("请先安装 WorkBuddy，然后刷新检测。", InfoBarSeverity.Informational);
             return;
         }
         if (tool == DesktopTool.Claude && ToolCardFor(tool)?.Installed != true)
@@ -47,9 +72,15 @@ public sealed partial class MainWindow
         Feedback.IsOpen = false;
         bool export = tool == DesktopTool.Claude && desktop.ClaudeNeedsGuide(restore: false);
         string? hint = export ? ToolCardFor(tool)?.Notice : null;
+        if (tool == DesktopTool.WorkBuddy) hint = "请先登录 WorkBuddy。选择蜂桥模型的对话使用个人 API Key，按个人钱包计费。WorkBuddy 账号保持不变。";
         var selection = await ChooseConfigurationAsync(tool, export, hint, token);
         if (selection is not { } choice) return;
-        var (key, model) = choice;
+        var (key, model, selectedModels, personal) = choice;
+        if (tool == DesktopTool.WorkBuddy && !personal)
+        {
+            await WorkBuddyGuideAsync(token, key, string.Join("\n", selectedModels!.Select(item => item.Id)));
+            return;
+        }
         if (export)
         {
             await ExportClaudeAsync(key, model, token);
@@ -59,12 +90,15 @@ public sealed partial class MainWindow
         SetProgress("正在读取配置预览…");
         var context = tool == DesktopTool.Codex ? desktop.ReadCodexContext() : new CodexContext("", "", "");
         bool keepModel = model is null && ToolCardFor(tool)?.Binding?.Current.TenantId is not null;
-        var preview = await desktop.PreviewAsync(new ChangeRequest(tool, key.Id, model, context, key.Label, keepModel), token);
+        var preview = await desktop.PreviewAsync(new ChangeRequest(tool, key.Id, model, context,
+            KeyLabel: key.Label, PreserveModel: keepModel, WorkBuddyModels: selectedModels), token);
         token.ThrowIfCancellationRequested();
         SetProgress(null);
-        if (await ConfirmAsync($"接入 {ToolName(tool)}", preview.Description, "确认接入", token))
+        var description = tool == DesktopTool.WorkBuddy ? $"API Key  {key.Label}\n{preview.Description}" : preview.Description;
+        if (await ConfirmAsync($"接入 {ToolName(tool)}", description, "确认接入", token))
         {
             var success = tool == DesktopTool.Codex ? "蜂桥配置已写入。请点「打开 Codex」加载新配置。" : "蜂桥配置已写入。";
+            if (tool == DesktopTool.WorkBuddy) success = $"已配置 {selectedModels!.Count} 个蜂桥模型。请在 WorkBuddy「新建任务」中选择一个蜂桥模型，后续新任务可沿用该选择。";
             await CommitAsync(preview, "正在写入配置…", success, token);
             if (tool == DesktopTool.Claude)
             {
@@ -91,7 +125,7 @@ public sealed partial class MainWindow
         SetProgress(null);
         if (await ConfirmAsync($"恢复 {ToolName(tool)} 配置", preview.Description, "确认恢复", token))
         {
-            await CommitAsync(preview, "正在恢复配置…", "已写回接入前的配置。", token);
+            await CommitAsync(preview, "正在恢复配置…", tool == DesktopTool.WorkBuddy ? "已移除蜂桥添加的模型。" : "已写回接入前的配置。", token);
             if (tool == DesktopTool.Claude) await ShowClaudeGuideAsync(restore: true, token);
         }
     });
@@ -128,7 +162,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<(KeyChoice Key, string? Model)?> ChooseConfigurationAsync(
+    private async Task<(KeyChoice Key, string? Model, IReadOnlyList<WorkBuddyModel>? Models, bool Personal)?> ChooseConfigurationAsync(
         DesktopTool tool, bool export, string? hint, CancellationToken token)
     {
         var keyPicker = new ComboBox
@@ -158,7 +192,21 @@ public sealed partial class MainWindow
         if (export) panel.Children.Add(DialogText("保存官方导入格式的 JSON 后，在 Claude 中填写此处所选的 API Key。"));
         panel.Children.Add(keyPicker);
         panel.Children.Add(refreshKeys);
-        panel.Children.Add(modelPicker);
+        var personal = new CheckBox { Content = @"个人版，允许写入 %USERPROFILE%\.workbuddy\models.json" };
+        WorkBuddyPicker? workBuddyPicker = null;
+        if (tool == DesktopTool.WorkBuddy)
+        {
+            var card = ToolCardFor(tool);
+            workBuddyPicker = new WorkBuddyPicker(card?.WorkBuddy);
+            panel.Children.Add(workBuddyPicker.Panel);
+            if (card?.SupportsModelEdit == true)
+            {
+                personal.IsChecked = true;
+                panel.Children.Add(personal);
+                panel.Children.Add(DialogText("文件会明文保存所选 Key。默认开启工具调用，不支持的模型请展开列表取消勾选。取消勾选个人版可查看手动配置步骤。"));
+            }
+        }
+        else panel.Children.Add(modelPicker);
         if (tool == DesktopTool.Claude)
         {
             panel.Children.Add(manualModel);
@@ -169,6 +217,7 @@ public sealed partial class MainWindow
         var dialog = CreateDialog(export ? "准备 Claude 导入文件" : $"配置 {ToolName(tool)}", panel,
             export ? "选择保存位置" : "查看配置预览");
         dialog.IsPrimaryButtonEnabled = false;
+        if (workBuddyPicker != null) workBuddyPicker.OnChange = enabled => dialog.IsPrimaryButtonEnabled = enabled;
         using var dialogCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         CancellationTokenSource? modelRequest = null;
         Task keyRead = Task.CompletedTask;
@@ -210,8 +259,13 @@ public sealed partial class MainWindow
             await Task.WhenAll(keyRead, modelRead);
         }
         token.ThrowIfCancellationRequested();
-        if (result == ContentDialogResult.Primary && keyPicker.SelectedItem is KeyChoice selected &&
-            modelPicker.SelectedItem is ModelOption model) return (selected, model.IsManual ? manualModel.Text.Trim() : model.Id);
+        if (result == ContentDialogResult.Primary && keyPicker.SelectedItem is KeyChoice selected)
+        {
+            if (workBuddyPicker != null && workBuddyPicker.Selected is { Count: > 0 } selections)
+                return (selected, null, selections, personal.IsChecked == true);
+            if (modelPicker.SelectedItem is ModelOption model)
+                return (selected, model.IsManual ? manualModel.Text.Trim() : model.Id, null, false);
+        }
         return null;
 
         void StartKeyRead()
@@ -273,6 +327,13 @@ public sealed partial class MainWindow
                 source.Token.ThrowIfCancellationRequested();
                 var choices = await desktop.ListModelsAsync(tool, key.Id, source.Token);
                 source.Token.ThrowIfCancellationRequested();
+                if (workBuddyPicker != null)
+                {
+                    workBuddyPicker.Load(choices.Models);
+                    refreshModels.Visibility = VisibilityFor(choices.Models.Count == 0);
+                    message.Text = choices.Models.Count == 0 ? "此 Key 暂无可选模型。" : "";
+                    return;
+                }
                 var items = new List<ModelOption>();
                 if (choices.CanKeepDefault)
                     items.Add(new(tool == DesktopTool.Codex ? "沿用 Codex 设置" : "自动发现", null));
@@ -305,6 +366,7 @@ public sealed partial class MainWindow
         {
             manualModel.Text = "";
             manualModel.Visibility = Visibility.Collapsed;
+            workBuddyPicker?.Load([]);
             modelPicker.ItemsSource = null;
             modelPicker.IsEnabled = false;
             modelPicker.PlaceholderText = "请先选择 API Key";
@@ -460,7 +522,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ShowSecretAsync(KeyChoice key, CancellationToken token)
+    private async Task ShowSecretAsync(KeyChoice key, CancellationToken token, bool workBuddy = false)
     {
         SetProgress("正在读取所选 API Key…");
         var text = DialogText(await desktop.RevealSelectedKeyAsync(key.Id, token));
@@ -468,7 +530,7 @@ public sealed partial class MainWindow
         // This view has no selection or copy command. Drop the UI's value as soon as the dialog closes.
         AutomationProperties.SetAccessibilityView(text, AccessibilityView.Raw);
         var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(DialogText("请在 Claude 的 Gateway API key 字段手动输入。此窗口在 90 秒后关闭。"));
+        panel.Children.Add(DialogText(workBuddy ? "请在 WorkBuddy 中填写此 Key。此窗口在 90 秒后关闭。" : "请在 Claude 的 Gateway API key 字段手动输入。此窗口在 90 秒后关闭。"));
         panel.Children.Add(text);
         var dialog = CreateDialog("所选 API Key", panel);
         var timer = DispatcherQueue.CreateTimer();

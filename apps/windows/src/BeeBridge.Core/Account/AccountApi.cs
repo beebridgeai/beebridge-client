@@ -79,7 +79,7 @@ internal sealed partial class AccountApi(DesktopHttp http)
         checkSession();
         if (catalog.Rows.Count == 0) return Array.Empty<string>();
         AccountModelCatalog? pricing = null;
-        if (protocol == ModelProtocol.Responses && catalog.Rows.Values.Any(types => types is null))
+        if (protocol is (ModelProtocol.Responses or ModelProtocol.ChatCompletions) && catalog.Rows.Values.Any(types => types is null))
         {
             try
             {
