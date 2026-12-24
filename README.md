@@ -6,15 +6,15 @@
 
 | 设备 | 系统要求 | 版本 | 安装包 |
 | --- | --- | --- | --- |
-| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | 0.1.0（build 26） | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build26/BeeBridge-0.1.0-build26-macos-universal2.dmg) |
-| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | 0.1.12 预览版 | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.12-preview.1/BeeBridge-preview-0.1.12-x64-Setup.exe) |
-| Windows ARM64 | Windows 11（22000）及以上 | 0.1.12 预览版 | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.12-preview.1/BeeBridge-preview-0.1.12-arm64-Setup.exe) |
+| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | 0.1.0（build 31） | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build31/BeeBridge-0.1.0-build31-macos-universal2.dmg) |
+| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | 0.1.13 预览版 | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/BeeBridge-preview-0.1.13-x64-Setup.exe) |
+| Windows ARM64 | Windows 11（22000）及以上 | 0.1.13 预览版 | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/BeeBridge-preview-0.1.13-arm64-Setup.exe) |
 
-- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。[macOS 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build26)
-- **Windows** 预览版仅为当前用户安装。升级前，在蜂桥的「设置」中点击「退出蜂桥」。两个安装包均未使用 Authenticode 签名。可在下载目录中用 PowerShell 运行以下命令，将结果与发行页 `SHA256SUMS` 中对应文件的值核对。[Windows 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.12-preview.1)
+- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。[macOS 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build31)
+- **Windows** 预览版仅为当前用户安装。升级前，在蜂桥的「设置」中点击「退出蜂桥」。两个安装包均未使用 Authenticode 签名。可在下载目录中用 PowerShell 运行以下命令，将结果与发行页 `SHA256SUMS` 中对应文件的值核对。[Windows 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.13-preview.1)
 
   ```powershell
-  Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.12-*-Setup.exe
+  Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.13-*-Setup.exe
   ```
 
 ## 关于蜂桥 AI
@@ -41,7 +41,7 @@
 
 ## 个人空间与企业空间
 
-> 以下企业功能和相关截图对应当前 `main` 源码。上方列出的 macOS build 26 和 Windows 0.1.12 预览版尚不包含企业空间入口。截图使用演示数据。
+> 上方提供的 macOS build 31 和 Windows 0.1.13 预览版均支持企业空间。截图使用演示数据。
 
 **切换空间只会改变你看到的钱包、用量和可选 Key。每款工具用哪一个钱包，取决于它实际加载的 Key。** 例如，你可以让 Codex 使用企业钱包，同时让 Claude Desktop 使用个人钱包。
 
