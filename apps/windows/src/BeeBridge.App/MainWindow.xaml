@@ -231,9 +231,7 @@
                                         <StackPanel Padding="0,14" Spacing="6">
                                             <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
                                                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                                                    <Border Style="{StaticResource ToolMark}" Background="#1968E5" BorderBrush="#1968E5">
-                                                        <TextBlock Text="W" Foreground="White" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                    </Border>
+                                                    <Image Width="44" Height="44" Source="ms-appx:///Assets/workbuddy.png" AutomationProperties.AccessibilityView="Raw" />
                                                     <StackPanel Grid.Column="1" Spacing="3">
                                                         <TextBlock Text="WorkBuddy" Style="{StaticResource UsageHeadingStyle}" AutomationProperties.HeadingLevel="Level3" />
                                                         <Border x:Name="WorkBuddyBadge" Style="{StaticResource ToolBadge}">

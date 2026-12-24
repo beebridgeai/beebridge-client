@@ -516,7 +516,7 @@ public sealed partial class MainWindow
         var first = new WorkspaceKey("11111111-2222-4333-8444-555555555555", "研发", "auto", "****1111", true, new string('a', 32));
         var second = first with { Uuid = "11111111-2222-4333-8444-555555555556", Name = "测试" };
         fixture.CenterHome = new("合成账户", "$0.00", new(true, "原蜂桥配置"), new(false, "未安装"),
-            new(true, "官方默认"), false, AccountId: 21);
+            new(true, "官方默认", SupportsModelEdit: true, WorkBuddy: new([], new HashSet<string> { "manual" })), false, AccountId: 21);
         fixture.Workspaces = new("21", true, [workspace]);
         home = fixture.CenterHome;
         workspaceDirectory = fixture.Workspaces;
@@ -529,6 +529,23 @@ public sealed partial class MainWindow
 
         var workBuddy = SetupAsync(DesktopTool.WorkBuddy);
         var buddyDialog = await WaitForDialogAsync("配置 WorkBuddy");
+        var buddyPanel = (StackPanel)((ScrollViewer)buddyDialog.Content).Content;
+        var models = buddyPanel.Children.OfType<Expander>().Single();
+        var personal = buddyPanel.Children.OfType<CheckBox>().Single();
+        using (var deadline = new CancellationTokenSource(timeout))
+        {
+            while (models.Visibility != Visibility.Visible && !deadline.IsCancellationRequested)
+                await App.WaitForFramesAsync();
+        }
+        if (!buddyDialog.IsPrimaryButtonEnabled || models.IsExpanded || personal.IsChecked != true ||
+            models.Header is not TextBlock { Text: "模型列表 · 已选 2 / 2" })
+            throw new InvalidOperationException("WorkBuddy 应默认收起列表、全选可用模型并勾选个人版。");
+        models.IsExpanded = true;
+        var list = ((StackPanel)models.Content).Children.OfType<ScrollViewer>().Single();
+        var rows = ((StackPanel)list.Content).Children.OfType<Grid>().ToArray();
+        if (rows.Length != 3 || rows.Take(2).SelectMany(row => row.Children.OfType<CheckBox>()).Count(box => box.IsChecked == true) != 4 ||
+            rows[2].Children.OfType<CheckBox>().Single() is not { IsEnabled: false, IsChecked: false })
+            throw new InvalidOperationException("WorkBuddy 应同时开启工具调用，并跳过手动添加的同名模型。");
         InvokeButton(CommandButton(buddyDialog, "CloseButton"));
         await workBuddy.WaitAsync(timeout);
         if (fixture.WorkPreviews != 0 || fixture.WorkKeyReads != 0 || fixture.WorkKeyRequests != 0)
@@ -819,6 +836,7 @@ public sealed partial class MainWindow
             Requests.Add(keyId);
             await Task.Yield();
             token.ThrowIfCancellationRequested();
+            if (tool == DesktopTool.WorkBuddy) return new([$"fixture-{keyId}", "chat", "manual"], false);
             return new([$"fixture-{keyId}"], true);
         }
 

@@ -434,7 +434,7 @@ final class DesktopStore: ObservableObject {
                 clearBinding()
                 sheet = nil
                 notice = restoring ? "已移除蜂桥添加的 \(preview.managed.count) 个模型。请检查引用它们的任务。" :
-                    "已配置 \(chosen.count) 个蜂桥模型。请在 WorkBuddy 对话中选择要使用的模型。"
+                    "已配置 \(chosen.count) 个蜂桥模型。请在 WorkBuddy「新建任务」中选择一个蜂桥模型，后续新任务可沿用该选择。"
             } catch {
                 workBuddyStatus = await library.inspect()
                 if request == bindID && sheet == target { bindingMessage = error.localizedDescription }

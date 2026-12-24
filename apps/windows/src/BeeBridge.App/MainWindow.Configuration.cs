@@ -98,7 +98,7 @@ public sealed partial class MainWindow
         if (await ConfirmAsync($"接入 {ToolName(tool)}", description, "确认接入", token))
         {
             var success = tool == DesktopTool.Codex ? "蜂桥配置已写入。请点「打开 Codex」加载新配置。" : "蜂桥配置已写入。";
-            if (tool == DesktopTool.WorkBuddy) success = $"已配置 {selectedModels!.Count} 个蜂桥模型。请在 WorkBuddy 对话中选用。";
+            if (tool == DesktopTool.WorkBuddy) success = $"已配置 {selectedModels!.Count} 个蜂桥模型。请在 WorkBuddy「新建任务」中选择一个蜂桥模型，后续新任务可沿用该选择。";
             await CommitAsync(preview, "正在写入配置…", success, token);
             if (tool == DesktopTool.Claude)
             {
@@ -201,8 +201,9 @@ public sealed partial class MainWindow
             panel.Children.Add(workBuddyPicker.Panel);
             if (card?.SupportsModelEdit == true)
             {
+                personal.IsChecked = true;
                 panel.Children.Add(personal);
-                panel.Children.Add(DialogText("「全选」会同时勾选工具调用，不支持的模型请单独取消勾选。不勾选写入时显示手动配置步骤。"));
+                panel.Children.Add(DialogText("文件会明文保存所选 Key。默认开启工具调用，不支持的模型请展开列表取消勾选。取消勾选个人版可查看手动配置步骤。"));
             }
         }
         else panel.Children.Add(modelPicker);
@@ -366,7 +367,6 @@ public sealed partial class MainWindow
             manualModel.Text = "";
             manualModel.Visibility = Visibility.Collapsed;
             workBuddyPicker?.Load([]);
-            personal.IsChecked = false;
             modelPicker.ItemsSource = null;
             modelPicker.IsEnabled = false;
             modelPicker.PlaceholderText = "请先选择 API Key";

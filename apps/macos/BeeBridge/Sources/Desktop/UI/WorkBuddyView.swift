@@ -5,13 +5,10 @@ struct WorkBuddyMark: View {
     let size: CGFloat
     var body: some View {
         Group {
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.tencent.workbuddy.mac") {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit()
+            if let image = DesktopMark.workBuddyImage {
+                Image(nsImage: image).resizable().scaledToFit()
             } else {
-                Text("W").font(.system(size: size * 0.55, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(width: size, height: size)
-                    .background(Color(desktopHex: 0x1968E5), in: RoundedRectangle(cornerRadius: size * 0.24))
+                Image(systemName: "app").resizable().scaledToFit()
             }
         }
         .frame(width: size, height: size)
@@ -123,7 +120,8 @@ struct WorkBuddySheet: View {
     let sheet: DesktopSheet
     @State private var choice = WorkBuddySelection()
     @State private var query = ""
-    @State private var personal = false
+    @State private var showModels = false
+    @State private var personal = true
     @State private var confirmRemoval = false
     @State private var preview: WorkBuddyStatus?
     private var restoring: Bool { sheet == .workBuddyRestore }
@@ -141,7 +139,7 @@ struct WorkBuddySheet: View {
         DesktopModal(title: restoring ? "恢复 WorkBuddy 配置" : setup ? "配置 WorkBuddy 模型" : "WorkBuddy 配置步骤",
                      subtitle: restoring ? "保留其他模型和应用设置。请检查引用这些模型的会话和定时任务。" :
                         "请先登录 WorkBuddy。选择蜂桥模型的对话使用个人 API Key，按个人钱包计费。WorkBuddy 账号保持不变。",
-                     contentHeight: setup ? 406 : 284) {
+                     contentHeight: setup && showModels ? 406 : 284) {
             WorkBuddyMark(size: 43)
         } content: {
             VStack(alignment: .leading, spacing: 10) {
@@ -159,7 +157,7 @@ struct WorkBuddySheet: View {
                         }
                         Toggle("个人版，允许写入 ~/.workbuddy/models.json", isOn: $personal)
                             .disabled(busy)
-                        Text("选中模型共用上方 Key，文件会明文保存 Key。按蜂桥用量计费。「全选」会同时勾选工具调用，不支持的模型请单独取消勾选。")
+                        Text("所选模型共用上方 Key，文件会明文保存 Key。按蜂桥用量计费。默认开启工具调用，不支持的模型请展开列表取消勾选。")
                             .font(.caption).foregroundStyle(DesktopPalette.mutedInk)
                     } else {
                         if setup { Text(status.issue ?? "此版本请使用手动配置。") }
@@ -191,12 +189,8 @@ struct WorkBuddySheet: View {
             }
         }
         .onAppear { preview = store.workBuddyStatus }
-        .onChange(of: store.models, initial: true) {
-            let models = Set(status.managed).intersection(all.models)
-            choice = WorkBuddySelection(models: models, tools: status.tools.intersection(models))
-            query = ""
-            personal = false
-        }
+        .onChange(of: store.models, initial: true) { resetModels() }
+        .onChange(of: store.selectedKeyID) { resetModels() }
         .alert("将移除 \(removed.count) 个蜂桥模型", isPresented: $confirmRemoval) {
             Button("取消", role: .cancel) {}
             Button("确认应用", role: .destructive, action: apply)
@@ -205,6 +199,12 @@ struct WorkBuddySheet: View {
                  "\n本次仅保留所选的 \(choice.models.count) 个蜂桥模型。手动添加的模型不受影响。")
         }
         .interactiveDismissDisabled(store.workBuddyBusy)
+    }
+
+    private func resetModels() {
+        choice = all
+        query = ""
+        showModels = false
     }
 
     private func apply() {
@@ -221,18 +221,24 @@ struct WorkBuddySheet: View {
         else if store.models.isEmpty {
             Button("重新读取") { store.configureWorkBuddy() }
         } else {
-            HStack(spacing: 10) {
-                TextField("搜索模型 ID", text: $query).textFieldStyle(.roundedBorder)
-                if canWrite {
-                    let available = all
-                    Text("已选 \(choice.models.count) / \(available.models.count)").monospacedDigit().fixedSize()
-                    Button("全选") { choice = available; query = "" }
-                        .disabled(choice == available).help("选中当前 Key 的全部可用对话模型，并勾选工具调用")
-                    Button("清空") { choice = WorkBuddySelection() }.disabled(choice == WorkBuddySelection())
+            let available = all
+            DisclosureGroup(isExpanded: $showModels) {
+                HStack(spacing: 10) {
+                    TextField("搜索模型 ID", text: $query).textFieldStyle(.roundedBorder)
+                    if canWrite {
+                        Button("全选") { choice = available; query = "" }
+                            .disabled(choice == available).help("选中当前 Key 的全部可用对话模型，并勾选工具调用")
+                        Button("清空") { choice = WorkBuddySelection() }.disabled(choice == WorkBuddySelection())
+                    }
                 }
+                .padding(.vertical, 6)
+                modelList
+            } label: {
+                Text(canWrite ? "模型列表 · 已选 \(choice.models.count) / \(available.models.count)" : "模型列表 · 共 \(store.models.count) 个")
+                    .monospacedDigit()
             }
             .disabled(busy)
-            modelList
+            .accessibilityIdentifier("workbuddy.models")
         }
     }
 
