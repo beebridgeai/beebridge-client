@@ -4,7 +4,7 @@
 
 ## 下载与安装
 
-下表列出 [GitHub Releases](https://github.com/beebridgeai/beebridge-client/releases) 已发布的安装包。**这些版本尚未包含 WorkBuddy 功能。** [WorkBuddy 配置说明](#workbuddy-国内个人版)和相关截图适用于 macOS 0.1.0（build 34）和 Windows x64 0.1.13.34 预览版。
+下表列出 [GitHub Releases](https://github.com/beebridgeai/beebridge-client/releases) 已发布的安装包。**这些版本尚未包含 WorkBuddy 功能。** [WorkBuddy 配置说明](#workbuddy-国内个人版)和相关截图展示的是 macOS 0.1.0（build 34）和 Windows 0.1.14 预览版（x64、ARM64）计划发布的功能。
 
 | 设备 | 系统要求 | 版本 | 安装包 |
 | --- | --- | --- | --- |
@@ -36,7 +36,7 @@
 
 ## 首次接入工具
 
-1. 在「连接中心 → 本机工具」找到目标应用，尚未安装时点击「下载安装」。Windows 本地安装支持 Codex、Claude 的官方 MSIX 和 WorkBuddy 指定版本的 x64 用户安装包。
+1. 在「连接中心 → 本机工具」找到目标应用，尚未安装时点击「下载安装」。Windows 支持选择 Codex 和 Claude 的官方 MSIX。安装 WorkBuddy 时，Windows x64 可直接下载或选择指定版本的 x64 用户安装包，Windows ARM64 会打开 WorkBuddy 官网下载页。
 2. 使用 WorkBuddy 时，先在应用中完成登录。配置前请保存工作并完全退出目标工具。Windows 上请检查系统托盘，Codex 可能显示为 ChatGPT。
 3. 在个人空间打开工具右侧的「管理配置」，选择「接入蜂桥」（macOS 的 Claude Desktop 选「Gateway 设置」）。Windows 会预选第一个可用的 API Key，你也可以改选其他 Key。核对 Key 和配置后，按提示完成接入。
 4. 点击对应的「打开」按钮启动应用，也可以从 macOS 菜单栏或 Windows 系统托盘打开。使用 WorkBuddy 时，还需在对话中选择蜂桥模型。
