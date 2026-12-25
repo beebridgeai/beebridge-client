@@ -1,9 +1,11 @@
 ﻿#if Channel == "preview"
   #define ProductName "蜂桥（预览版）"
   #define InstallDirectory "BeeBridge-Preview"
+  #define OpenScheme "beebridge-preview"
 #elif Channel == "release"
   #define ProductName "蜂桥"
   #define InstallDirectory "BeeBridge"
+  #define OpenScheme "beebridge"
 #else
   #error Unknown BeeBridge channel
 #endif
@@ -32,6 +34,7 @@ UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+ChangesAssociations=yes
 SetupArchitecture=x64
 ArchitecturesAllowed={#AllowedArchitecture}
 ArchitecturesInstallIn64BitMode={#AllowedArchitecture}
@@ -64,6 +67,12 @@ Source: "{#PayloadDirectory}\Win10\App\BeeBridge.exe"; DestDir: "{app}"; Flags: 
 Source: "{#PayloadDirectory}\Win10\App\BeeBridge.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: UseWin10Compat
 Source: "{#PayloadDirectory}\Win10\Helper\BeeBridgeCredential.exe"; DestDir: "{app}\Helpers"; DestName: "BeeBridgeCredential.exe.installing"; Flags: ignoreversion deleteafterinstall; Check: UseWin10Compat; AfterInstall: InstallHelper('{#CompatHelperHash}')
 #endif
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\{#OpenScheme}"; ValueType: string; ValueName: ""; ValueData: "URL:{#ProductName}"
+Root: HKCU; Subkey: "Software\Classes\{#OpenScheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#OpenScheme}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\BeeBridge.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\{#OpenScheme}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\BeeBridge.exe"" --open-url ""%1"""
 
 [Icons]
 Name: "{userprograms}\{#ProductName}"; Filename: "{app}\BeeBridge.exe"; WorkingDir: "{app}"
@@ -228,7 +237,7 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Directory, AppExe: String;
+  Directory, AppExe, RegisteredCommand: String;
   ExitCode: Integer;
   SilentFlag: String;
 begin
@@ -260,4 +269,7 @@ begin
       MsgBox('蜂桥已重新打开。请退出后重试卸载。', mbError, MB_OK);
     Abort;
   end;
+  if RegQueryStringValue(HKCU, 'Software\Classes\{#OpenScheme}\shell\open\command', '', RegisteredCommand) and
+     (CompareText(RegisteredCommand, '"' + AppExe + '" --open-url "%1"') = 0) then
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\{#OpenScheme}');
 end;

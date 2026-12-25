@@ -25,7 +25,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Analytics.start()
-        let atLogin = launchedAtLogin()
+        let launchEvent = currentLaunchEvent()
         store.start()
         let center = NSWorkspace.shared.notificationCenter
         claudeObservers = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification].map { event in
@@ -35,8 +35,8 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 Task { @MainActor [weak self] in self?.store.claudeDesktopProcessChanged() }
             }
         }
-        if atLogin { stayInMenuBar() }
-        else { requestConnectionCenter() }
+        if launchedAtLogin(launchEvent) { stayInMenuBar() }
+        else if launchEvent?.eventID != AEEventID(kAEGetURL) { requestConnectionCenter() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -46,6 +46,11 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         store.activated()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.count == 1, urls.first?.absoluteString == "beebridge://open" else { return }
+        requestConnectionCenter()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -67,9 +72,9 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         open()
     }
 
-    private func launchedAtLogin() -> Bool {
+    private func launchedAtLogin(_ event: NSAppleEventDescriptor?) -> Bool {
         // A missing launch event cannot distinguish a login item from a directly opened executable.
-        guard let event = currentLaunchEvent(), event.eventClass == AEEventClass(kCoreEventClass),
+        guard let event, event.eventClass == AEEventClass(kCoreEventClass),
               event.eventID == AEEventID(kAEOpenApplication) else { return false }
         let marker = AEKeyword(keyAELaunchedAsLogInItem)
         if event.attributeDescriptor(forKeyword: marker) != nil || event.paramDescriptor(forKeyword: marker) != nil {
@@ -126,6 +131,9 @@ private struct ConnectionCenterScene: Scene {
                 NSApp.setActivationPolicy(.regular)
                 NSApp.activate()
                 openWindow(id: "main")
+                if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" && $0.isMiniaturized }) {
+                    window.deminiaturize(nil)
+                }
             }
         }
     }

@@ -1,3 +1,4 @@
+using BeeBridge.Core;
 using BeeBridge.Platform;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -11,6 +12,7 @@ internal static class Program
     {
         if (args is [DesktopApplications.InstallCommand, ..]) return DesktopApplications.RunInstaller(args);
         if (args is ["--prepare-uninstall"]) return DesktopLifetime.PrepareUninstall();
+        if (args is ["--open-url", ..] && !DesktopActivation.Accepts(args, InstalledBuild.Channel == "preview")) return 1;
         using var lifetime = new DesktopLifetime();
         if (!lifetime.IsPrimary)
         {

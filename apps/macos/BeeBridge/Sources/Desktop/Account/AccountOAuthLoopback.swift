@@ -144,8 +144,7 @@ final class AccountOAuthLoopback: AccountOAuthCallbackListener {
         }
         client.header.append(contentsOf: bytes.prefix(received))
         guard client.header.count <= Self.headerLimit else {
-            Self.sendResponse(fd, accepted: false)
-            closeClient(fd)
+            respond(fd, callback: nil)
             return
         }
         guard let end = client.header.range(of: Self.headerEnd)?.lowerBound else {
@@ -157,8 +156,7 @@ final class AccountOAuthLoopback: AccountOAuthCallbackListener {
             return
         }
         let callback = parseCallback(client.header.prefix(end))
-        Self.sendResponse(fd, accepted: callback != nil)
-        closeClient(fd)
+        respond(fd, callback: callback)
         if let callback { finish(.success(callback)) }
     }
 
@@ -212,22 +210,32 @@ final class AccountOAuthLoopback: AccountOAuthCallbackListener {
         return source
     }
 
-    private static func sendResponse(_ fd: Int32, accepted: Bool) {
-        let message = accepted ? "已接收授权结果，请返回蜂桥。" : "无效的 OAuth 回调。"
-        let body = "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>蜂桥 OAuth</title><p>\(message)</p></html>"
-        let status = accepted ? "200 OK" : "400 Bad Request"
-        let response = [
-            "HTTP/1.1 \(status)",
-            "Content-Type: text/html; charset=utf-8",
-            "Content-Length: \(body.utf8.count)",
-            "Cache-Control: no-store",
-            "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'",
-            "Referrer-Policy: no-referrer",
-            "X-Content-Type-Options: nosniff",
-            "Connection: close",
-            "",
-            body
-        ].joined(separator: "\r\n")
-        _ = Data(response.utf8).withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }
+    private func respond(_ fd: Int32, callback: Callback?) {
+        defer { closeClient(fd) }
+        Self.sendResponse(OAuthPage.response(callback), to: fd)
+    }
+
+    static func sendResponse(_ response: Data, to fd: Int32) {
+        let sent = response.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }
+        if sent == response.count || sent == 0 { return }
+        if sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR { return }
+
+        // The read source owns fd and closes it when the listener finishes.
+        let output = fcntl(fd, F_DUPFD_CLOEXEC, 0)
+        guard output >= 0 else { return }
+        let writer = DispatchSource.makeWriteSource(fileDescriptor: output, queue: .main)
+        var offset = max(0, sent)
+        writer.setEventHandler {
+            let written = response.withUnsafeBytes {
+                Darwin.send(output, $0.baseAddress! + offset, $0.count - offset, 0)
+            }
+            if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) { return }
+            if written <= 0 { writer.cancel(); return }
+            offset += written
+            if offset == response.count { writer.cancel() }
+        }
+        writer.setCancelHandler { Darwin.close(output) }
+        writer.activate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { writer.cancel() }
     }
 }

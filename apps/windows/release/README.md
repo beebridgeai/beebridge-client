@@ -28,7 +28,7 @@ $compiler = ./release/install-inno.ps1 -Destination $inno
 ./release/build.ps1 -Architecture $arch -Channel preview -InnoCompiler $compiler
 ```
 
-输出位于 `artifacts/preview-0.1.13-<架构>/`，包含 `BeeBridge-preview-0.1.13-<架构>-Setup.exe`、`SHA256SUMS` 与 `build-info.json`。同一输出目录已有制品时脚本会停止，重新生成前先移走上次输出。预览允许 Authenticode 未签名，下载后的 Setup 可用 `Get-FileHash -Algorithm SHA256` 对照清单。App 用目录部署，安装包内带对应架构的 .NET 和 Windows App SDK 运行时，helper 是 .NET 自包含单文件。
+输出位于 `artifacts/preview-0.1.14.36-<架构>/`，包含 `BeeBridge-preview-0.1.14.36-<架构>-Setup.exe`、`SHA256SUMS` 与 `build-info.json`。同一输出目录已有制品时脚本会停止，重新生成前先移走上次输出。预览允许 Authenticode 未签名，下载后的 Setup 可用 `Get-FileHash -Algorithm SHA256` 对照清单。App 用目录部署，安装包内带对应架构的 .NET 和 Windows App SDK 运行时，helper 是 .NET 自包含单文件。
 
 | 构建 runner | 允许安装的系统 | Setup 的 PE Machine | App、helper、CoreCLR、WinUI 的 PE Machine |
 | --- | --- | --- | --- |
@@ -38,6 +38,12 @@ $compiler = ./release/install-inno.ps1 -Destination $inno
 x64 安装器在缺少 `QueueUserAPC2` 的 Windows 10 上选择兼容构建。该构建为主程序和凭据助手设置 `CetCompat=false`，避免 .NET 10 在启动时以 `0x80131506` 退出。`build-info.json` 的 `windows10Compat` 记录这套程序及程序集的哈希。其他系统使用顶层哈希对应的标准构建。系统升级后重新安装同版或新版即可重新选择构建。
 
 Inno Setup 7.1.1 的 Setup 外壳支持 x86 和 x64。本工程使用 x64 外壳，ARM64 系统通过 Windows 11 x64 仿真运行安装器，已安装的 App、helper 和运行时原生执行。打包检查分别使用上表的 PE 值，脚本还检查实际安装的二进制与构建哈希一致。[Inno Setup 架构说明](https://jrsoftware.org/ishelp/topic_setup_setuparchitecture.htm) · [GitHub 托管 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+## 双架构预览版发布
+
+Windows 版本号由 `build.ps1` 的 `Version` 指定。与 macOS 同批发布时，第四段使用对应的 macOS 构建号。例如 `0.1.14.36` 对应 macOS build 36。修改 `apps/windows/` 后推送到 `build/windows-*` 分支，或在 Actions 中手动运行 Windows 工作流并留空 `release_tag`。两个原生构建任务都成功后，`Stage Windows preview` 会核对两个架构的提交、版本、渠道、源码状态和安装包 SHA-256。校验通过后，下载 `BeeBridge-Windows-release-assets`，解压得到两个 EXE 和一份 `SHA256SUMS`。各架构的原始制品仍保留 `build-info.json` 供验收使用。
+
+发布前完成下方设备验收。将同一提交的两个 EXE 和合并后的 `SHA256SUMS` 附加到同一份预发布草稿，例如 `windows-v0.1.14.36-preview.1`，标题为「蜂桥 Windows 0.1.14.36 预览版」。发布后重新下载并核对两个文件，再更新仓库首页的 GitHub Releases 链接。工作流不会自动发布。
 
 ## 正式包签名
 

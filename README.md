@@ -4,20 +4,35 @@
 
 ## 下载与安装
 
-| 设备 | 系统要求 | 版本 | 安装包 | 校验 |
-| --- | --- | --- | --- | --- |
-| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | 0.1.0（build 34） | [下载通用版 DMG](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/macos/release/v0.1.0-build34/83cd32cb63e432f0fe1e44b6de9f94d7973940108fde9d385e96cdbad924f5fe/BeeBridge-0.1.0-build34-macos-universal2.dmg) | [SHA-256](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/macos/release/v0.1.0-build34/83cd32cb63e432f0fe1e44b6de9f94d7973940108fde9d385e96cdbad924f5fe/SHA256SUMS) |
-| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | 0.1.13.34 预览版 | [下载 x64 EXE](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/windows/preview/v0.1.13.34/x64/b656e5ec2d8507c5daef4cfae016994d8758e5df99592227b7431dd81d548b01/BeeBridge-preview-0.1.13.34-x64-Setup.exe) | [SHA-256](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/windows/preview/v0.1.13.34/x64/b656e5ec2d8507c5daef4cfae016994d8758e5df99592227b7431dd81d548b01/SHA256SUMS) |
-| Windows ARM64 | Windows 11（22000）及以上 | 0.1.13 预览版 | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/BeeBridge-preview-0.1.13-arm64-Setup.exe) | [SHA-256](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/SHA256SUMS) |
+**本次发布**　macOS 通用版和 Windows 预览版（x64、ARM64）均支持切换个人与企业空间，浏览器授权成功后可一键返回蜂桥。[WorkBuddy 国内个人版](#workbuddy-国内个人版)可接入个人空间的模型。macOS build 36 与 build 35 功能相同，已安装 build 35 的用户无需重复安装。
 
-**本次更新**　macOS build 34 和 Windows x64 0.1.13.34 新增 [WorkBuddy 国内个人版](#workbuddy-国内个人版) 接入。Windows ARM64 暂时沿用 0.1.13 预览版，该安装包不含 WorkBuddy 功能。
+以下安装包均来自 [GitHub Releases](https://github.com/beebridgeai/beebridge-client/releases)。Mac 使用通用版。Windows 用户可在系统设置中查看「系统类型」，按处理器架构选择 x64 或 ARM64。
 
-- **macOS**　安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。
-- **Windows**　预览版仅为当前用户安装，尚未使用 Authenticode 签名。升级前，请在蜂桥的「设置」中点击「退出蜂桥」。下载后，在安装包所在目录用 PowerShell 运行以下命令，将对应文件的结果与表中的校验清单核对。
+| 设备 | 系统要求 | 版本与发行说明 | 安装包 |
+| --- | --- | --- | --- |
+| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | [0.1.0（build 36）](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build36) | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build36/BeeBridge-0.1.0-build36-macos-universal2.dmg) |
+| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | [0.1.14.36 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.14.36-preview.1) | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.36-preview.1/BeeBridge-preview-0.1.14.36-x64-Setup.exe) |
+| Windows ARM64 | Windows 11（22000）及以上 | [0.1.14.36 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.14.36-preview.1) | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.36-preview.1/BeeBridge-preview-0.1.14.36-arm64-Setup.exe) |
 
-  ```powershell
-  Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-*-Setup.exe
-  ```
+- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。
+- **Windows** 预览版仅为当前用户安装。升级前，在蜂桥的「设置」中点击「退出蜂桥」。两个安装包均未使用 Authenticode 签名，建议安装前先核对文件。
+
+<details>
+<summary>如何校验下载的安装包</summary>
+
+**macOS**　将 [macOS 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build36/SHA256SUMS) 和 DMG 保存到同一目录，在该目录的终端中运行以下命令。文件名后显示 `OK` 即表示校验通过。
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+**Windows**　在下载目录中打开 PowerShell，运行以下命令。对照 [Windows 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.36-preview.1/SHA256SUMS) 中与下载文件同名的一行，确认 SHA-256 值一致。x64 和 ARM64 共用一份清单。
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.14.36-*-Setup.exe
+```
+
+</details>
 
 ## 关于蜂桥 AI
 
@@ -27,7 +42,8 @@
 
 1. 在连接中心点击「连接账户」。macOS 上再点「打开浏览器授权」，Windows 会直接打开默认浏览器。
 2. 在浏览器中登录蜂桥，核对账户和授权范围。客户端会申请读取账户资料、用量、API Key 列表和完整 Key 的权限。
-3. 确认授权后，回到连接中心查看余额，点击「查看用量」查看消费明细。授权过期后，按提示重新连接账户。
+3. 授权成功后，点击「打开蜂桥客户端」返回连接中心。浏览器首次打开蜂桥时可能会要求确认。也可以直接关闭标签页，手动返回蜂桥。
+4. 在连接中心确认账户已连接并查看余额。点击「查看用量」查看消费明细。授权过期后，按提示重新连接账户。
 
 桌面端使用 OAuth 2.0 与 PKCE 完成授权。账户访问令牌和工具使用的 API Key 保存在本机。[客户端账户协议](docs/client-contract.md)
 
@@ -36,7 +52,7 @@
 
 ## 首次接入工具
 
-1. 在「连接中心 → 本机工具」找到目标应用，尚未安装时点击「下载安装」。Windows 本地安装支持 Codex、Claude 的官方 MSIX 和 WorkBuddy 指定版本的 x64 用户安装包。
+1. 在「连接中心 → 本机工具」找到目标应用，尚未安装时点击「下载安装」。Windows 支持选择 Codex 和 Claude 的官方 MSIX。安装 WorkBuddy 时，Windows x64 可直接下载或选择指定版本的 x64 用户安装包，Windows ARM64 会打开 WorkBuddy 官网下载页。
 2. 使用 WorkBuddy 时，先在应用中完成登录。配置前请保存工作并完全退出目标工具。Windows 上请检查系统托盘，Codex 可能显示为 ChatGPT。
 3. 在个人空间打开工具右侧的「管理配置」，选择「接入蜂桥」（macOS 的 Claude Desktop 选「Gateway 设置」）。Windows 会预选第一个可用的 API Key，你也可以改选其他 Key。核对 Key 和配置后，按提示完成接入。
 4. 点击对应的「打开」按钮启动应用，也可以从 macOS 菜单栏或 Windows 系统托盘打开。使用 WorkBuddy 时，还需在对话中选择蜂桥模型。
@@ -131,7 +147,7 @@ Claude Desktop 如需手动导入，先导出不含 Key 的 JSON 并在 Claude �
 
 蜂桥为 WorkBuddy 添加自定义模型。你仍需注册或登录 WorkBuddy 账号。选择蜂桥模型后，该对话通过个人 API Key 调用模型，费用计入蜂桥个人钱包。
 
-1. **安装并登录。** 在连接中心点击「下载安装 WorkBuddy」。首次登录 WorkBuddy 后，保存工作并完全退出应用。
+1. **安装并登录。** 在连接中心点击「下载安装 WorkBuddy」。Windows ARM64 用户请点击「前往 WorkBuddy 官网」下载安装。首次登录 WorkBuddy 后，保存工作并完全退出应用。
 2. **选择模型。** 在 WorkBuddy 右侧选择「管理配置 → 接入蜂桥」，选择一把个人 API Key。首次打开或切换 Key 时，模型列表默认收起，所有可用模型及其工具调用默认勾选。蜂桥会跳过已有的同名手动配置。
 3. **核对并应用。** 展开「模型列表」可以搜索或逐项调整。「全选」会一并勾选工具调用，请为不支持工具调用的模型取消该选项。支持直接写入时，「个人版」默认勾选。macOS 点击「应用到 WorkBuddy」。Windows 点击「查看配置预览」，核对变更后点击「确认接入」。
 4. **在对话中选用。** 重新打开 WorkBuddy，在「新建任务」的模型选择器中，从「自定义模型」选择带蜂桥名称的模型。后续新任务可沿用该选择，已有会话和辅助任务不会自动切换。

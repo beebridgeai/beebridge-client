@@ -29,7 +29,8 @@ public sealed partial class DesktopAccountService : IDisposable
     private bool disposed;
 
     public DesktopAccountService(ISecretStore secretStore, string dataDirectory, HttpMessageHandler? transport = null,
-        Func<Uri, bool>? openBrowser = null, TimeProvider? timeProvider = null, TimeSpan? callbackTimeout = null)
+        Func<Uri, bool>? openBrowser = null, TimeProvider? timeProvider = null, TimeSpan? callbackTimeout = null,
+        bool preview = false)
     {
         ArgumentNullException.ThrowIfNull(secretStore);
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
@@ -44,10 +45,10 @@ public sealed partial class DesktopAccountService : IDisposable
         clock = timeProvider ?? TimeProvider.System;
         http = new DesktopHttp(transport);
         api = new AccountApi(http);
-        oauth = new AccountOAuth(http, openBrowser, clock, duration);
+        oauth = new AccountOAuth(http, openBrowser, clock, duration, preview);
         usage = new UsageApi(http, api);
         workspaces = new WorkspaceApi(http);
-        workKeyAuthorization = new WorkKeyAuthorization(workspaces, openBrowser, clock, duration);
+        workKeyAuthorization = new WorkKeyAuthorization(workspaces, openBrowser, clock, duration, preview);
     }
 
     public AccountSnapshot? Current { get { lock (gate) return session is { Invalid: false } connected ? connected.Snapshot : null; } }

@@ -79,6 +79,22 @@ final class DesktopStartupTests: XCTestCase {
         XCTAssertEqual(fixture.actions, [.background, .open])
     }
 
+    func testOnlyExactOpenURLRequestsOneWindow() async throws {
+        let fixture = try StartupFixture(event: nil, loginStatus: .notRegistered)
+        for link in ["beebridge-preview://open", "beebridge://open?code=x", "beebridge://open/",
+                     "beebridge://open#x", "beebridge://x@open", "beebridge://open:80", "beebridge://other"] {
+            fixture.delegate.application(.shared, open: [try XCTUnwrap(URL(string: link))])
+            XCTAssertNil(fixture.delegate.pendingConnectionCenterRequest)
+        }
+        let link = try XCTUnwrap(URL(string: "beebridge://open"))
+        fixture.delegate.application(.shared, open: [link])
+        let first = try XCTUnwrap(fixture.delegate.pendingConnectionCenterRequest)
+        fixture.delegate.application(.shared, open: [link])
+        XCTAssertEqual(fixture.delegate.pendingConnectionCenterRequest, first)
+        fixture.consumeWindowRequest()
+        XCTAssertEqual(fixture.actions, [.open])
+    }
+
     private func openApplicationEvent() -> NSAppleEventDescriptor {
         NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
                                targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
