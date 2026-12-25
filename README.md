@@ -4,20 +4,33 @@
 
 ## 下载与安装
 
-以下 [GitHub Releases](https://github.com/beebridgeai/beebridge-client/releases) 安装包均支持个人与企业空间，以及 [WorkBuddy 国内个人版](#workbuddy-国内个人版)。
+以下安装包均来自 [GitHub Releases](https://github.com/beebridgeai/beebridge-client/releases)，支持个人与企业空间，以及 [WorkBuddy 国内个人版](#workbuddy-国内个人版)。Mac 使用通用版。Windows 用户可在系统设置中查看「系统类型」，按处理器架构选择 x64 或 ARM64。
 
-| 设备 | 系统要求 | 版本 | 安装包 |
+| 设备 | 系统要求 | 版本与发行说明 | 安装包 |
 | --- | --- | --- | --- |
-| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | 0.1.0（build 35） | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build35/BeeBridge-0.1.0-build35-macos-universal2.dmg) |
-| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | 0.1.13.35 预览版 | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13.35-preview.1/BeeBridge-preview-0.1.13.35-x64-Setup.exe) |
-| Windows ARM64 | Windows 11（22000）及以上 | 0.1.13.35 预览版 | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13.35-preview.1/BeeBridge-preview-0.1.13.35-arm64-Setup.exe) |
+| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | [0.1.0（build 35）](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build35) | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build35/BeeBridge-0.1.0-build35-macos-universal2.dmg) |
+| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | [0.1.13.35 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.13.35-preview.1) | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13.35-preview.1/BeeBridge-preview-0.1.13.35-x64-Setup.exe) |
+| Windows ARM64 | Windows 11（22000）及以上 | [0.1.13.35 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.13.35-preview.1) | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13.35-preview.1/BeeBridge-preview-0.1.13.35-arm64-Setup.exe) |
 
-- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。[macOS 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build35)
-- **Windows** 预览版仅为当前用户安装。升级前，在蜂桥的「设置」中点击「退出蜂桥」。两个安装包均未使用 Authenticode 签名。可在下载目录中用 PowerShell 运行以下命令，将结果与发行页 `SHA256SUMS` 中对应文件的值核对。[Windows 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.13.35-preview.1)
+- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。
+- **Windows** 预览版仅为当前用户安装。升级前，在蜂桥的「设置」中点击「退出蜂桥」。两个安装包均未使用 Authenticode 签名，建议安装前先核对文件。
 
-  ```powershell
-  Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.13.35-*-Setup.exe
-  ```
+<details>
+<summary>如何校验下载的安装包</summary>
+
+**macOS**　将 [macOS 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build35/SHA256SUMS) 和 DMG 保存到同一目录，在该目录的终端中运行以下命令。文件名后显示 `OK` 即表示校验通过。
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+**Windows**　在下载目录中打开 PowerShell，运行以下命令。对照 [Windows 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13.35-preview.1/SHA256SUMS) 中与下载文件同名的一行，确认 SHA-256 值一致。x64 和 ARM64 共用一份清单。
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.13.35-*-Setup.exe
+```
+
+</details>
 
 ## 关于蜂桥 AI
 
@@ -27,7 +40,8 @@
 
 1. 在连接中心点击「连接账户」。macOS 上再点「打开浏览器授权」，Windows 会直接打开默认浏览器。
 2. 在浏览器中登录蜂桥，核对账户和授权范围。客户端会申请读取账户资料、用量、API Key 列表和完整 Key 的权限。
-3. 授权成功后，点击「打开蜂桥客户端」返回连接中心，也可以直接关闭浏览器标签页。请在客户端确认连接状态、查看余额和用量。授权过期后，按提示重新连接账户。
+3. 授权成功后，点击「打开蜂桥客户端」返回连接中心。浏览器首次打开蜂桥时可能会要求确认。也可以直接关闭标签页，手动返回蜂桥。
+4. 在连接中心确认账户已连接并查看余额。点击「查看用量」查看消费明细。授权过期后，按提示重新连接账户。
 
 桌面端使用 OAuth 2.0 与 PKCE 完成授权。账户访问令牌和工具使用的 API Key 保存在本机。[客户端账户协议](docs/client-contract.md)
 
