@@ -29,10 +29,10 @@ internal sealed class AccountFixture : IDisposable
     internal string Username = "fixture-user";
     internal string Scopes = Scope;
 
-    internal DesktopAccountService Open(TimeSpan? callbackTimeout = null, Func<Uri, bool>? openBrowser = null)
+    internal DesktopAccountService Open(TimeSpan? callbackTimeout = null, Func<Uri, bool>? openBrowser = null, bool preview = false)
     {
         var service = new DesktopAccountService(Secrets, DirectoryPath, new FixtureHandler(this),
-            openBrowser ?? (url => browser.Writer.TryWrite(url)), Clock, callbackTimeout);
+            openBrowser ?? (url => browser.Writer.TryWrite(url)), Clock, callbackTimeout, preview);
         clients.Add(service);
         return service;
     }

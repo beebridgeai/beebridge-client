@@ -4,6 +4,16 @@
 
 macOS 的公开客户端 ID 是 `beebridge-macos`，Windows 使用独立的 `beebridge-windows`。发行方为 `https://beeaicloud.com`，资源服务为 `https://api.beeaicloud.com`。应用通过系统浏览器发起 `/oauth/authorize`，使用 S256 PKCE、随机 state、随机端口的 IPv4 回环地址和 `/beebridge/callback` 路径。校验回调的 state 与 issuer 后，将授权码、相同的回调地址及 verifier 交给 `/oauth/token`。取消或过期时重新发起授权。
 
+### 授权结果页与返回客户端
+
+个人登录、企业空间登录和工作 Key 确认共用本地授权结果页。有效授权码显示「授权成功」，仅表示浏览器授权结果已送达，兑换和保存结果以客户端为准。拒绝授权显示「已取消授权」，其他合法错误显示「授权未完成」。以上回调均返回 200 并只消费一次。无效请求返回 400，不占用后续有效回调。关闭标签页或拒绝打开应用不影响兑换。
+
+用户点击「打开蜂桥客户端」后，macOS 和 Windows 正式版使用 `beebridge://open`，Windows 预览版使用 `beebridge-preview://open`。仅接受本渠道完整固定链接，只打开或恢复连接中心。协议不接收查询参数、片段、凭据或工具指令。Windows 安装器按用户注册，通过 `--open-url` 传入单个链接，卸载时仅移除仍指向本安装的注册。
+
+页面尝试清除地址栏查询参数，不回显授权码、state、原始错误和凭据。资源全部内嵌，禁止缓存、外部请求及页面嵌套。脚本和样式使用单次响应的随机 nonce。浏览器禁止脚本关闭标签页时提示系统快捷键。
+
+### 账户凭据
+
 当前 `native_pat` 登记和 App 请求的范围为 `profile:read`、`usage:read`、`api_key:read` 和 `api_key:reveal`。账户 PAT 用于读取本人资源。用户选定具体 Key 后才读取模型凭据，并用它请求模型目录和配置目标工具。macOS 将两类凭据存入 `~/.beebridge/credentials.json` 的不同字段，按账户标识查找。Windows 使用当前系统用户的凭据管理器，分别保存账户和工具绑定所需的凭据。断开蜂桥账户时清理账户侧的凭据，工具绑定及离线恢复记录由工具管理操作处理。Windows 在每个目标环境启用时需单独登记，并用两个测试账号验证精确用量和账号隔离。
 
 | 请求 | 客户端用途 |

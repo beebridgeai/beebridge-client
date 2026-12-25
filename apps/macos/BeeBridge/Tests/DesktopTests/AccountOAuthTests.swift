@@ -7,6 +7,34 @@ final class AccountOAuthTests: XCTestCase {
     private let code = String(repeating: "z", count: 43)
     private let pat = "nap_" + String(repeating: "t", count: 43)
 
+    func testPageUsesFreshNonceAndNeverReflectsErrors() throws {
+        let response = OAuthPage.response(.error("synthetic-private-error"))
+        let parts = String(decoding: response, as: UTF8.self).components(separatedBy: "\r\n\r\n")
+        XCTAssertEqual(parts.count, 2)
+        let headers = try XCTUnwrap(parts.first)
+        let body = try XCTUnwrap(parts.last)
+        let nonce = try XCTUnwrap(body.components(separatedBy: "nonce=\"").dropFirst().first?.split(separator: "\"").first)
+        XCTAssertTrue(headers.contains("Content-Length: \(body.utf8.count)"))
+        XCTAssertTrue(headers.contains("script-src 'nonce-\(nonce)'"))
+        XCTAssertTrue(headers.contains("style-src 'nonce-\(nonce)'"))
+        XCTAssertTrue(body.contains("<h1>授权未完成</h1>"))
+        XCTAssertFalse(body.contains("synthetic-private-error"))
+        XCTAssertFalse(String(decoding: OAuthPage.response(nil), as: UTF8.self).contains(nonce))
+    }
+
+    @MainActor
+    func testPartialPageWriteSurvivesListenerClosingItsDescriptor() async throws {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { return XCTFail("socketpair") }
+        let input = FileHandle(fileDescriptor: pair[1], closeOnDealloc: true)
+        let payload = Data(repeating: 97, count: 512 * 1024)
+        XCTAssertEqual(fcntl(pair[0], F_SETFL, O_NONBLOCK), 0)
+        AccountOAuthLoopback.sendResponse(payload, to: pair[0])
+        Darwin.close(pair[0])
+        let result = try await Task.detached { try input.readToEnd() }.value
+        XCTAssertEqual(result, payload)
+    }
+
     @MainActor
     func testProductAuthorizationUsesS256AndConsumesOnlyValidCallback() async throws {
         var discoveries = 0
@@ -77,12 +105,17 @@ final class AccountOAuthTests: XCTestCase {
                         self.callback(redirect, state: state, extra: [.init(name: "error", value: "access_denied")])
                     ]
                     for url in invalid {
-                        let (status, _) = try await self.loopback(url)
+                        let (status, invalid) = try await self.loopback(url)
+                        XCTAssertTrue(invalid.contains("授权请求无效"))
                         XCTAssertEqual(status, 400)
                     }
                     let valid = self.callback(redirect, state: state)
                     let (status, html) = try await self.loopback(valid)
                     XCTAssertEqual(status, 200)
+                    XCTAssertTrue(html.contains("<h1>授权成功</h1>"))
+                    XCTAssertTrue(html.contains("beebridge://open"))
+                    XCTAssertTrue(html.contains("</html>"))
+                    XCTAssertFalse(html.contains("{{"))
                     XCTAssertFalse(html.contains(self.code))
                     XCTAssertFalse(html.contains(state))
                     do {
@@ -154,6 +187,8 @@ final class AccountOAuthTests: XCTestCase {
         }
         let response = try await callback?.value
         XCTAssertEqual(response?.0, 200)
+        XCTAssertTrue(response?.1.contains("已取消授权") == true)
+        XCTAssertFalse(response?.1.contains("授权成功") == true)
     }
 
     @MainActor

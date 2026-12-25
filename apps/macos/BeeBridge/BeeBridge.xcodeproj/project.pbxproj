@@ -300,6 +300,7 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = BeeBridge-Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "蜂桥";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				MARKETING_VERSION = 0.1.0;
@@ -318,6 +319,7 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = BeeBridge-Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "蜂桥";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				MARKETING_VERSION = 0.1.0;

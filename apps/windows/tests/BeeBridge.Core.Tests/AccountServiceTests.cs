@@ -8,8 +8,10 @@ namespace BeeBridge.Core.Tests;
 
 public sealed class AccountServiceTests
 {
-    [Fact]
-    public async Task BrowserOAuthVerifiesCallbackThenExchangesOnceAndRestoresWithoutNetwork()
+    [Theory]
+    [InlineData(false, "beebridge://open")]
+    [InlineData(true, "beebridge-preview://open")]
+    public async Task BrowserOAuthVerifiesCallbackThenExchangesOnceAndRestoresWithoutNetwork(bool preview, string link)
     {
         using var fixture = new AccountFixture();
         Dictionary<string, string>? form = null;
@@ -23,7 +25,7 @@ public sealed class AccountServiceTests
             }
             return null;
         };
-        var service = fixture.Open();
+        var service = fixture.Open(preview: preview);
         var login = service.ConnectAsync();
         var (url, fields) = await fixture.BrowserAsync();
         Assert.Equal("https://beeaicloud.com/oauth/authorize", url.GetLeftPart(UriPartial.Path));
@@ -46,7 +48,19 @@ public sealed class AccountServiceTests
         Assert.StartsWith("HTTP/1.1 400", await AccountFixture.CallbackAsync(fields, good, host: $"localhost:{redirect.Port}"));
         Assert.StartsWith("HTTP/1.1 400", await AccountFixture.CallbackAsync(fields, good, path: "/different"));
         Assert.Empty(fixture.Requests);
-        Assert.StartsWith("HTTP/1.1 200", await AccountFixture.CallbackAsync(fields));
+        var response = await AccountFixture.CallbackAsync(fields);
+        Assert.StartsWith("HTTP/1.1 200", response);
+        Assert.Contains("<h1>授权成功</h1>", response);
+        Assert.Contains($"href=\"{link}\"", response);
+        Assert.Contains("</html>", response);
+        Assert.DoesNotContain("{{", response);
+        Assert.DoesNotContain(AccountFixture.Code, response);
+        Assert.DoesNotContain(fields["state"], response);
+        Assert.True(DesktopActivation.Accepts(["--open-url", link], preview));
+        Assert.False(DesktopActivation.Accepts(["--open-url", link], !preview));
+        Assert.False(DesktopActivation.Accepts(["--open-url", link, "--background"], preview));
+        foreach (var suffix in new[] { "/", "?code=test", "#extra", ":81", "@other" })
+            Assert.False(DesktopActivation.Accepts(["--open-url", link + suffix], preview));
         var account = await login.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(form);
         Assert.Equal("authorization_code", form["grant_type"]);
@@ -131,6 +145,8 @@ public sealed class AccountServiceTests
         var response = await AccountFixture.CallbackAsync(auth, $"state={state}&iss={issuer}&{errorQuery}");
         Assert.StartsWith("HTTP/1.1 200", response);
         Assert.DoesNotContain(state, response);
+        Assert.Contains(oauthError == "access_denied" ? "已取消授权" : "授权未完成", response);
+        Assert.DoesNotContain("授权成功", response);
         Assert.DoesNotContain(oauthError, response);
         Assert.DoesNotContain(detail, response);
         var error = await Assert.ThrowsAsync<AccountException>(() => login.WaitAsync(TimeSpan.FromSeconds(5)));

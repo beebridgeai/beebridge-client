@@ -18,7 +18,8 @@ internal sealed partial class WindowsDesktop : IWindowsDesktop, IDisposable
         vault = new CredentialManager(InstalledBuild.Channel);
         routes = new RouteTransaction(Path.Combine(InstalledBuild.Root, "Routes"));
         preferences = new CodexPreferences(vault);
-        account = new DesktopAccountService(vault, Path.Combine(InstalledBuild.Root, "Account"));
+        account = new DesktopAccountService(vault, Path.Combine(InstalledBuild.Root, "Account"),
+            preview: InstalledBuild.Channel == "preview");
         InitializeTools();
     }
 

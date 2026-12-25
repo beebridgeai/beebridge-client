@@ -5,7 +5,7 @@ using System.Text;
 
 namespace BeeBridge.Core;
 
-internal sealed class WorkKeyAuthorization(WorkspaceApi api, Func<Uri, bool>? openBrowser, TimeProvider clock, TimeSpan timeout)
+internal sealed class WorkKeyAuthorization(WorkspaceApi api, Func<Uri, bool>? openBrowser, TimeProvider clock, TimeSpan timeout, bool preview)
 {
     internal async Task<AuthorizedWorkKey> RunAsync(string pat, long owner, WorkspaceMembership membership, WorkspaceKey? key,
         WorkKeyTool tool, WorkKeyDelivery delivery, Action<CancellationToken> check, DateTimeOffset patExpiresAt,
@@ -24,7 +24,7 @@ internal sealed class WorkKeyAuthorization(WorkspaceApi api, Func<Uri, bool>? op
         var verifier = AccountOAuth.Base64Url(RandomNumberGenerator.GetBytes(32));
         var challenge = AccountOAuth.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         check(token);
-        using var listener = new OAuthLoopback(state);
+        using var listener = new OAuthLoopback(state, preview);
         var redirect = listener.Redirect.AbsoluteUri;
         var body = new WorkRequestBody(membership.TenantId, key?.Uuid, key?.Version, toolName, mode, redirect, state, challenge,
             createDefault ? "create_default" : null);

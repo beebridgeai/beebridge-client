@@ -2,4 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../../macos/BeeBridge/Sources/Desktop/UI/Assets/callback.html" LogicalName="callback.html" />
+  </ItemGroup>
 </Project>

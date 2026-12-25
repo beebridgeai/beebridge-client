@@ -13,13 +13,15 @@ internal sealed class OAuthLoopback : IDisposable
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly string state;
+    private readonly bool preview;
     private readonly string host;
     private int consumed;
     internal Uri Redirect { get; }
 
-    internal OAuthLoopback(string state)
+    internal OAuthLoopback(string state, bool preview)
     {
         this.state = state;
+        this.preview = preview;
         try
         {
             listener.ExclusiveAddressUse = true;
@@ -101,11 +103,12 @@ internal sealed class OAuthLoopback : IDisposable
                     break;
                 }
                 var accepted = answer is not null;
-                var body = Utf8.GetBytes("<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>蜂桥 OAuth</title><p>" +
-                    (accepted ? "已接收授权结果，请返回蜂桥。" : "无效的 OAuth 回调。") + "</p></html>");
+                var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
+                var body = Utf8.GetBytes(OAuthPage.Render(answer, preview, nonce));
                 var status = accepted ? "200 OK" : "400 Bad Request";
                 var headers = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n" +
-                    $"Content-Length: {body.Length}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n" +
+                    $"Content-Length: {body.Length}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; " +
+                    $"img-src data:; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'\r\n" +
                     "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
                 await stream.WriteAsync(headers, deadline.Token).ConfigureAwait(false);
                 await stream.WriteAsync(body, deadline.Token).ConfigureAwait(false);

@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 
 namespace BeeBridge.Core;
 
-internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowser, TimeProvider clock, TimeSpan callbackTimeout)
+internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowser, TimeProvider clock, TimeSpan callbackTimeout, bool preview)
 {
     private const string ClientId = "beebridge-windows";
     private static readonly string[] Scopes = ["api_key:read", "api_key:reveal", "profile:read", "usage:read"];
@@ -74,7 +74,7 @@ internal sealed class AccountOAuth(DesktopHttp http, Func<Uri, bool>? openBrowse
 
     private async Task<(OAuthCallback Result, string Redirect)> WaitAsync(string state, string challenge, bool requestWorkspaces, CancellationToken ct)
     {
-        using var listener = new OAuthLoopback(state);
+        using var listener = new OAuthLoopback(state, preview);
         var redirect = listener.Redirect.AbsoluteUri;
         var parameters = new Dictionary<string, string>
         {
