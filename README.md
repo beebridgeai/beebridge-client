@@ -1,20 +1,22 @@
 # BeeBridge 客户端
 
-蜂桥桌面客户端支持 macOS 和 Windows。你可以在连接中心安装和打开 Codex、Claude Desktop 和 WorkBuddy，分别为它们接入蜂桥或恢复原配置，也可以查看钱包余额和近 7 天消费。
+在蜂桥的连接中心，你可以安装和打开 Codex、Claude Desktop 和 WorkBuddy，为每款工具选择蜂桥模型或恢复原配置，还可以查看钱包余额和近 7 天消费。
 
 ## 下载与安装
 
-| 设备 | 系统要求 | 版本 | 安装包 |
-| --- | --- | --- | --- |
-| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | 0.1.0（build 31） | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build31/BeeBridge-0.1.0-build31-macos-universal2.dmg) |
-| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | 0.1.13 预览版 | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/BeeBridge-preview-0.1.13-x64-Setup.exe) |
-| Windows ARM64 | Windows 11（22000）及以上 | 0.1.13 预览版 | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/BeeBridge-preview-0.1.13-arm64-Setup.exe) |
+| 设备 | 系统要求 | 版本 | 安装包 | 校验 |
+| --- | --- | --- | --- | --- |
+| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | 0.1.0（build 34） | [下载通用版 DMG](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/macos/release/v0.1.0-build34/83cd32cb63e432f0fe1e44b6de9f94d7973940108fde9d385e96cdbad924f5fe/BeeBridge-0.1.0-build34-macos-universal2.dmg) | [SHA-256](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/macos/release/v0.1.0-build34/83cd32cb63e432f0fe1e44b6de9f94d7973940108fde9d385e96cdbad924f5fe/SHA256SUMS) |
+| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | 0.1.13.34 预览版 | [下载 x64 EXE](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/windows/preview/v0.1.13.34/x64/b656e5ec2d8507c5daef4cfae016994d8758e5df99592227b7431dd81d548b01/BeeBridge-preview-0.1.13.34-x64-Setup.exe) | [SHA-256](https://beebridge.oss-cn-beijing.aliyuncs.com/clients/windows/preview/v0.1.13.34/x64/b656e5ec2d8507c5daef4cfae016994d8758e5df99592227b7431dd81d548b01/SHA256SUMS) |
+| Windows ARM64 | Windows 11（22000）及以上 | 0.1.13 预览版 | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/BeeBridge-preview-0.1.13-arm64-Setup.exe) | [SHA-256](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.13-preview.1/SHA256SUMS) |
 
-- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。[macOS 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build31)
-- **Windows** 预览版仅为当前用户安装。升级前，在蜂桥的「设置」中点击「退出蜂桥」。两个安装包均未使用 Authenticode 签名。可在下载目录中用 PowerShell 运行以下命令，将结果与发行页 `SHA256SUMS` 中对应文件的值核对。[Windows 发行说明与校验文件](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.13-preview.1)
+**本次更新**　macOS build 34 和 Windows x64 0.1.13.34 新增 [WorkBuddy 国内个人版](#workbuddy-国内个人版) 接入。Windows ARM64 暂时沿用 0.1.13 预览版，该安装包不含 WorkBuddy 功能。
+
+- **macOS**　安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。
+- **Windows**　预览版仅为当前用户安装，尚未使用 Authenticode 签名。升级前，请在蜂桥的「设置」中点击「退出蜂桥」。下载后，在安装包所在目录用 PowerShell 运行以下命令，将对应文件的结果与表中的校验清单核对。
 
   ```powershell
-  Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.13-*-Setup.exe
+  Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-*-Setup.exe
   ```
 
 ## 关于蜂桥 AI
@@ -41,7 +43,7 @@
 
 ## 个人空间与企业空间
 
-> 上方提供的 macOS build 31 和 Windows 0.1.13 预览版均支持企业空间。截图使用演示数据。
+> 上方列出的安装包均支持企业空间。本文截图使用演示数据。
 
 **切换空间只会改变你看到的钱包、用量和可选 Key。每款工具用哪一个钱包，取决于它实际加载的 Key。** 例如，你可以让 Codex 使用企业钱包，同时让 Claude Desktop 使用个人钱包。
 
@@ -101,13 +103,13 @@ Claude Desktop 如需手动导入，先导出不含 Key 的 JSON 并在 Claude �
 
 ### 连接中心
 
-**Windows** · 两款工具可以使用不同的服务。下图中 Claude Desktop 已接入蜂桥，Codex 仍使用其他服务。
+**Windows x64** · 下图中 Claude Desktop 已接入蜂桥，Codex 仍使用其他服务。WorkBuddy 尚未安装，可直接点击「下载安装 WorkBuddy」。
 
-![Windows 连接中心，显示两款工具的当前配置、管理入口和账户概览](docs/screenshots/windows-connection-center.png)
+![Windows 连接中心，显示 Codex、Claude Desktop 和 WorkBuddy 的安装及配置入口](docs/screenshots/windows-connection-center.png)
 
-**macOS** · 当前选择企业 A。Codex 使用企业 A 的工作 Key，Claude Desktop 仍使用默认配置。
+**macOS** · 当前选择企业 A。Codex 使用企业 A 的工作 Key，Claude Desktop 保留默认配置。WorkBuddy 卡片显示已配置的蜂桥模型数量。
 
-![蜂桥连接中心，显示 Codex、Claude Desktop 的配置和账户概览](docs/screenshots/connection-center.png)
+![macOS 连接中心，显示三款工具的配置和企业工作钱包](docs/screenshots/connection-center.png)
 
 ### 账户用量
 
@@ -127,15 +129,24 @@ Claude Desktop 如需手动导入，先导出不含 Key 的 JSON 并在 Claude �
 
 ### WorkBuddy 国内个人版
 
-未接入时，连接中心显示「官方默认」。应用配置后显示「已配置 N 个蜂桥模型」，只统计蜂桥管理并核对通过的模型。
+蜂桥为 WorkBuddy 添加自定义模型。你仍需注册或登录 WorkBuddy 账号。选择蜂桥模型后，该对话通过个人 API Key 调用模型，费用计入蜂桥个人钱包。
 
-安装后先在 WorkBuddy 中完成登录。蜂桥 API Key 用于模型调用，WorkBuddy 仍显示自己登录的账号。在蜂桥中选择「管理配置 → 接入蜂桥」。每次打开配置或切换 API Key 时，列表默认收起，自动选中全部可用对话模型和工具调用，并跳过与手动配置同名的模型。展开「模型列表」可搜索、单独勾选或清空。对不支持工具调用的模型，请取消该选项。支持直接写入时，「个人版」默认勾选，确认后才会写入文件。
+1. **安装并登录。** 在连接中心点击「下载安装 WorkBuddy」。首次登录 WorkBuddy 后，保存工作并完全退出应用。
+2. **选择模型。** 在 WorkBuddy 右侧选择「管理配置 → 接入蜂桥」，选择一把个人 API Key。首次打开或切换 Key 时，模型列表默认收起，所有可用模型及其工具调用默认勾选。蜂桥会跳过已有的同名手动配置。
+3. **核对并应用。** 展开「模型列表」可以搜索或逐项调整。「全选」会一并勾选工具调用，请为不支持工具调用的模型取消该选项。支持直接写入时，「个人版」默认勾选。macOS 点击「应用到 WorkBuddy」。Windows 点击「查看配置预览」，核对变更后点击「确认接入」。
+4. **在对话中选用。** 重新打开 WorkBuddy，在「新建任务」的模型选择器中，从「自定义模型」选择带蜂桥名称的模型。后续新任务可沿用该选择，已有会话和辅助任务不会自动切换。
 
-再次配置时选择「管理配置 → 更换 API Key 或模型」。所有勾选项共用所选 Key。取消勾选后应用会移除对应的蜂桥模型，换 Key 时请核对新 Key 无权使用的模型。「恢复配置」会移除所有由蜂桥管理的模型。
+**请妥善保管模型文件。** WorkBuddy 会将所选 Key 明文保存在 `~/.workbuddy/models.json`（Windows 为 `%USERPROFILE%\.workbuddy\models.json`）。请勿分享该文件。
 
-**WorkBuddy 的模型文件会明文保存所选 Key。** 请勿分享该文件。在 WorkBuddy「新建任务」的模型选择器中，从「自定义模型」选择带蜂桥名称的模型。后续新任务可沿用该选择，已有会话和辅助任务不会自动切换。使用模型可能产生蜂桥费用。
+| 默认收起并选中可用模型 | 展开后调整模型和工具调用 |
+| --- | --- |
+| ![macOS 上的 WorkBuddy 配置窗口，默认勾选个人版](docs/screenshots/workbuddy.png) | ![展开模型列表，可搜索模型并逐项设置工具调用](docs/screenshots/workbuddy-expanded.png) |
 
-无法确认版本或目录时，打开「查看配置步骤」，按 [WorkBuddy 模型配置说明](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) 添加自定义模型，接口填写 `https://api.beeaicloud.com/v1/chat/completions`。蜂桥只恢复自己写入且仍能核对的条目。自行添加的模型请在 WorkBuddy 内删除。
+连接中心在未接入时显示「官方默认」。应用配置后显示「已配置 N 个蜂桥模型」，只统计由蜂桥管理并核对通过的模型。
+
+- **更换 Key 或模型**　选择「管理配置 → 更换 API Key 或模型」。所有勾选项共用所选 Key。应用前请核对将要移除的模型，包括取消勾选或新 Key 无权使用的模型。
+- **恢复配置**　选择「恢复配置」并确认。蜂桥只移除自己写入且仍能核对的模型。自行添加的模型请在 WorkBuddy 内删除。
+- **手动配置**　若无法确认版本或目录，在「管理配置」中打开「查看配置步骤」（Windows 为「查看 WorkBuddy 配置步骤」），按 [WorkBuddy 模型配置说明](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) 添加自定义模型，接口填写 `https://api.beeaicloud.com/v1/chat/completions`。
 
 ### Claude Desktop Gateway
 
@@ -155,7 +166,7 @@ Claude Desktop 如需手动导入，先导出不含 Key 的 JSON 并在 Claude �
 
 菜单栏提供与连接中心相同的打开方式。在「设置…」里可以打开蜂桥控制台，也可以启用「开机自启动」，让蜂桥在登录 Mac 时驻留菜单栏。旧版曾接管 Claude Code CLI 时，设置里还会出现恢复原配置的入口。
 
-<img src="docs/screenshots/menu-bar.png" alt="蜂桥菜单栏，显示钱包余额和两款桌面应用的快捷操作" width="320">
+<img src="docs/screenshots/menu-bar.png" alt="蜂桥菜单栏，显示钱包余额和三款桌面应用的快捷操作" width="320">
 
 ## 从源码构建
 
