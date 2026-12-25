@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)] [ValidateSet('x64', 'arm64')] [string] $Architecture,
     [ValidateSet('preview', 'release')] [string] $Channel = 'preview',
-    [ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(\.[0-9]{1,5})?\z')] [string] $Version = '0.1.14',
+    [ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(\.[0-9]{1,5})?\z')] [string] $Version = '0.1.14.36',
     [Parameter(Mandatory)] [string] $InnoCompiler,
     [string] $SignTool,
     [string] $PublisherSha256,

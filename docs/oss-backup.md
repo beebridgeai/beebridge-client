@@ -20,7 +20,7 @@
 ```
 
 ```powershell
-& $env:BEEBRIDGE_OSS_PYTHON -I scripts/backup_installers.py apps/windows/artifacts/preview-0.1.14-x64
+& $env:BEEBRIDGE_OSS_PYTHON -I scripts/backup_installers.py apps/windows/artifacts/preview-0.1.14.36-x64
 ```
 
 ## GitHub Actions

@@ -16,7 +16,7 @@ class PreviewTests(unittest.TestCase):
         self.commit = 'a' * 40
         self.x64 = self.add_build('x64')
 
-    def add_build(self, arch, version='0.1.14', **changes):
+    def add_build(self, arch, version='0.1.14.36', **changes):
         folder = self.packages / f'BeeBridge-Windows-preview-{arch}' / f'preview-{version}-{arch}'
         folder.mkdir(parents=True)
         info = dict(commit=self.commit, windowsSourcesModified=False, version=version,
@@ -31,7 +31,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_stages_only_the_two_installers_and_manifest(self):
         arm = self.add_build('arm64')
-        self.assertEqual(stage(self.packages, self.commit, self.output), '0.1.14')
+        self.assertEqual(stage(self.packages, self.commit, self.output), '0.1.14.36')
         self.assertEqual({p.name for p in self.output.iterdir()}, {self.x64.name, arm.name, 'SHA256SUMS'})
         expected = ''
         for installer in (self.x64, arm):
@@ -53,7 +53,7 @@ class PreviewTests(unittest.TestCase):
         self.check_rejected()
 
     def test_mixed_versions(self):
-        self.add_build('arm64', '0.1.13.34')
+        self.add_build('arm64', '0.1.14.35')
         self.check_rejected()
 
     def test_modified_installer(self):
