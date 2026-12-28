@@ -17,6 +17,8 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (OperatingSystem.IsWindows() && args is ["--apply-verified-update", var parent, var version])
+            return VerifiedUpdate.Run(parent, version);
         if (args.Length != 3 || args[0] != "credential" || args[1] != "--id" ||
             !Guid.TryParseExact(args[2], "D", out var id) || args[2] != id.ToString("D") ||
             !OperatingSystem.IsWindows()) return 64;

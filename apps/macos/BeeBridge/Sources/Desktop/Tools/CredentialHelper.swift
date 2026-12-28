@@ -82,25 +82,12 @@ struct CredentialHelper: Sendable {
     /// Verify every slice of the helper against the running app's signing team and the release ID.
     private static func verifySignature(at url: URL) throws -> Data {
         let validate = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures | kSecCSStrictValidate))
-        var app: SecCode?
-        var staticApp: SecStaticCode?
-        var appInfo: CFDictionary?
+        let team = try runningReleaseTeam()
         var helper: SecStaticCode?
-        guard SecCodeCopySelf([], &app) == errSecSuccess, let app,
-              SecCodeCheckValidity(app, [], nil) == errSecSuccess,
-              SecCodeCopyStaticCode(app, [], &staticApp) == errSecSuccess, let staticApp,
-              SecCodeCopySigningInformation(staticApp, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &appInfo) == errSecSuccess,
-              let info = appInfo as? [String: Any],
-              info[kSecCodeInfoIdentifier as String] as? String == appIdentifier,
-              let team = info[kSecCodeInfoTeamIdentifier as String] as? String,
-              team.utf8.count == 10,
-              team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }),
-              SecStaticCodeCreateWithPath(url as CFURL, [], &helper) == errSecSuccess,
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &helper) == errSecSuccess,
               let helper else { throw FileCredentialVault.VaultError.invalidHelper }
-
         let requirement = try releaseRequirement(identifier: helperIdentifier, team: team)
-        guard SecStaticCodeCheckValidity(helper, validate, requirement) == errSecSuccess,
-              SecCodeCheckValidity(app, [], try releaseRequirement(identifier: appIdentifier, team: team)) == errSecSuccess else {
+        guard SecStaticCodeCheckValidity(helper, validate, requirement) == errSecSuccess else {
             throw FileCredentialVault.VaultError.invalidHelper
         }
         var designated: SecRequirement?
@@ -110,6 +97,24 @@ struct CredentialHelper: Sendable {
             throw FileCredentialVault.VaultError.invalidHelper
         }
         return data as Data
+    }
+
+    static func runningReleaseTeam() throws -> String {
+        var app: SecCode?
+        var staticApp: SecStaticCode?
+        var appInfo: CFDictionary?
+        guard SecCodeCopySelf([], &app) == errSecSuccess, let app,
+              SecCodeCheckValidity(app, [], nil) == errSecSuccess,
+              SecCodeCopyStaticCode(app, [], &staticApp) == errSecSuccess, let staticApp,
+              SecCodeCopySigningInformation(staticApp, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &appInfo) == errSecSuccess,
+              let info = appInfo as? [String: Any],
+              info[kSecCodeInfoIdentifier as String] as? String == appIdentifier,
+              let team = info[kSecCodeInfoTeamIdentifier as String] as? String,
+              team.utf8.count == 10,
+              team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }),
+              SecCodeCheckValidity(app, [], try releaseRequirement(identifier: appIdentifier, team: team)) == errSecSuccess
+        else { throw FileCredentialVault.VaultError.invalidHelper }
+        return team
     }
 
     private static func releaseRequirement(identifier: String, team: String) throws -> SecRequirement {
