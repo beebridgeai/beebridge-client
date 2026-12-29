@@ -4,37 +4,37 @@
 
 ## 下载与安装
 
-**本次更新**　macOS build 38 和 Windows 0.1.14.38 优化了 [Codex 接入配置](#codex-接入配置)，沿用 Codex 默认的模型发现方式。
+**本次更新**　macOS build 39 修复了更新弹窗阻止旧版蜂桥退出的问题。Windows 预览版 0.1.14.39 与上一版功能相同。
 
-已安装 macOS build 37 或 Windows 0.1.14.37 的用户，可在客户端右上角点击「[检查更新](#检查更新)」。更早的版本请直接下载下表中的安装包，无需先安装 37。
+从 macOS build 37 和 Windows 0.1.14.37 起，可在客户端右上角点击「[检查更新](#检查更新)」。更早的版本请直接下载下表中的安装包，无需逐版升级。
 
-以下安装包均来自 [GitHub Releases](https://github.com/beebridgeai/beebridge-client/releases)。Mac 使用通用版。Windows 用户可在系统设置中查看「系统类型」，按处理器架构选择 x64 或 ARM64。
+下表列出 [GitHub Releases](https://github.com/beebridgeai/beebridge-client/releases) 上最新的公开安装包。Mac 使用通用版。Windows 用户可在系统设置中查看「系统类型」，按处理器架构选择 x64 或 ARM64。
 
 | 设备 | 系统要求 | 版本与发行说明 | 安装包 |
 | --- | --- | --- | --- |
-| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | [0.1.0（build 38）](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build38) | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build38/BeeBridge-0.1.0-build38-macos-universal2.dmg) |
-| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | [0.1.14.38 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.14.38-preview.1) | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.38-preview.1/BeeBridge-preview-0.1.14.38-x64-Setup.exe) |
-| Windows ARM64 | Windows 11（22000）及以上 | [0.1.14.38 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.14.38-preview.1) | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.38-preview.1/BeeBridge-preview-0.1.14.38-arm64-Setup.exe) |
+| Mac（Apple 芯片或 Intel） | macOS 14 及以上 | [0.1.0（build 39）](https://github.com/beebridgeai/beebridge-client/releases/tag/macos-v0.1.0-build39) | [下载通用版 DMG](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build39/BeeBridge-0.1.0-build39-macos-universal2.dmg) |
+| Windows x64（Intel 或 AMD） | Windows 10 21H1（19043）及以上，含 Windows 11 | [0.1.14.39 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.14.39-preview.1) | [下载 x64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.39-preview.1/BeeBridge-preview-0.1.14.39-x64-Setup.exe) |
+| Windows ARM64 | Windows 11（22000）及以上 | [0.1.14.39 预览版](https://github.com/beebridgeai/beebridge-client/releases/tag/windows-v0.1.14.39-preview.1) | [下载 ARM64 EXE](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.39-preview.1/BeeBridge-preview-0.1.14.39-arm64-Setup.exe) |
 
-- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。
+- **macOS** 安装包已签名并通过 Apple 公证。打开 DMG，将蜂桥拖到「应用程序」文件夹。手动升级前，请从菜单栏退出蜂桥，替换原应用后再从「应用程序」打开。
 - **Windows** 预览版仅为当前用户安装。手动升级前，在蜂桥的「设置」中点击「退出蜂桥」。两个安装包均未使用 Authenticode 签名，建议安装前先核对文件。
 
 <details>
 <summary>如何校验下载的安装包</summary>
 
-**macOS**　将 [macOS 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build38/SHA256SUMS) 和 DMG 保存到同一目录，在该目录的终端中运行以下命令。文件名后显示 `OK` 即表示校验通过。
+**macOS**　将 [macOS 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/macos-v0.1.0-build39/SHA256SUMS) 和 DMG 保存到同一目录，在该目录的终端中运行以下命令。文件名后显示 `OK` 即表示校验通过。
 
 ```sh
 shasum -a 256 -c SHA256SUMS
 ```
 
-**Windows**　在下载目录中打开 PowerShell，运行以下命令。对照 [Windows 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.38-preview.1/SHA256SUMS) 中与下载文件同名的一行，确认 SHA-256 值一致。x64 和 ARM64 共用一份清单。
+**Windows**　在下载目录中打开 PowerShell，运行以下命令。对照 [Windows 校验清单](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.39-preview.1/SHA256SUMS) 中与下载文件同名的一行，确认 SHA-256 值一致。x64 和 ARM64 共用一份清单。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.14.38-*-Setup.exe
+Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.14.39-*-Setup.exe
 ```
 
-使用客户端更新时，蜂桥会先用内置公钥验证[清单签名](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.38-preview.1/SHA256SUMS.sig)，再用清单中的 SHA-256 核对安装包。手动安装时无需单独下载 `.sig` 文件。
+使用客户端更新时，蜂桥会先用内置公钥验证[清单签名](https://github.com/beebridgeai/beebridge-client/releases/download/windows-v0.1.14.39-preview.1/SHA256SUMS.sig)，再用清单中的 SHA-256 核对安装包。手动安装时无需单独下载 `.sig` 文件。
 
 </details>
 
@@ -43,10 +43,12 @@ Get-FileHash -Algorithm SHA256 .\BeeBridge-preview-0.1.14.38-*-Setup.exe
 蜂桥窗口可见时，客户端会自动检查 GitHub Releases，两次自动检查至少间隔 30 分钟。macOS 只检查正式版，Windows 预览版按本机架构选择 x64 或 ARM64 安装包。检查时若无法连接 GitHub，蜂桥不会弹出错误或更新提示。
 
 1. 点击右上角的「检查更新」或「发现新版本」，查看可用更新和发行说明。选择「稍后再说」后，24 小时内不再提醒同一版本。
-2. 点击「立即更新」开始下载。下载时可查看进度或取消。校验通过后，蜂桥会退出、安装更新并重新打开。
+2. 点击「立即更新」开始下载。下载时可查看进度或取消。校验通过后，蜂桥会自动安装并打开新版。
 3. 如果无法完成更新，点击「查看发行说明和安装包」，按上方步骤手动安装。
 
-<img src="docs/screenshots/macos-client-update.png" alt="macOS 从 build 37 更新到 38 的弹窗示例，显示发行说明、稍后再说和立即更新" width="450">
+**从 macOS build 37 或 38 升级时**，如果新版已经打开，旧窗口却仍然显示「发现新版本」或「未能完成更新」，请在旧窗口点击「稍后再说」，然后按 ⌘Q 退出旧版，无需重复下载。从 build 39 开始，蜂桥会在新版启动后先关闭更新弹窗，再退出旧进程。
+
+<img src="docs/screenshots/macos-client-update.png" alt="macOS 从 build 38 更新到 39 的弹窗示例，显示发行说明、稍后再说和立即更新" width="450">
 
 ## 关于蜂桥 AI
 
