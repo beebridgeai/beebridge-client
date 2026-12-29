@@ -86,7 +86,10 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
             }
         }
         string key = path.Length == 0 ? "" : string.Join(".", path) + ".";
-        InsertLines(0, string.Concat(entries.Select(e => key + e + document.NewLine)));
+        // Keep the user's preamble intact and group additions with the provider selection.
+        string lines = string.Concat(entries.Select(e => key + e + document.NewLine));
+        if (document.Get("model_provider")?.Statement is { } selection) InsertLines(selection.Start, lines);
+        else newRootFields.Append(lines);
     }
 
     internal void RestorePreferences(CodexToml baseline, CodexToml recorded)

@@ -78,7 +78,9 @@ public sealed class CodexRouteTests : IDisposable
         byte[] changed = editor.Finish();
         Assert.Equal(new byte[] { 0xef, 0xbb, 0xbf }, changed[..3]);
         string addedMember = " beebridge = { name = \"BeeBridge\", base_url = \"https://api.beeaicloud.com/v1\", " +
-            "wire_api = \"responses\", auth = { command = " + CodexToml.Quote(helper) + ", args = " + args +
+            "wire_api = \"responses\", model_catalog_url = \"https://api.beeaicloud.com/v1/models\", " +
+            "requires_openai_auth = false, http_headers = { \"x-openai-actor-authorization\" = \"local-image-extension\" }, " +
+            "auth = { command = " + CodexToml.Quote(helper) + ", args = " + args +
             ", timeout_ms = 5000, refresh_interval_ms = 0 } }, ";
         var expected = original.Replace("'old-model'", "\"new-model\"", StringComparison.Ordinal)
             .Replace("model_providers = {", "model_providers = {" + addedMember, StringComparison.Ordinal)
