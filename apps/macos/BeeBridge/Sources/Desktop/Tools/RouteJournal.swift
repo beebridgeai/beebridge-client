@@ -163,7 +163,14 @@ struct RouteTransaction: Codable, Equatable {
             validFields = !paths.isEmpty && paths == RoutePolicy.codexDefaultPaths.filter { paths.contains($0) }
         } else if tool == .codex {
             let ownsModel = old.codexModelOrigin != nil || next.codexModelOrigin != nil
-            validFields = paths == (ownsModel ? policy.ownedPaths : policy.codexFollowPaths)
+            let base = ownsModel ? policy.ownedPaths : policy.codexFollowPaths
+            let extra = fields.dropFirst(base.count)
+            let options = policy.codexProviderOptions + RoutePolicy.codexPreferences.filter { paths.contains($0.path) }
+            validFields = paths == base || (paths == base + options.map(\.path) &&
+                zip(extra, options).allSatisfy { field, option in
+                    if kind == .restore { return field.after == nil }
+                    return field.after == option.after && (field.before == nil || field.before == option.after)
+                })
         } else {
             // Older Claude restore receipts carry the same ordered field list as apply receipts.
             validFields = paths == policy.ownedPaths || (kind != .apply && paths == policy.restorePaths)
@@ -188,7 +195,9 @@ struct RouteTransaction: Codable, Equatable {
                 let providerFields = fields.filter { $0.path != RoutePolicy.codexModel }
                 let helper = providerFields.first { $0.path == policy.provider.path + ["auth", "command"] }?.after?.string
                 let expected = try? policy.fields(model: nil, key: "", helper: helper, id: selected)
-                guard let expected, providerFields.map(\.after) == Array(expected.dropFirst()) else { throw RouteProblem.damaged }
+                guard let expected, providerFields.prefix(policy.codexFollowPaths.count).map(\.after) == Array(expected.dropFirst()) else {
+                    throw RouteProblem.damaged
+                }
             }
             if let account = newSelectionAccount {
                 var expected = old.selections

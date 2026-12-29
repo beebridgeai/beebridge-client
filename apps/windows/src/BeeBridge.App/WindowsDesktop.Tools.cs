@@ -110,6 +110,8 @@ internal sealed partial class WindowsDesktop
         string description = plan.PreservesOriginalBeeBridge
             ? $"{Describe(plan)}\n\n保存后，Codex 的新请求使用个人钱包计费。"
             : Describe(plan);
+        if (plan.Changes.Any(change => change.Field == "sandbox_workspace_write.network_access"))
+            description = "接入后，Codex 在工作区沙箱内执行的命令可访问网络。\n\n" + description;
         return new(description, ct =>
         {
             EnsureSession(generation, ct);

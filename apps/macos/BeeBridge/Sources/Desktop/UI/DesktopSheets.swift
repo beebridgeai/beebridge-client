@@ -271,6 +271,8 @@ private struct DesktopBindingSheet: View {
                     Text(store.selectedModel.isEmpty ? "高级模型设置" : "高级模型设置 · \(store.selectedModel)")
                 }
                 DesktopDetails(rows: routeDetails)
+                Text("接入时为缺少的设置启用实时搜索、工作区沙箱联网、模型发现、图片生成和目标功能。默认评审模型为 gpt-6.2-sol，已有设置保留。")
+                    .font(.callout).foregroundStyle(DesktopPalette.mutedInk)
                 if let preview = store.codexBindingPreview, preview.createsSeparateProvider {
                     SeparateCodexProviderReview(wallet: "个人钱包", accepted: $store.acceptsSeparateCodexProvider)
                 }

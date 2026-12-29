@@ -376,6 +376,8 @@ public sealed class CodexRouteManager
         var editor = new CodexRouteTomlEditor(live);
         editor.RestoreRootString("model_provider", original);
         if (managedModel) editor.RestoreRootString("model", original);
+        if (recorded.Get("model_providers", provider, "model_catalog_url") is not null)
+            editor.RestorePreferences(original, recorded);
         editor.RemoveProvider(provider, hadProviders: original.Get("model_providers") is not null);
         byte[] merged = editor.Finish();
         var result = new CodexToml(merged);
@@ -399,13 +401,24 @@ public sealed class CodexRouteManager
         ReadText(document.Get(CommandPath(provider))) is string command &&
         !CodexPaths.SamePath(NormalizeCommand(command), installedHelperPath);
 
+    private static bool ValidProviderOptions(CodexToml.Node provider)
+    {
+        // The original provider contained only name, base_url, wire_api and auth.
+        if (provider.Children.Count == 4) return true;
+        return provider.Children.Count == 7 &&
+            provider.Children.GetValueOrDefault("model_catalog_url")?.Value is CodexRouteTomlEditor.Catalog &&
+            provider.Children.GetValueOrDefault("requires_openai_auth")?.Value is false &&
+            provider.Children.GetValueOrDefault("http_headers") is { IsTable: true, Children.Count: 1 } headers &&
+            headers.Children.GetValueOrDefault(CodexRouteTomlEditor.ActorHeader)?.Value is CodexRouteTomlEditor.ActorValue;
+    }
+
     private Guid? ManagedBinding(CodexToml document, string providerName)
     {
         var provider = document.Get(ProviderPath(providerName));
         if (provider is null) return null;
         var auth = provider.Children.GetValueOrDefault("auth");
         string name = providerName == IndependentProvider ? "BeeBridge Desktop" : "BeeBridge";
-        if (ReadText(document.Get("model_provider")) != providerName || !provider.IsTable || provider.Children.Count != 4 ||
+        if (ReadText(document.Get("model_provider")) != providerName || !provider.IsTable || !ValidProviderOptions(provider) ||
             ReadText(provider.Children.GetValueOrDefault("name")) != name ||
             ReadText(provider.Children.GetValueOrDefault("base_url")) != Gateway ||
             ReadText(provider.Children.GetValueOrDefault("wire_api")) != "responses" || auth is null ||
@@ -609,12 +622,14 @@ public sealed class CodexRouteManager
         bool active, bool preserveModel, string provider)
     {
         var editor = new CodexRouteTomlEditor(before);
+        editor.FillPreferences();
         if (model is not null) editor.RootString("model", model);
         else if (active && !preserveModel) editor.RestoreRootString("model", baseline);
         editor.RootString("model_provider", provider);
         string args = $"[\"credential\", \"--id\", \"{binding:D}\"]";
         if (active)
         {
+            editor.UpgradeProvider(provider);
             editor.Replace(before.Get(CommandPath(provider))!, CodexToml.Quote(helper));
             editor.Replace(before.Get([.. ProviderPath(provider), "auth", "args"])!, args);
         }
@@ -629,7 +644,9 @@ public sealed class CodexRouteManager
         string[][] fields = [["model_provider"], ["model"], [.. path, "name"], [.. path, "base_url"],
             [.. path, "wire_api"], CommandPath(provider), [.. path, "auth", "args"],
             [.. path, "auth", "timeout_ms"], [.. path, "auth", "refresh_interval_ms"]];
-        foreach (var field in fields)
+        string[][] options = [[.. path, "model_catalog_url"], [.. path, "requires_openai_auth"],
+            [.. path, "http_headers", CodexRouteTomlEditor.ActorHeader]];
+        foreach (var field in fields.Concat(options).Concat(CodexRouteTomlEditor.Preferences.Select(p => p.Path)))
         {
             string? oldValue = Display(before.Get(field));
             string? newValue = Display(after.Get(field));
@@ -643,6 +660,7 @@ public sealed class CodexRouteManager
     {
         string text when text.Length > 512 || text.Any(char.IsControl) || SecretLike.IsMatch(text) => "已设置",
         string text => text,
+        bool flag => flag ? "true" : "false",
         long number => FormattableString.Invariant($"{number}"),
         IReadOnlyList<CodexToml.Node> => "本机凭据绑定",
         _ => null

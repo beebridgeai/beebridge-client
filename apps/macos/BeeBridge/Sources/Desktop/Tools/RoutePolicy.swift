@@ -58,13 +58,68 @@ struct RoutePolicy {
 
     var codexFollowPaths: [[String]] { Array(ownedPaths.dropFirst()) }
 
+    // Older journals contain only the original route. Keep their projection intact.
+    var codexProviderOptions: [RouteField] {
+        [
+            .init(path: provider.path + ["model_catalog_url"], before: nil, after: .string(Self.gateway + "/v1/models")),
+            .init(path: provider.path + ["requires_openai_auth"], before: nil, after: .bool(false)),
+            .init(path: provider.path + ["http_headers", "x-openai-actor-authorization"], before: nil,
+                  after: .string("local-image-extension"))
+        ]
+    }
+
+    static let codexPreferences: [RouteField] = [
+        .init(path: ["review_model"], before: nil, after: .string("gpt-6.2-sol")),
+        .init(path: ["web_search"], before: nil, after: .string("live")),
+        .init(path: ["sandbox_workspace_write", "network_access"], before: nil, after: .bool(true)),
+        .init(path: ["features", "api_key_model_discovery"], before: nil, after: .bool(true)),
+        .init(path: ["features", "image_generation"], before: nil, after: .bool(true)),
+        .init(path: ["features", "goals"], before: nil, after: .bool(true))
+    ]
+
+    static func isCodexPreference(_ path: [String]) -> Bool {
+        codexPreferences.contains { $0.path == path }
+    }
+
+    func codexAdditions(in document: RouteValue, active: RouteTransaction?) throws -> [RouteField] {
+        let owned = Set(active?.fields.map(\.path) ?? [])
+        let options = try codexProviderOptions.map { field in
+            let before = try document.value(at: field.path)
+            guard before == nil || (owned.contains(field.path) && before == field.after) else {
+                throw RouteProblem("蜂桥服务商配置已被修改，请先核对 Codex 配置。")
+            }
+            return RouteField(path: field.path, before: before, after: field.after)
+        }
+        let preferences = try Self.codexPreferences.compactMap { field -> RouteField? in
+            let before = try document.value(at: field.path)
+            guard before == nil || (owned.contains(field.path) && before == field.after) else { return nil }
+            return RouteField(path: field.path, before: before, after: field.after)
+        }
+        return options + preferences
+    }
+
+    func unsafeCodexAuth(_ table: [String: RouteValue], active: RouteTransaction?) -> Bool {
+        Self.codexAlternateAuthFields.contains { key in
+            guard let value = table[key] else { return false }
+            let path = provider.path + [key]
+            if key == "http_headers", let headers = value.object, headers.count == 1,
+               let option = codexProviderOptions.first(where: { $0.path.starts(with: path) }),
+               let name = option.path.last, headers[name] == option.after {
+                return active?.fields.contains { $0.path == option.path && $0.after == option.after } != true
+            }
+            return !codexProviderOptions.contains { $0.path == path && $0.after == value } ||
+                active?.fields.contains { $0.path == path && $0.after == value } != true
+        }
+    }
+
     // Apply still refuses an ambiguous route. Restore also owns the credentials carried by custom headers.
     var restorePaths: [[String]] {
         tool == .claude ? ownedPaths + [Self.claudeCustomHeaders] : ownedPaths
     }
 
     var parentPaths: [[String]] {
-        tool == .codex ? [["model_providers"], provider.path, provider.path + ["auth"]] : [["env"]]
+        tool == .codex ? [["model_providers"], provider.path, provider.path + ["auth"],
+                          provider.path + ["http_headers"], ["features"], ["sandbox_workspace_write"]] : [["env"]]
     }
 
     func fields(model: String?, key: String, helper: String?, id: UUID) throws -> [RouteValue?] {
