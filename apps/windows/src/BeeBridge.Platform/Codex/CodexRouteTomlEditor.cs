@@ -4,6 +4,18 @@ namespace BeeBridge.Platform;
 
 internal sealed class CodexRouteTomlEditor(CodexToml document)
 {
+    internal const string ActorHeader = "x-openai-actor-authorization";
+    internal const string ActorValue = "local-image-extension";
+    private static readonly string[] ProviderOptions = [
+        "requires_openai_auth = false",
+        $"http_headers = {{ \"{ActorHeader}\" = \"{ActorValue}\" }}"
+    ];
+    internal static readonly (string[] Path, object Value)[] Preferences = [
+        (["review_model"], "gpt-6.2-sol"), (["web_search"], "live"),
+        (["sandbox_workspace_write", "network_access"], true),
+        (["features", "api_key_model_discovery"], true), (["features", "image_generation"], true),
+        (["features", "goals"], true)
+    ];
     private readonly List<CodexToml.Edit> edits = [];
     private readonly StringBuilder newRootFields = new();
     private string? newProviderTables;
@@ -33,6 +45,77 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
         if (document.Raw(node) != value) edits.Add(new(node.Start, node.End, value));
     }
 
+    internal void FillPreferences()
+    {
+        foreach (var group in Preferences.Where(p => document.Get(p.Path) is null)
+            .GroupBy(p => p.Path.Length == 1 ? "" : p.Path[0]))
+        {
+            var entries = group.Select(p => p.Path[^1] + " = " +
+                (p.Value is string value ? CodexToml.Quote(value) : "true")).ToArray();
+            AddFields(group.Key == "" ? [] : [group.Key], entries);
+        }
+    }
+
+    internal void UpgradeProvider(string name)
+    {
+        // ManagedBinding has already checked the exact provider and the legacy catalog URL.
+        if (document.Get("model_providers", name, "model_catalog_url") is { } catalog)
+        {
+            if (catalog.Statement is not null) Remove(catalog);
+            else if (document.Get("model_providers", name) is { Type: CodexToml.Kind.Inline } inline)
+                RemoveInline(inline, [catalog], false);
+            else throw CodexToml.Invalid();
+        }
+        if (document.Get("model_providers", name, "requires_openai_auth") is null)
+            AddFields(["model_providers", name], ProviderOptions);
+    }
+
+    private void AddFields(string[] path, string[] entries)
+    {
+        // Find the nearest explicit table. Dotted keys belong in its parent scope.
+        for (int depth = path.Length; depth > 0; depth--)
+        {
+            var table = document.Get(path[..depth]);
+            if (table is null) continue;
+            if (!table.IsTable) throw CodexToml.Invalid();
+            string prefix = depth == path.Length ? "" : string.Join(".", path[depth..]) + ".";
+            var fields = entries.Select(e => prefix + e);
+            if (table.Type == CodexToml.Kind.Inline)
+            {
+                string text = string.Join(", ", fields) + (table.Children.Count == 0 ? "" : ",");
+                edits.Add(new(table.Start + 1, table.Start + 1, text));
+                return;
+            }
+            if (table.Type == CodexToml.Kind.Header && table.Statement is { } header)
+            {
+                InsertLines(header.End, string.Join(document.NewLine, fields) + document.NewLine);
+                return;
+            }
+        }
+        string key = path.Length == 0 ? "" : string.Join(".", path) + ".";
+        // Keep the user's preamble intact and group additions with the provider selection.
+        string lines = string.Concat(entries.Select(e => key + e + document.NewLine));
+        if (document.Get("model_provider")?.Statement is { } selection) InsertLines(selection.Start, lines);
+        else newRootFields.Append(lines);
+    }
+
+    internal void RestorePreferences(CodexToml baseline, CodexToml recorded)
+    {
+        var inline = new Dictionary<CodexToml.Node, HashSet<CodexToml.Node>>();
+        foreach (var (path, value) in Preferences)
+        {
+            if (baseline.Get(path) is not null || !Equals(recorded.Get(path)?.Value, value) ||
+                document.Get(path) is not { } current || !Equals(current.Value, value)) continue;
+            if (path.Length == 2 && document.Get(path[0]) is { Type: CodexToml.Kind.Inline } parent)
+            {
+                if (!inline.TryGetValue(parent, out var members)) inline[parent] = members = [];
+                members.Add(current);
+            }
+            else Remove(current);
+        }
+        foreach (var (table, members) in inline) RemoveInline(table, members, false);
+    }
+
     private void Remove(CodexToml.Node node)
     {
         var statement = node.Statement ?? throw CodexToml.Invalid();
@@ -55,7 +138,11 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
             return;
         }
 
-        var owned = InlineEntries(provider).ToHashSet();
+        RemoveInline(providers, InlineEntries(provider).ToHashSet(), providerName == CodexRouteManager.IndependentProvider);
+    }
+
+    private void RemoveInline(CodexToml.Node providers, HashSet<CodexToml.Node> owned, bool independent)
+    {
         var entries = providers.Children.Values.SelectMany(InlineEntries).OrderBy(entry => entry.KeyStart).ToArray();
         for (int i = 0; i < entries.Length; i++)
         {
@@ -66,7 +153,7 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
             int end = entries[i].End;
             if (i + 1 < entries.Length) end = document.Text.IndexOf(',', end) + 1;
             else if (first > 0) start = document.Text.IndexOf(',', entries[first - 1].End);
-            if (providerName == CodexRouteManager.IndependentProvider && first == 0 && i == 0 && end < document.Text.Length &&
+            if (independent && first == 0 && i == 0 && end < document.Text.Length &&
                 start == providers.Start + 2 && document.Text[start - 1] == ' ' && document.Text[end - 1] == ',' && document.Text[end] == ' ')
             {
                 // Include the spaces inserted by AddProvider around the first inline member.
@@ -95,7 +182,7 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
             string separator = inline.Children.Count > 0 ? ", " : "";
             // Insert as the first member so the existing members, spacing and order are identical.
             string member = $" {providerName} = {{ name = \"{name}\", base_url = \"{CodexRouteManager.Gateway}" +
-                "\", wire_api = \"responses\", auth = { command = " + command + ", args = " + args +
+                "\", wire_api = \"responses\", " + string.Join(", ", ProviderOptions) + ", auth = { command = " + command + ", args = " + args +
                 ", timeout_ms = 5000, refresh_interval_ms = 0 } }" + separator;
             edits.Add(new(inline.Start + 1, inline.Start + 1, member));
             return;
@@ -103,6 +190,7 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
         string separatorLine = providerName == CodexRouteManager.IndependentProvider ? "" : document.NewLine;
         newProviderTables = string.Join(document.NewLine,
             $"[model_providers.{providerName}]", $"name = \"{name}\"", $"base_url = \"{CodexRouteManager.Gateway}\"", "wire_api = \"responses\"",
+            string.Join(document.NewLine, ProviderOptions),
             $"{separatorLine}[model_providers.{providerName}.auth]", "command = " + command, "args = " + args,
             "timeout_ms = 5000", "refresh_interval_ms = 0", "");
     }

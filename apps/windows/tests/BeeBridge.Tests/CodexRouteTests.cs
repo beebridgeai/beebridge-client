@@ -78,7 +78,9 @@ public sealed class CodexRouteTests : IDisposable
         byte[] changed = editor.Finish();
         Assert.Equal(new byte[] { 0xef, 0xbb, 0xbf }, changed[..3]);
         string addedMember = " beebridge = { name = \"BeeBridge\", base_url = \"https://api.beeaicloud.com/v1\", " +
-            "wire_api = \"responses\", auth = { command = " + CodexToml.Quote(helper) + ", args = " + args +
+            "wire_api = \"responses\", " +
+            "requires_openai_auth = false, http_headers = { \"x-openai-actor-authorization\" = \"local-image-extension\" }, " +
+            "auth = { command = " + CodexToml.Quote(helper) + ", args = " + args +
             ", timeout_ms = 5000, refresh_interval_ms = 0 } }, ";
         var expected = original.Replace("'old-model'", "\"new-model\"", StringComparison.Ordinal)
             .Replace("model_providers = {", "model_providers = {" + addedMember, StringComparison.Ordinal)
@@ -258,6 +260,7 @@ public sealed class CodexRouteTests : IDisposable
         editor.AddProvider(Helper("release"), "[\"credential\", \"--id\", \"73137c4b-ceed-4163-b3ed-c8d9d2648be5\"]", alias);
         var applied = new CodexToml(editor.Finish());
         Assert.Equal("BeeBridge Desktop", applied.Get("model_providers", alias, "name")?.Value);
+        Assert.Null(applied.Get("model_providers", alias, "model_catalog_url"));
         Assert.Equal("LEGACY_BEEBRIDGE_API_KEY", applied.Get("model_providers", "beebridge", "env_key")?.Value);
         var restore = new CodexRouteTomlEditor(applied);
         restore.RestoreRootString("model_provider", original);
@@ -310,7 +313,7 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Equal(NextKey, secrets.Read($"route/{manager.ReferencedBindings().Single():D}"));
         Assert.Equal(Key, secrets.Read($"route/{first:D}"));
 
-        string addition = "\r\n[features]\r\nnew_feature = true\r\n";
+        string addition = "\r\n[features.custom]\r\nnew_feature = true\r\n";
         File.AppendAllText(Config, addition);
         var offline = Manager("release", other: "preview");
         var restore = offline.PreviewRestore(preview.Scope);
@@ -497,7 +500,7 @@ public sealed class CodexRouteTests : IDisposable
         }
 
         const string rootSettings = "model_reasoning_effort = 'high'\r\n";
-        const string desktopSettings = "[features]\r\nnew_feature = true # keep this\r\n" +
+        const string desktopSettings = "[features.custom]\r\nnew_feature = true # keep this\r\n" +
             "[projects.'C:\\Example']\r\ntrust_level = 'trusted'\r\n";
         string edited = rootSettings + File.ReadAllText(Config)
             .Replace("'original-model'", "'desktop-model'", StringComparison.Ordinal)
@@ -554,6 +557,53 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(secrets.Values);
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefreshRemovesOnlyTheOldManagedCatalog(bool inline)
+    {
+        const string original = "model_providers.user.model_catalog_url = 'https://example.org/mine'\n";
+        const string catalog = "model_catalog_url = 'https://api.beeaicloud.com/v1/models'";
+        string provider = inline ? "model_providers.beebridge = { " + catalog + ", requires_openai_auth = false }\n"
+            : "[model_providers.beebridge]\n" + catalog + "\nrequires_openai_auth = false\n";
+        var editor = new CodexRouteTomlEditor(new CodexToml(Utf8(original + provider)));
+        editor.UpgradeProvider("beebridge");
+        var updated = new CodexToml(editor.Finish());
+        Assert.Null(updated.Get("model_providers", "beebridge", "model_catalog_url"));
+        Assert.True(updated.Get("model_providers", "beebridge", "requires_openai_auth")!.Value is false);
+        Assert.Equal("https://example.org/mine", updated.Get("model_providers", "user", "model_catalog_url")?.Value);
+    }
+
+    [WindowsFact]
+    public void AddCodexOptionsPreservesExistingValuesAndLaterSearchEdits() => StorageTestDirectory.WithUserAsFileOwner(() =>
+    {
+        Directory.CreateDirectory(DefaultHome);
+        const string initial = "model = 'gpt-6.3-astra'\nreview_model = 'my-review'\nfeatures = { goals = false, other = 1 }\n" +
+            "[sandbox_workspace_write]\nnetwork_access = false # keep\n";
+        File.WriteAllText(Config, initial);
+        var manager = Manager();
+        manager.ConfirmConnect(manager.PreviewConnect(new()), Key);
+        var applied = new CodexToml(File.ReadAllBytes(Config));
+        Assert.Equal("my-review", applied.Get("review_model")!.Value);
+        Assert.Equal("live", applied.Get("web_search")!.Value);
+        Assert.True(applied.Get("sandbox_workspace_write", "network_access")!.Value is false);
+        Assert.True(applied.Get("features", "goals")!.Value is false);
+        Assert.True(applied.Get("features", "image_generation")!.Value is true);
+        Assert.True(applied.Get("features", "api_key_model_discovery")!.Value is true);
+        Assert.Null(applied.Get("model_providers", "http_headers"));
+        Assert.Null(applied.Get("model_providers", "beebridge", "model_catalog_url"));
+        Assert.True(applied.Get("model_providers", "beebridge", "requires_openai_auth")!.Value is false);
+        Assert.Equal("local-image-extension", applied.Get("model_providers", "beebridge", "http_headers", "x-openai-actor-authorization")!.Value);
+        File.WriteAllText(Config, applied.Text.Replace("web_search = \"live\"", "web_search = 'cached'", StringComparison.Ordinal));
+        manager.ConfirmConnect(manager.PreviewConnect(new()), NextKey);
+        manager.ConfirmRestore(manager.PreviewRestore(new CodexContext()));
+        var restored = new CodexToml(File.ReadAllBytes(Config));
+        Assert.Equal("cached", restored.Get("web_search")!.Value);
+        Assert.Equal("gpt-6.3-astra", restored.Get("model")!.Value);
+        Assert.True(CodexToml.SameValue(new CodexToml(Utf8(initial)).Get("features"), restored.Get("features")));
+        Assert.Null(restored.Get("model_providers", "beebridge"));
+    });
+
     [WindowsFact]
     public void RestoreRemovesAnInlineProviderWhileKeepingOtherEntriesVerbatim() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
@@ -565,6 +615,9 @@ public sealed class CodexRouteTests : IDisposable
 
         var connected = new CodexToml(File.ReadAllBytes(Config));
         var provider = connected.Get("model_providers", "beebridge")!;
+        Assert.Equal("gpt-6.2-sol", connected.Get("review_model")!.Value);
+        Assert.True(connected.Get("sandbox_workspace_write", "network_access")!.Value is true);
+        Assert.True(connected.Get("features", "goals")!.Value is true);
         const string retained = "first = { base_url = 'https://first.example/v1' }, 'second.provider' = { x = 1_000 }";
         File.WriteAllText(Config, "model_provider = 'beebridge'\nmodel_providers = { " + retained +
             ", 'beebridge' = " + connected.Raw(provider) + " } # keep\n");
@@ -628,7 +681,7 @@ public sealed class CodexRouteTests : IDisposable
         var manager = Manager();
         var connect = manager.PreviewConnect(new());
         manager.ConfirmConnect(connect, Key);
-        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        File.AppendAllText(Config, "[features.custom]\nnew_feature = true\n");
         var edited = File.ReadAllBytes(Config);
         if (replaceParent)
         {
@@ -758,7 +811,7 @@ public sealed class CodexRouteTests : IDisposable
         var manager = Manager();
         var connect = manager.PreviewConnect(new());
         manager.ConfirmConnect(connect, Key);
-        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        File.AppendAllText(Config, "[features.custom]\nnew_feature = true\n");
         var file = new FileInfo(Config);
         var acl = file.GetAccessControl();
         acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), grant, AccessControlType.Allow));
@@ -810,7 +863,7 @@ public sealed class CodexRouteTests : IDisposable
         var connect = manager.PreviewConnect(new());
         manager.ConfirmConnect(connect, Key);
         Assert.Equal(privateSecurity, ReadRouteOwnerAndDacl());
-        string edited = File.ReadAllText(Config) + "[features]\nnew_feature = true\n";
+        string edited = File.ReadAllText(Config) + "[features.custom]\nnew_feature = true\n";
         ReplaceConfig(edited);
         Assert.NotEqual(privateSecurity, ReadRouteOwnerAndDacl());
 
@@ -827,7 +880,7 @@ public sealed class CodexRouteTests : IDisposable
         var manager = Manager();
         var connect = manager.PreviewConnect(new());
         manager.ConfirmConnect(connect, Key);
-        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        File.AppendAllText(Config, "[features.custom]\nnew_feature = true\n");
         var reconnect = manager.PreviewConnect(new());
         var restore = manager.PreviewRestore(connect.Scope);
         string edited = File.ReadAllText(Config);
@@ -840,7 +893,7 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Equal(Key, Assert.Single(secrets.Values).Value);
         Assert.Equal(1, helperLookups);
         manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
-        Assert.EndsWith("[features]\nnew_feature = true\n", File.ReadAllText(Config));
+        Assert.EndsWith("[features.custom]\nnew_feature = true\n", File.ReadAllText(Config));
     }
 
     [WindowsFact]
@@ -960,7 +1013,7 @@ public sealed class CodexRouteTests : IDisposable
         var manager = Manager();
         var connect = manager.PreviewConnect(new());
         manager.ConfirmConnect(connect, Key);
-        File.AppendAllText(Config, "\n[features]\nnew_feature = true\n");
+        File.AppendAllText(Config, "\n[features.custom]\nnew_feature = true\n");
 
         var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
         {
@@ -973,7 +1026,7 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Contains("model_provider = \"beebridge\"", File.ReadAllText(Config));
 
         manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
-        Assert.Equal("[features]\nnew_feature = true\nanother_feature = true\n", File.ReadAllText(Config).TrimStart('\n'));
+        Assert.Equal("[features.custom]\nnew_feature = true\nanother_feature = true\n", File.ReadAllText(Config).TrimStart('\n'));
         Assert.Empty(manager.ActiveScopes());
         Assert.Empty(secrets.Values);
     });
@@ -988,7 +1041,7 @@ public sealed class CodexRouteTests : IDisposable
         const string desktopSettings = "[windows]\nsandbox = 'elevated'\n";
         ReplaceConfig(File.ReadAllText(Config) + desktopSettings);
         var replacementSecurity = ReadRouteOwnerAndDacl();
-        const string concurrentEdit = "[features]\nnew_feature = true\n";
+        const string concurrentEdit = "[features.custom]\nnew_feature = true\n";
         var journal = new RouteTransaction(Path.Combine(Root, "release", "routes"), (checkpoint, _) =>
         {
             if (checkpoint == RouteCheckpoint.Staged) File.AppendAllText(Config, concurrentEdit);
@@ -1020,12 +1073,12 @@ public sealed class CodexRouteTests : IDisposable
         var next = interrupted.PreviewConnect(new(), "pinned-model");
         Assert.Throws<IOException>(() => interrupted.ConfirmConnect(next, NextKey));
         Assert.Contains("model = \"pinned-model\"", File.ReadAllText(Config));
-        File.AppendAllText(Config, "[features]\nnew_feature = true\n");
+        File.AppendAllText(Config, "[features.custom]\nnew_feature = true\n");
         Assert.Contains("尚未完成", Assert.Throws<RouteConflictException>(() => manager.PreviewConnect(new())).Message);
 
         manager.ConfirmRestore(manager.PreviewRestore(connect.Scope));
         Assert.StartsWith("model = 'desktop-model'\n", File.ReadAllText(Config));
-        Assert.EndsWith("[features]\nnew_feature = true\n", File.ReadAllText(Config));
+        Assert.EndsWith("[features.custom]\nnew_feature = true\n", File.ReadAllText(Config));
         Assert.Empty(manager.ActiveScopes());
         Assert.DoesNotContain(NextKey, secrets.Values.Values);
     });

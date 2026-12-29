@@ -21,9 +21,14 @@ internal static class InstalledBuild
     public static string Root => RootFor(Channel);
     public static string StartupName => Channel == "preview" ? "BeeBridge Preview" : "BeeBridge";
 
-    public static string VerifiedHelper()
+    public static Version? Version => Metadata("BeeBridge.Channel") == Channel
+        ? typeof(InstalledBuild).Assembly.GetName().Version : null;
+
+    public static string VerifiedHelper() =>
+        VerifiedHelper(Path.Combine(AppContext.BaseDirectory, "Helpers", "BeeBridgeCredential.exe"));
+
+    public static string VerifiedHelper(string path)
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Helpers", "BeeBridgeCredential.exe");
         var expected = Metadata("BeeBridge.HelperSHA256");
         if (expected?.Length != 64 || !File.Exists(path))
             throw new InvalidOperationException("凭据助手缺失或构建未包含校验信息，请安装完整的蜂桥安装包。");

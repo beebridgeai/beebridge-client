@@ -7,13 +7,16 @@ struct InstallerDownload: Sendable {
     var exactSize: Int64? = nil
     var redirectTarget: (@Sendable (URLComponents) -> Bool)? = nil
 
+    var allowsSignedRedirectQuery = false
+
     func permits(_ candidate: URL?, asRedirectDestination: Bool = false) -> Bool {
         guard let candidate,
               let components = URLComponents(url: candidate, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https",
               components.port == nil || components.port == 443,
               components.user == nil, components.password == nil,
-              components.percentEncodedQuery == nil, components.fragment == nil,
+              components.percentEncodedQuery == nil || (asRedirectDestination && redirectTarget != nil && allowsSignedRedirectQuery),
+              components.fragment == nil,
               let expected = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         if let redirectTarget, asRedirectDestination { return redirectTarget(components) }
         return components.host?.lowercased() == expected.host?.lowercased()

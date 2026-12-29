@@ -104,18 +104,30 @@ struct RouteRestoration {
         default:
             self.kind = exact ? .restore : .recover
             let paths = policy.tool == .codex && modelOrigin == nil ? policy.codexFollowPaths : policy.restorePaths
-            self.fields = try paths.map { field in
+            let base = try paths.map { field in
                 if field == RoutePolicy.codexModel, let modelOrigin {
                     return RouteField(path: field, before: try document.value(at: field), after: modelOrigin.fields.first?.before)
                 }
                 return RouteField(path: field, before: try document.value(at: field), after: try original.value(at: field))
             }
+            // Remove only defaults we added. Keep subsequent edits to user preferences.
+            let options = [policy.previousCatalog.path] + policy.codexProviderOptions.map(\.path)
+            let additions = try (active?.fields ?? []).compactMap { field -> RouteField? in
+                guard policy.tool == .codex, field.after != nil else { return nil }
+                let preference = RoutePolicy.isCodexPreference(field.path)
+                guard preference || options.contains(field.path) else { return nil }
+                let value = try document.value(at: field.path)
+                if preference && value != field.after { return nil }
+                return RouteField(path: field.path, before: value, after: nil)
+            }
+            self.fields = base + additions
         }
         var merged = document
         for field in fields { try merged.set(field.after, at: field.path[...]) }
         var removedParents = [[String]]()
         if exact {
             for parent in policy.parentPaths.reversed() {
+                guard fields.contains(where: { $0.path.starts(with: parent) }) else { continue }
                 if try original.value(at: parent) == nil, try merged.value(at: parent) == .object([:]) {
                     try merged.set(nil, at: parent[...])
                     removedParents.append(parent)
@@ -211,10 +223,12 @@ struct RouteRestoration {
     private static func verifyDesktopProviderForRestore(policy: RoutePolicy, active: RouteTransaction, document: RouteValue) throws {
         let conflict = RouteProblem("受管 beebridge_desktop 路由已被修改。请先核对配置中的路由字段。")
         for field in active.fields where field.path != RoutePolicy.codexModel || active.next.codexModelOrigin != nil {
+            if RoutePolicy.isCodexPreference(field.path) { continue }
+            if field.path == policy.previousCatalog.path && field.after == nil { continue }
             guard try document.value(at: field.path) == field.after else { throw conflict }
         }
         if let provider = try document.value(at: policy.provider.path)?.object,
-           RoutePolicy.codexAlternateAuthFields.contains(where: { provider[$0] != nil }) {
+           policy.unsafeCodexAuth(provider, active: active) {
             throw conflict
         }
     }

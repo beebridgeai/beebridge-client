@@ -157,6 +157,13 @@ final class DesktopStore: ObservableObject {
     private var lastAccountAttempt = Date.distantPast
     private var lastOverviewAttempt: ContinuousClock.Instant?
 
+    var canInstallClientUpdate: Bool {
+        sheet == nil && !credentialsPending && !migratingCredentials && !authorizingAccount
+            && !busyBinding && !busyRestorePreview && routeJobs.isEmpty && installTasks.isEmpty
+            && !workBuddyBusy && claudeDesktopOperation == nil && workBinding == nil
+            && openingTools.isEmpty && openingCLIs.isEmpty
+    }
+
     func start() {
         guard !started else { return }
         started = true

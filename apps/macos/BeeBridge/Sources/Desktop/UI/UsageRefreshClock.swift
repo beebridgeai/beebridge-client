@@ -6,11 +6,13 @@ import SwiftUI
 @MainActor
 struct UsageRefreshClock: NSViewRepresentable {
     let connected: Bool
+    var initialDelay: Int? = nil
     let refresh: () -> Void
 
     func makeNSView(context: Context) -> ClockView { ClockView() }
 
     func updateNSView(_ view: ClockView, context: Context) {
+        view.initialDelay = initialDelay
         view.refresh = connected ? refresh : nil
     }
 
@@ -18,6 +20,7 @@ struct UsageRefreshClock: NSViewRepresentable {
 
     @MainActor final class ClockView: NSView {
         var refresh: (() -> Void)? { didSet { updateClock() } }
+        var initialDelay: Int?
         private var ticks: Task<Void, Never>?
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -43,9 +46,12 @@ struct UsageRefreshClock: NSViewRepresentable {
             // Arm on attachment and check visibility when sending the request.
             guard refresh != nil, let window, !window.isMiniaturized else { stop(); return }
             guard ticks == nil else { return }
+            let first = initialDelay ?? 60
             ticks = Task { [weak self] in
+                var delay = first
                 while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    delay = 60
                     guard !Task.isCancelled, let self else { return }
                     if let window = self.window, window.isVisible, !window.isMiniaturized, !NSApp.isHidden {
                         self.refresh?()

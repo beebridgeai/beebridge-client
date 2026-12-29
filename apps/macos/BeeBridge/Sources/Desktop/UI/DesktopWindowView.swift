@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct DesktopWindowView: View {
     @ObservedObject var store: DesktopStore
+    @StateObject private var updates = ClientUpdateState()
 
     private var isPresentingSheet: Bool { store.sheet != nil }
 
@@ -84,6 +85,9 @@ struct DesktopWindowView: View {
                 ToolbarItem(placement: .principal) { Spacer(minLength: 0) }
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                ClientUpdateButton(updates: updates, store: store)
+                    .disabled(isPresentingSheet || store.credentialsPending)
+
                 Button(action: refresh) {
                     Label(refreshTitle, systemImage: "arrow.clockwise")
                 }
@@ -106,6 +110,9 @@ struct DesktopWindowView: View {
             }
         }
         .toolbarBackground(.hidden, for: .windowToolbar)
+        .background {
+            UsageRefreshClock(connected: true, initialDelay: 5) { updates.check(manual: false) }
+        }
         .sheet(isPresented: Binding(get: { isPresentingSheet }, set: { isPresented in
             if !isPresented && store.sheet != nil {
                 if store.sheet == .account && store.authorizingAccount {

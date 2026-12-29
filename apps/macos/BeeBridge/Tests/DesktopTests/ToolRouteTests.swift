@@ -110,6 +110,10 @@ final class ToolRouteTests: XCTestCase {
         let document = try parse(config, .codex)
         XCTAssertEqual(try document.value(at: ["model_provider"]), .string("beebridge_desktop"))
         XCTAssertEqual(try document.value(at: CodexProvider.desktop.path + ["name"]), .string("BeeBridge Desktop"))
+        XCTAssertEqual(try document.value(at: CodexProvider.desktop.path + ["http_headers", "x-openai-actor-authorization"]),
+                       .string("local-image-extension"))
+        XCTAssertNil(try document.value(at: CodexProvider.desktop.path + ["model_catalog_url"]))
+        XCTAssertNil(try document.value(at: ["model_providers", "http_headers"]))
         XCTAssertEqual(try document.value(at: CodexProvider.desktop.path + ["auth", "command"])?.string,
                        CredentialHelper.location(in: fixture.storage.path, provider: .desktop).path)
         let offline = fixture.service()
@@ -438,10 +442,75 @@ final class ToolRouteTests: XCTestCase {
         }
     }
 
+    func testCodexReconnectDropsOnlyThePreviouslyManagedCatalog() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let policy = RoutePolicy(tool: .codex), id = UUID()
+        let original = Data("model = 'original'\nmodel_providers.user.model_catalog_url = 'https://example.org/mine'\n".utf8)
+        let before = try RouteValue.parse(original, for: .codex)
+        let values = try policy.fields(model: nil, key: firstKey, helper: "/synthetic/BeeBridgeCredential", id: id)
+        let base = try zip(policy.codexFollowPaths, values.dropFirst()).map { path, value in
+            RouteField(path: path, before: try before.value(at: path), after: value)
+        }
+        let fields = base + [policy.previousCatalog] + policy.codexProviderOptions + RoutePolicy.codexPreferences
+        var document = before
+        for field in fields { try document.set(field.after, at: field.path[...]) }
+        let applied = try RouteValue.editManagedCodexRoute(original, fields: fields, expecting: document)
+        try write(applied, to: config)
+        let scope = RouteJournal.scope(path: config.path, tool: .codex)
+        let directory = try XCTUnwrap(RouteDirectory.open(fixture.storage.path + "/Routes/" + scope, create: true, privateMode: true))
+        let journal = RouteJournal(directory: directory, scope: scope, policy: policy, path: config.path, secrets: fixture.vault.access)
+        let pointers = RoutePointers(active: id, baseline: id, activeSelection: id, selections: ["local": id], codexModel: .follow)
+        try journal.save(.init(id: id, tool: .codex, path: config.path, kind: .apply,
+                               before: .init(original, mode: 0o600), after: .init(applied, mode: 0o600),
+                               old: .init(), next: pointers, fields: fields, removedParents: [], newSelectionAccount: "local"))
+        try journal.saveState(.init(pointers: pointers), expecting: .missing)
+        let selection = id.uuidString.lowercased()
+        try fixture.vault.access.add(Data(#"{"model":null}"#.utf8), .binding, selection)
+        try fixture.vault.access.add(Data(firstKey.utf8), .codexKey, selection)
+        _ = try await service.apply(.codex, model: nil, key: firstKey)
+        let current = try parse(config, .codex)
+        XCTAssertNil(try current.value(at: policy.previousCatalog.path))
+        XCTAssertEqual(try current.value(at: ["model_providers", "user", "model_catalog_url"]), .string("https://example.org/mine"))
+        _ = try await service.restore(.codex)
+        XCTAssertEqual(try parse(config, .codex), before)
+    }
+
+    func testCodexAddsMissingOptionsAndKeepsUserOverridesOnRotationAndRestore() async throws {
+        let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
+        let original = "model = 'gpt-6.3-astra'\nreview_model = 'my-review'\nfeatures = { goals = false, other = 1 }\n" +
+            "[sandbox_workspace_write]\nnetwork_access = false # keep\n"
+        try write(original, to: config)
+        _ = try await service.apply(.codex, model: nil, key: firstKey)
+        let current = try parse(config, .codex)
+        XCTAssertEqual(try current.value(at: ["review_model"]), .string("my-review"))
+        XCTAssertEqual(try current.value(at: ["features", "goals"]), .bool(false))
+        XCTAssertEqual(try current.value(at: ["features", "image_generation"]), .bool(true))
+        XCTAssertEqual(try current.value(at: ["features", "api_key_model_discovery"]), .bool(true))
+        XCTAssertEqual(try current.value(at: ["sandbox_workspace_write", "network_access"]), .bool(false))
+        XCTAssertEqual(try current.value(at: ["web_search"]), .string("live"))
+        let saved = try String(contentsOf: config, encoding: .utf8)
+        try write(saved.replacingOccurrences(of: "web_search = \"live\"", with: "web_search = 'cached'"), to: config)
+        _ = try await service.apply(.codex, model: nil, key: secondKey)
+        _ = try await service.restore(.codex)
+        let result = try parse(config, .codex)
+        XCTAssertEqual(try result.value(at: ["web_search"]), .string("cached"))
+        XCTAssertEqual(try result.value(at: ["features"]), .object(["goals": .bool(false), "other": .number("1")]))
+        XCTAssertEqual(try result.value(at: ["model"]), .string("gpt-6.3-astra"))
+        XCTAssertNil(try result.value(at: RoutePolicy.codexProvider))
+    }
+
     func testCodexFollowDoesNotWriteModelAndKeepsModelAddedAfterCreatingConfig() async throws {
         let fixture = try ToolRouteFixture(), config = fixture.config(.codex), service = fixture.service()
         _ = try await service.apply(.codex, model: nil, key: firstKey)
         XCTAssertNil(try parse(config, .codex).value(at: RoutePolicy.codexModel))
+        let applied = try parse(config, .codex)
+        XCTAssertEqual(try applied.value(at: ["review_model"]), .string("gpt-6.2-sol"))
+        XCTAssertEqual(try applied.value(at: ["sandbox_workspace_write", "network_access"]), .bool(true))
+        XCTAssertEqual(try applied.value(at: ["features", "goals"]), .bool(true))
+        XCTAssertEqual(try applied.value(at: RoutePolicy.codexProvider + ["requires_openai_auth"]), .bool(false))
+        XCTAssertNil(try applied.value(at: RoutePolicy.codexProvider + ["model_catalog_url"]))
+        XCTAssertEqual(try applied.value(at: RoutePolicy.codexProvider + ["http_headers", "x-openai-actor-authorization"]),
+                       .string("local-image-extension"))
         let base = try String(contentsOf: config, encoding: .utf8)
         let external = "model = 'user-model' # use this model\n"
         try write(external + base, to: config)
@@ -807,7 +876,8 @@ final class ToolRouteTests: XCTestCase {
         let service = fixture.service()
         _ = try await service.apply(.codex, model: "first", key: firstKey)
         var configured = try parse(config, .codex)
-        XCTAssertEqual(try configured.value(at: ["features"]), try before.value(at: ["features"]))
+        XCTAssertEqual(try configured.value(at: ["features", "quoted.key"]), try before.value(at: ["features", "quoted.key"]))
+        XCTAssertEqual(try configured.value(at: ["features", "image_generation"]), .bool(true))
         XCTAssertEqual(try configured.value(at: ["clock"]), try before.value(at: ["clock"]))
         try configured.set(.number("7"), at: ["model_providers", "beebridge", "request_max_retries"][...])
         try configured.set(.string("keep"), at: ["model_providers", "beebridge", "auth", "future_setting"][...])

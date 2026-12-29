@@ -2,6 +2,10 @@
 
 x64 安装包适用于 Windows 10 21H1（内部版本 19043）及以上版本，包括 Windows 11。ARM64 安装包适用于 Windows 11（内部版本 22000）及以上版本。连接中心和系统托盘可以按当前配置打开 Codex、Claude Desktop 和 WorkBuddy，也可以在「管理配置」中接入蜂桥或恢复接入前的设置。
 
+从预览版 0.1.14.37 起，可在窗口右上角[检查更新](../../README.md#检查更新)。更早的版本请[下载对应架构的安装包](../../README.md#下载与安装)手动升级。已接入 Codex 的用户可查看 [Codex 接入配置](../../README.md#codex-接入配置)。
+
+预览版 0.1.14.39 与 macOS build 39 的版本号对齐，Windows 功能与 0.1.14.38 相同。
+
 ## 安装桌面工具
 
 在连接中心或托盘选择「下载安装 Codex」或「下载安装 Claude」。蜂桥按本机架构下载官方 MSIX 到「下载」文件夹。OpenAI 提供的 Codex 安装文件名为 `ChatGPT-x64.msix` 或 `ChatGPT-arm64.msix`。

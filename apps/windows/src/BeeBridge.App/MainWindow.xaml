@@ -99,12 +99,14 @@
                     </InfoBar.ActionButton>
                 </InfoBar>
                 <InfoBar x:Name="Feedback" Grid.Row="1" Margin="24,0" IsClosable="True" />
-                <Grid x:Name="WorkStatus" Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
+                <Grid x:Name="WorkStatus" Grid.Row="2" RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12"
                       Margin="24,12,24,0" Visibility="Collapsed">
                     <ProgressRing x:Name="WorkSpinner" Width="18" Height="18" VerticalAlignment="Center"
                                   AutomationProperties.AccessibilityView="Raw" />
                     <TextBlock x:Name="WorkText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
                                AutomationProperties.LiveSetting="Polite" />
+                    <ProgressBar x:Name="UpdateProgress" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,6,0,0"
+                                 Maximum="100" Visibility="Collapsed" AutomationProperties.Name="下载更新进度" />
                     <Button x:Name="CancelWork" Grid.Column="2" Content="取消" Click="CancelWorkClicked" />
                 </Grid>
                 <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalContentAlignment="Stretch"
@@ -112,13 +114,20 @@
                               VerticalScrollBarVisibility="Auto">
                     <Grid>
                         <StackPanel x:Name="HomePage" Margin="32,22,32,30" MaxWidth="1110" Spacing="22">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                                 <StackPanel Spacing="4">
                                     <TextBlock Text="连接中心" FontSize="31" FontWeight="Bold" Foreground="{ThemeResource UsageInkBrush}"
                                                AutomationProperties.HeadingLevel="Level1" />
                                     <TextBlock Text="安装本机工具，管理蜂桥模型配置。" FontSize="14" Style="{StaticResource UsageMutedStyle}" />
                                 </StackPanel>
-                                <Button Grid.Column="1" Click="RefreshClicked" VerticalAlignment="Top" Style="{StaticResource SubtleButtonStyle}"
+                                <Button Grid.Column="1" x:Name="UpdateButton" Click="CheckUpdatesClicked" VerticalAlignment="Top"
+                                        Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="检查更新">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE896;" FontSize="16" />
+                                        <TextBlock x:Name="UpdateLabel" Text="检查更新" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Column="2" Click="RefreshClicked" VerticalAlignment="Top" Style="{StaticResource SubtleButtonStyle}"
                                         AutomationProperties.Name="刷新账户并重新检测工具" ToolTipService.ToolTip="刷新账户并重新检测工具">
                                     <FontIcon Glyph="&#xE72C;" FontSize="16" />
                                 </Button>

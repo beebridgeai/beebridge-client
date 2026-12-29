@@ -418,7 +418,7 @@ actor DesktopRouteService {
                 destination = try restoration(context).preview.source
                 canRestore = true
                 if try !hasMatchingRouteFields(active, in: context.document) ||
-                    unsafeProviderMix(context.document, policy: policy) || source != .bee {
+                    unsafeProviderMix(context.document, policy: policy, active: active) || source != .bee {
                     source = .conflict
                 } else if policy.tool == .codex, let command = try context.document.value(at: policy.provider.path + ["auth", "command"])?.string {
                     detectHelperFailure = systemPolicies && !FileManager.default.isExecutableFile(atPath: command)
@@ -482,6 +482,8 @@ actor DesktopRouteService {
 
     private func hasMatchingRouteFields(_ active: RouteTransaction, in document: RouteValue) throws -> Bool {
         try active.fields.allSatisfy { field in
+            if active.tool == .codex && RoutePolicy.isCodexPreference(field.path) { return true }
+            if active.tool == .codex && field.path.last == "model_catalog_url" && field.after == nil { return true }
             if active.tool == .codex && field.path == RoutePolicy.codexModel && active.next.codexModelOrigin == nil { return true }
             return try document.value(at: field.path) == field.after
         }
@@ -496,7 +498,7 @@ actor DesktopRouteService {
         let provider: CodexProvider
         let createsSeparateProvider: Bool
         if let active = context.active {
-            guard source == .bee, !unsafeProviderMix(context.document, policy: current),
+            guard source == .bee, !unsafeProviderMix(context.document, policy: current, active: active),
                   try hasMatchingRouteFields(active, in: context.document) else {
                 throw RouteProblem("受管配置已由其它程序修改。请先查看恢复预览。")
             }
@@ -533,9 +535,10 @@ actor DesktopRouteService {
                 let fields = try zip(policy.codexFollowPaths, values.dropFirst()).map { path, value in
                     RouteField(path: path, before: try context.document.value(at: path), after: value)
                 }
+                let proposed = try fields + policy.codexAdditions(in: context.document, active: nil)
                 var next = context.document
-                for field in fields { try next.set(field.after, at: field.path[...]) }
-                _ = try RouteValue.editManagedCodexRoute(context.file.version.bytes ?? Data(), fields: fields,
+                for field in proposed { try next.set(field.after, at: field.path[...]) }
+                _ = try RouteValue.editManagedCodexRoute(context.file.version.bytes ?? Data(), fields: proposed,
                                                          expecting: next, provider: provider)
             } else {
                 _ = try restoration(context)
@@ -586,7 +589,9 @@ actor DesktopRouteService {
            let choice = try savedSelection(current, for: policy.tool), choice.accountID == accountID, choice.model == model, choice.key == key, choice.attribution == attribution {
             reuse = current
         }
-        if context.active != nil, let reuse, reuse == context.state.pointers.activeSelection {
+        let additions = try policy.tool == .codex ? policy.codexAdditions(in: context.document, active: context.active) : []
+        if context.active != nil, let reuse, reuse == context.state.pointers.activeSelection,
+           !additions.contains(where: { $0.before != $0.after }) {
             if policy.tool == .codex {
                 let installed = try installHelper(for: policy.provider)
                 guard let command = try context.document.value(at: policy.provider.path + ["auth", "command"])?.string,
@@ -612,7 +617,7 @@ actor DesktopRouteService {
                 return RouteField(path: path, before: before, after: try codexFollowModel(context))
             }
             return RouteField(path: path, before: before, after: value)
-        }
+        } + additions
         var document = context.document
         for field in fields { try document.set(field.after, at: field.path[...]) }
         guard try policy.source(document) == .bee else {
@@ -851,10 +856,10 @@ actor DesktopRouteService {
         return try providerFields.allSatisfy { try context.document.value(at: $0) == nil }
     }
 
-    private func unsafeProviderMix(_ document: RouteValue, policy: RoutePolicy) -> Bool {
+    private func unsafeProviderMix(_ document: RouteValue, policy: RoutePolicy, active: RouteTransaction? = nil) -> Bool {
         guard policy.tool == .codex,
               let provider = (try? document.value(at: policy.provider.path))?.object else { return false }
-        return RoutePolicy.codexAlternateAuthFields.contains { provider[$0] != nil }
+        return policy.unsafeCodexAuth(provider, active: active)
     }
 
     private func checkWritable(_ context: Context) throws {

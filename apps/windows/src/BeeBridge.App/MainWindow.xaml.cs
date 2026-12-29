@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
         Shell.SizeChanged += (_, args) => ResizeSidebar(args.NewSize.Width);
         HomePage.SizeChanged += (_, args) =>
         {
+            UpdateLabel.Visibility = VisibilityFor(args.NewSize.Width >= 475);
             if (args.NewSize.Width != args.PreviousSize.Width) ResizeHome(args.NewSize.Width);
         };
         Root.Loaded += (_, _) => loaded.TrySetResult();
@@ -76,6 +77,7 @@ public sealed partial class MainWindow : Window
         Activate();
         if (!AppWindow.IsVisible) AppWindow.Show();
         Initialize();
+        StartUpdateClock();
     }
 
     internal void SetTrayUnavailable(bool unavailable) => TrayUnavailableNotice.IsOpen = unavailable;
@@ -84,12 +86,15 @@ public sealed partial class MainWindow : Window
     {
         SetTrayUnavailable(false);
         CancelOperation();
+        StopUpdateClock();
         AppWindow.Hide();
     }
 
     internal async Task StopAsync()
     {
         stopping = true;
+        StopUpdateClock();
+        updateService?.Dispose();
         CancelRefresh();
         workspaceSwitch?.Cancel();
         CancelOperation();
@@ -358,6 +363,7 @@ public sealed partial class MainWindow : Window
         WorkSpinner.IsActive = work is not null;
         CancelWork.Visibility = VisibilityFor(!committing);
         bool idle = operation is null;
+        UpdateButton.IsEnabled = idle && !checkingUpdates;
         UpdateWorkspaceActions(idle);
         SignInCard.Visibility = AccountConnect.Visibility = VisibilityFor(!SignedIn);
         ConnectButton.Content = AccountConnect.Text = home?.Notice is null ? "连接账户" : "重新连接账户";
