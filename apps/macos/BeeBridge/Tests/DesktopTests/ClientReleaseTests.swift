@@ -92,6 +92,41 @@ private final class UpdateFeedProtocol: URLProtocol {
 }
 
 extension ClientReleaseTests {
+    @MainActor
+    func testSuccessfulUpdateWaitsForDismissalBeforeTerminatingOnce() async throws {
+        let suite = "BeeBridge.UpdateTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [UpdateFeedProtocol.self]
+        let updates = ClientUpdateState(current: ClientVersion("0.1.0", build: "37"),
+                                        service: ClientReleaseService(configuration: configuration),
+                                        defaults: defaults)
+        updates.check(manual: true)
+        for _ in 0..<200 where updates.checking { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(updates.showDetails)
+        XCTAssertEqual(updates.release?.version.build, 38)
+
+        updates.remindLater()
+        updates.detailsDismissed()
+        XCTAssertEqual(updates.release?.version.build, 38)
+        updates.check(manual: true)
+        XCTAssertTrue(updates.showDetails)
+
+        var terminations = 0
+        updates.replacementLaunched { terminations += 1 }
+        XCTAssertFalse(updates.showDetails)
+        updates.check(manual: true)
+        XCTAssertFalse(updates.showDetails)
+        XCTAssertEqual(terminations, 0)
+        updates.detailsDismissed()
+        XCTAssertEqual(terminations, 1)
+        XCTAssertNil(updates.release)
+        XCTAssertFalse(updates.highlighted)
+        updates.detailsDismissed()
+        XCTAssertEqual(terminations, 1)
+    }
+
     func testNoCredentialsAndConditionalRequest() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [UpdateFeedProtocol.self]

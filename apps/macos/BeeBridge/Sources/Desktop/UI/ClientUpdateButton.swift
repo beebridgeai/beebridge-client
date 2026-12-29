@@ -13,6 +13,7 @@ final class ClientUpdateState: ObservableObject {
     private var schedule: ClientUpdateSchedule
     private var requestID: UUID?
     private var knownCurrent = false
+    private var terminateAfterDismissal: (@MainActor () -> Void)?
 
     init(current: ClientVersion? = .read(.main), service: ClientReleaseService = .init(),
          defaults: UserDefaults = .standard) {
@@ -34,8 +35,22 @@ final class ClientUpdateState: ObservableObject {
         showDetails = false
     }
 
+    // AppKit blocks termination while the update sheet is still attached.
+    func replacementLaunched(terminate: @escaping @MainActor () -> Void) {
+        terminateAfterDismissal = terminate
+        showDetails = false
+    }
+
+    func detailsDismissed() {
+        guard let terminate = terminateAfterDismissal else { return }
+        terminateAfterDismissal = nil
+        release = nil
+        highlighted = false
+        terminate()
+    }
+
     func check(manual: Bool) {
-        guard let current, !checking, !showDetails else { return }
+        guard let current, !checking, !showDetails, terminateAfterDismissal == nil else { return }
         let now = Date()
         highlighted = release.map { !schedule.muted($0.version.tag, at: now) } ?? false
         if manual, highlighted, !schedule.due(at: now, manual: false) {
@@ -110,7 +125,7 @@ struct ClientUpdateButton: View {
         .disabled(updates.checking || updates.current == nil)
         .accessibilityLabel(title)
         .help(title)
-        .sheet(isPresented: $updates.showDetails) {
+        .sheet(isPresented: $updates.showDetails, onDismiss: updates.detailsDismissed) {
             if let release = updates.release {
                 ClientUpdateSheet(release: release, updates: updates, store: store)
                     .preferredColorScheme(.light)
@@ -182,6 +197,10 @@ private struct ClientUpdateSheet: View {
                 catch {
                     try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
                     throw error
+                }
+                updates.replacementLaunched {
+                    // SwiftUI calls onDismiss just before AppKit finishes detaching the sheet.
+                    DispatchQueue.main.async { NSApp.terminate(nil) }
                 }
             } catch {
                 if !Task.isCancelled { message = "未能完成更新，请重试或前往发行页手动安装。" }

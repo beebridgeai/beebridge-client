@@ -103,6 +103,5 @@ enum ClientUpdateInstaller {
             throw error
         }
         try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
-        NSApp.terminate(nil)
     }
 }
