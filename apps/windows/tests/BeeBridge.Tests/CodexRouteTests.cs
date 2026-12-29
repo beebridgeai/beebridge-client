@@ -78,7 +78,7 @@ public sealed class CodexRouteTests : IDisposable
         byte[] changed = editor.Finish();
         Assert.Equal(new byte[] { 0xef, 0xbb, 0xbf }, changed[..3]);
         string addedMember = " beebridge = { name = \"BeeBridge\", base_url = \"https://api.beeaicloud.com/v1\", " +
-            "wire_api = \"responses\", model_catalog_url = \"https://api.beeaicloud.com/v1/models\", " +
+            "wire_api = \"responses\", " +
             "requires_openai_auth = false, http_headers = { \"x-openai-actor-authorization\" = \"local-image-extension\" }, " +
             "auth = { command = " + CodexToml.Quote(helper) + ", args = " + args +
             ", timeout_ms = 5000, refresh_interval_ms = 0 } }, ";
@@ -260,6 +260,7 @@ public sealed class CodexRouteTests : IDisposable
         editor.AddProvider(Helper("release"), "[\"credential\", \"--id\", \"73137c4b-ceed-4163-b3ed-c8d9d2648be5\"]", alias);
         var applied = new CodexToml(editor.Finish());
         Assert.Equal("BeeBridge Desktop", applied.Get("model_providers", alias, "name")?.Value);
+        Assert.Null(applied.Get("model_providers", alias, "model_catalog_url"));
         Assert.Equal("LEGACY_BEEBRIDGE_API_KEY", applied.Get("model_providers", "beebridge", "env_key")?.Value);
         var restore = new CodexRouteTomlEditor(applied);
         restore.RestoreRootString("model_provider", original);
@@ -556,6 +557,23 @@ public sealed class CodexRouteTests : IDisposable
         Assert.Empty(secrets.Values);
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefreshRemovesOnlyTheOldManagedCatalog(bool inline)
+    {
+        const string original = "model_providers.user.model_catalog_url = 'https://example.org/mine'\n";
+        const string catalog = "model_catalog_url = 'https://api.beeaicloud.com/v1/models'";
+        string provider = inline ? "model_providers.beebridge = { " + catalog + ", requires_openai_auth = false }\n"
+            : "[model_providers.beebridge]\n" + catalog + "\nrequires_openai_auth = false\n";
+        var editor = new CodexRouteTomlEditor(new CodexToml(Utf8(original + provider)));
+        editor.UpgradeProvider("beebridge");
+        var updated = new CodexToml(editor.Finish());
+        Assert.Null(updated.Get("model_providers", "beebridge", "model_catalog_url"));
+        Assert.True(updated.Get("model_providers", "beebridge", "requires_openai_auth")!.Value is false);
+        Assert.Equal("https://example.org/mine", updated.Get("model_providers", "user", "model_catalog_url")?.Value);
+    }
+
     [WindowsFact]
     public void AddCodexOptionsPreservesExistingValuesAndLaterSearchEdits() => StorageTestDirectory.WithUserAsFileOwner(() =>
     {
@@ -573,7 +591,7 @@ public sealed class CodexRouteTests : IDisposable
         Assert.True(applied.Get("features", "image_generation")!.Value is true);
         Assert.True(applied.Get("features", "api_key_model_discovery")!.Value is true);
         Assert.Null(applied.Get("model_providers", "http_headers"));
-        Assert.Equal("https://api.beeaicloud.com/v1/models", applied.Get("model_providers", "beebridge", "model_catalog_url")!.Value);
+        Assert.Null(applied.Get("model_providers", "beebridge", "model_catalog_url"));
         Assert.True(applied.Get("model_providers", "beebridge", "requires_openai_auth")!.Value is false);
         Assert.Equal("local-image-extension", applied.Get("model_providers", "beebridge", "http_headers", "x-openai-actor-authorization")!.Value);
         File.WriteAllText(Config, applied.Text.Replace("web_search = \"live\"", "web_search = 'cached'", StringComparison.Ordinal));

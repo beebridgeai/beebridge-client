@@ -4,11 +4,10 @@ namespace BeeBridge.Platform;
 
 internal sealed class CodexRouteTomlEditor(CodexToml document)
 {
-    internal const string Catalog = CodexRouteManager.Gateway + "/models";
     internal const string ActorHeader = "x-openai-actor-authorization";
     internal const string ActorValue = "local-image-extension";
     private static readonly string[] ProviderOptions = [
-        $"model_catalog_url = \"{Catalog}\"", "requires_openai_auth = false",
+        "requires_openai_auth = false",
         $"http_headers = {{ \"{ActorHeader}\" = \"{ActorValue}\" }}"
     ];
     internal static readonly (string[] Path, object Value)[] Preferences = [
@@ -59,7 +58,15 @@ internal sealed class CodexRouteTomlEditor(CodexToml document)
 
     internal void UpgradeProvider(string name)
     {
-        if (document.Get("model_providers", name, "model_catalog_url") is null)
+        // ManagedBinding has already checked the exact provider and the legacy catalog URL.
+        if (document.Get("model_providers", name, "model_catalog_url") is { } catalog)
+        {
+            if (catalog.Statement is not null) Remove(catalog);
+            else if (document.Get("model_providers", name) is { Type: CodexToml.Kind.Inline } inline)
+                RemoveInline(inline, [catalog], false);
+            else throw CodexToml.Invalid();
+        }
+        if (document.Get("model_providers", name, "requires_openai_auth") is null)
             AddFields(["model_providers", name], ProviderOptions);
     }
 

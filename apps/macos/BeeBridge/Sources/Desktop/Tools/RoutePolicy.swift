@@ -59,9 +59,13 @@ struct RoutePolicy {
     var codexFollowPaths: [[String]] { Array(ownedPaths.dropFirst()) }
 
     // Older journals contain only the original route. Keep their projection intact.
+    // Only the earlier build 38 candidate wrote this URL. Never take ownership of a user's catalog.
+    var previousCatalog: RouteField {
+        .init(path: provider.path + ["model_catalog_url"], before: nil, after: .string(Self.gateway + "/v1/models"))
+    }
+
     var codexProviderOptions: [RouteField] {
         [
-            .init(path: provider.path + ["model_catalog_url"], before: nil, after: .string(Self.gateway + "/v1/models")),
             .init(path: provider.path + ["requires_openai_auth"], before: nil, after: .bool(false)),
             .init(path: provider.path + ["http_headers", "x-openai-actor-authorization"], before: nil,
                   after: .string("local-image-extension"))
@@ -94,6 +98,11 @@ struct RoutePolicy {
             let before = try document.value(at: field.path)
             guard before == nil || (owned.contains(field.path) && before == field.after) else { return nil }
             return RouteField(path: field.path, before: before, after: field.after)
+        }
+        let catalog = previousCatalog
+        if active?.fields.contains(where: { $0.path == catalog.path && $0.after == catalog.after }) == true,
+           try document.value(at: catalog.path) == catalog.after {
+            return [RouteField(path: catalog.path, before: catalog.after, after: nil)] + options + preferences
         }
         return options + preferences
     }

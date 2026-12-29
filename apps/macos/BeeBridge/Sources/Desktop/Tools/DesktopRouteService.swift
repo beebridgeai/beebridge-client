@@ -483,6 +483,7 @@ actor DesktopRouteService {
     private func hasMatchingRouteFields(_ active: RouteTransaction, in document: RouteValue) throws -> Bool {
         try active.fields.allSatisfy { field in
             if active.tool == .codex && RoutePolicy.isCodexPreference(field.path) { return true }
+            if active.tool == .codex && field.path.last == "model_catalog_url" && field.after == nil { return true }
             if active.tool == .codex && field.path == RoutePolicy.codexModel && active.next.codexModelOrigin == nil { return true }
             return try document.value(at: field.path) == field.after
         }

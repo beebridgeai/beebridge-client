@@ -376,7 +376,7 @@ public sealed class CodexRouteManager
         var editor = new CodexRouteTomlEditor(live);
         editor.RestoreRootString("model_provider", original);
         if (managedModel) editor.RestoreRootString("model", original);
-        if (recorded.Get("model_providers", provider, "model_catalog_url") is not null)
+        if (recorded.Get("model_providers", provider, "requires_openai_auth") is not null)
             editor.RestorePreferences(original, recorded);
         editor.RemoveProvider(provider, hadProviders: original.Get("model_providers") is not null);
         byte[] merged = editor.Finish();
@@ -405,8 +405,9 @@ public sealed class CodexRouteManager
     {
         // The original provider contained only name, base_url, wire_api and auth.
         if (provider.Children.Count == 4) return true;
-        return provider.Children.Count == 7 &&
-            provider.Children.GetValueOrDefault("model_catalog_url")?.Value is CodexRouteTomlEditor.Catalog &&
+        var catalog = provider.Children.GetValueOrDefault("model_catalog_url");
+        return (catalog is null ? provider.Children.Count == 6 :
+                provider.Children.Count == 7 && catalog.Value is string url && url == Gateway + "/models") &&
             provider.Children.GetValueOrDefault("requires_openai_auth")?.Value is false &&
             provider.Children.GetValueOrDefault("http_headers") is { IsTable: true, Children.Count: 1 } headers &&
             headers.Children.GetValueOrDefault(CodexRouteTomlEditor.ActorHeader)?.Value is CodexRouteTomlEditor.ActorValue;

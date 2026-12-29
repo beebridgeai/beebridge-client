@@ -165,10 +165,13 @@ struct RouteTransaction: Codable, Equatable {
             let ownsModel = old.codexModelOrigin != nil || next.codexModelOrigin != nil
             let base = ownsModel ? policy.ownedPaths : policy.codexFollowPaths
             let extra = fields.dropFirst(base.count)
-            let options = policy.codexProviderOptions + RoutePolicy.codexPreferences.filter { paths.contains($0.path) }
+            let catalog = policy.previousCatalog
+            let legacy = paths.contains(catalog.path) ? [catalog] : []
+            let options = legacy + policy.codexProviderOptions + RoutePolicy.codexPreferences.filter { paths.contains($0.path) }
             validFields = paths == base || (paths == base + options.map(\.path) &&
                 zip(extra, options).allSatisfy { field, option in
                     if kind == .restore { return field.after == nil }
+                    if field.path == catalog.path && field.after == nil { return field.before == catalog.after }
                     return field.after == option.after && (field.before == nil || field.before == option.after)
                 })
         } else {

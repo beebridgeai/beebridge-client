@@ -111,9 +111,9 @@ struct RouteRestoration {
                 return RouteField(path: field, before: try document.value(at: field), after: try original.value(at: field))
             }
             // Remove only defaults we added. Keep subsequent edits to user preferences.
-            let options = policy.codexProviderOptions.map(\.path)
+            let options = [policy.previousCatalog.path] + policy.codexProviderOptions.map(\.path)
             let additions = try (active?.fields ?? []).compactMap { field -> RouteField? in
-                guard policy.tool == .codex else { return nil }
+                guard policy.tool == .codex, field.after != nil else { return nil }
                 let preference = RoutePolicy.isCodexPreference(field.path)
                 guard preference || options.contains(field.path) else { return nil }
                 let value = try document.value(at: field.path)
@@ -224,6 +224,7 @@ struct RouteRestoration {
         let conflict = RouteProblem("受管 beebridge_desktop 路由已被修改。请先核对配置中的路由字段。")
         for field in active.fields where field.path != RoutePolicy.codexModel || active.next.codexModelOrigin != nil {
             if RoutePolicy.isCodexPreference(field.path) { continue }
+            if field.path == policy.previousCatalog.path && field.after == nil { continue }
             guard try document.value(at: field.path) == field.after else { throw conflict }
         }
         if let provider = try document.value(at: policy.provider.path)?.object,
